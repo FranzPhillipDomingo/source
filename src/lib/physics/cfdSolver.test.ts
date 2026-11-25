@@ -3,7 +3,9 @@ import { B4CFDSolver, CELL_AMBIENT, CELL_SOLID, DEFAULT_UNCERTAINTIES, Simulatio
 import { CELL_AIR, GRID_NY, GRID_NZ, cellIndex, extractAirSlice, probeAir } from './airflowField';
 import { FIELD_SCALES, sampleFieldColor } from './fieldColors';
 import { SimulationRun } from './simulationRun';
-import { SmokeTracers } from './smokeTracers';
+import { RoomSmoke, SmokeTracers } from './smokeTracers';
+import { coolingPerformance, preferredProfile } from './coolingComparison';
+import { BOTTOM_FAN_CENTERS, TABLE_Y_MM, buildCaseGeometry } from '@/lib/caseGeometry';
 
 function makeInputs(overrides?: Partial<SimulationInputs>): SimulationInputs {
   return {
@@ -25,6 +27,22 @@ function makeInputs(overrides?: Partial<SimulationInputs>): SimulationInputs {
 }
 
 describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
+  it('keeps the bottom fans touching with the specified rear overhang and front clearance', () => {
+    const { bottom, case: chassis, side: radiator } = buildCaseGeometry().obj;
+    expect(bottom.min[0]).toBeCloseTo(-15);
+    expect(bottom.max[0]).toBeCloseTo(345);
+    expect(BOTTOM_FAN_CENTERS).toEqual([45, 165, 285]);
+    expect(chassis.max[0]).toBeCloseTo(400);
+    expect(radiator.max[0] - radiator.min[0]).toBeCloseTo(396);
+    expect(chassis.vertices.some((value, i, vertices) => i % 6 === 0 && Math.abs(value - 400) < 1e-6 && vertices[i + 1] === 0)).toBe(true);
+    const solver = new B4CFDSolver();
+    expect(solver.cellType[cellIndex(0, 1, 9)]).toBe(CELL_SOLID);
+    expect(solver.cellType[cellIndex(35, 1, 9)]).toBe(CELL_AIR);
+    expect(solver.cellType[cellIndex(37, 1, 9)]).not.toBe(CELL_AMBIENT);
+    expect(solver.cellType[cellIndex(41, 1, 9)]).not.toBe(CELL_AMBIENT);
+    expect(solver.cellType[cellIndex(42, 1, 9)]).toBe(CELL_AMBIENT);
+    expect(solver.cellType[cellIndex(13, 1, 4)]).toBe(CELL_SOLID);
+  });
   it('conserves mass and heat across exterior vents under idle and combined loads', () => {
     const solver = new B4CFDSolver();
     const mIdle = solver.equilibrate(makeInputs(), 12);
@@ -122,8 +140,8 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     const solver = new B4CFDSolver();
     solver.step(makeInputs({ cpuWatts: 80, gpuWatts: 200 }));
 
-    // Check inside PSU box (x = 375 -> i = 39, y = 215 -> j = 21, z = 65 -> k = 6)
-    const psuIdx = 39 + 44 * (21 + 29 * 6);
+    // Check the PSU box at x = 355 mm.
+    const psuIdx = cellIndex(37, 21, 6);
     expect(solver.cellType[psuIdx]).toBe(CELL_SOLID);
 
     // Check ambient exterior behind rear I/O (x = -15 -> i = 0, y = 185 -> j = 18, z = 95 -> k = 9)
@@ -136,7 +154,7 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     expect(slice.height).toBe(29);
     expect(slice.rgba.length).toBe(44 * 29 * 4);
     expect(Array.from(slice.values).every((v) => Number.isFinite(v))).toBe(true);
-    expect(probeAir(solver.getFieldSnapshot(), 375, 215, 65).kind).toBe('solid');
+    expect(probeAir(solver.getFieldSnapshot(), 355, 215, 65).kind).toBe('solid');
   });
 
   it('preserves identical runs and applies real controller differences at the same simulated time', () => {
@@ -205,5 +223,54 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     }
     smoke.step(0.035);
     expect(smoke.particles.some((p) => p.active)).toBe(false);
+  });
+
+  it('extends signed room-side vent plumes to the selected distance and mixes exhaust toward room temperature', () => {
+    const field = new B4CFDSolver().getFieldSnapshot();
+    field.roomVents = new Float32Array([421, 150, 100, 0, 1, 1, 45, 1]);
+    const room = new RoomSmoke();
+    room.updateField(field, 300, true);
+    const farthest = room.particles.reduce((a, b) => a.x > b.x ? a : b);
+    expect(farthest.x).toBeGreaterThan(700);
+    expect(farthest.x).toBeLessThan(721);
+    expect(farthest.tempC).toBeGreaterThan(field.ambientC);
+    expect(farthest.tempC).toBeLessThan(35);
+    expect(farthest.vx).toBeGreaterThan(0);
+    room.updateField({ ...field, roomVents: new Float32Array([421, 150, 100, 0, 1, -1, 25, 1]) }, 100, true);
+    expect(room.particles[0].vx).toBeLessThan(0);
+    room.updateField(field, 0, false);
+    expect(room.particles.some((p) => p.active)).toBe(false);
+  });
+
+  it('routes bottom intake smoke sideways above the tabletop', () => {
+    const field = new B4CFDSolver().getFieldSnapshot();
+    field.roomVents = new Float32Array([160, -1, 70, 1, -1, -1, 25, 1]);
+    const room = new RoomSmoke();
+    room.updateField(field, 200, true);
+    room.step(0.05);
+    expect(room.particles.every((p) => p.y >= TABLE_Y_MM)).toBe(true);
+    const outside = room.particles.find((p) => p.z < 0);
+    expect(outside?.vz).toBeGreaterThan(0);
+    expect(outside?.vy).toBe(0);
+  });
+
+  it('calculates heat per estimated watt and gives priority to profiles within all thermal targets', () => {
+    const base = new B4CFDSolver().getMetrics();
+    const profile = {
+      ...base,
+      rpms: { radiator: 0, top: 0, bottom: 0, gpu: 0, pump: 3169, psu: 0 },
+      heatBalance: { ...base.heatBalance, inputW: 110, exhaustW: 90, surfaceLossW: 20 },
+    };
+    const cool = coolingPerformance(profile, 25);
+    const hot = coolingPerformance({
+      ...profile,
+      physicalTemps: { ...profile.physicalTemps, cpu: 92 },
+      rpms: { ...profile.rpms, pump: 1550 },
+    }, 25);
+    expect(cool.powerW).toBeCloseTo(5);
+    expect(cool.wattsPerWatt).toBeCloseTo(22);
+    expect(hot.wattsPerWatt!).toBeGreaterThan(22);
+    expect(preferredProfile(cool, hot)).toBe('A');
+    expect(preferredProfile(cool, cool)).toBeNull();
   });
 });

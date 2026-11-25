@@ -3,6 +3,10 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   CASE_CENTER,
+  PSU_X_SHIFT_MM,
+  RADIATOR_X_SHIFT_MM,
+  ROOM_FLOOR_Y_MM,
+  TABLE_Y_MM,
   FlowGroup,
   MeshGroup,
   Vec3,
@@ -19,7 +23,7 @@ import {
 import type { SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/cfdSolver';
 import { AirflowSnapshot, slicePositionMm } from '@/lib/physics/airflowField';
 import { FIELD_SCALES, sampleFieldColor } from '@/lib/physics/fieldColors';
-import { SMOKE_PARTICLE_COUNT, SmokeTracers, TracerParticle } from '@/lib/physics/smokeTracers';
+import { ROOM_PARTICLE_COUNT, RoomSmoke, SMOKE_PARTICLE_COUNT, SmokeTracers, TracerParticle } from '@/lib/physics/smokeTracers';
 
 export interface CameraState {
   target: Vec3;
@@ -32,31 +36,34 @@ export interface CameraState {
 
 export type CameraPresetKey =
   | 'assembled'
+  | 'room'
   | 'front'
   | 'back'
   | 'left'
   | 'right'
   | 'top'
   | 'bottom'
-  | 'overhang'
+  | 'bottomEdge'
   | 'screen'
   | 'sideIntake'
   | 'interior'
   | 'wiring';
 
+const ASSEMBLED_TARGET: Vec3 = [CASE_CENTER[0], 130, CASE_CENTER[2]];
 const CAMERA_PRESETS: Record<CameraPresetKey, Partial<CameraState>> = {
-  assembled: { target: [...CASE_CENTER], yaw: -0.78, pitch: 0.42, dist: 670 },
+  assembled: { target: ASSEMBLED_TARGET, yaw: -0.78, pitch: 0.42, dist: 800 },
+  room: { target: [CASE_CENTER[0], -250, CASE_CENTER[2]], yaw: -0.68, pitch: 0.28, dist: 2550 },
   front: { target: [...CASE_CENTER], yaw: Math.PI / 2, pitch: 0.04, dist: 640 },
   back: { target: [...CASE_CENTER], yaw: -Math.PI / 2, pitch: 0.04, dist: 640 },
   left: { target: [...CASE_CENTER], yaw: Math.PI, pitch: 0.04, dist: 640 },
   right: { target: [...CASE_CENTER], yaw: 0, pitch: 0.04, dist: 640 },
   top: { target: [...CASE_CENTER], yaw: 0, pitch: Math.PI / 2 - 0.001, dist: 640 },
   bottom: { target: [...CASE_CENTER], yaw: 0, pitch: -Math.PI / 2 + 0.001, dist: 640 },
-  overhang: { target: [45, 22, 95], yaw: -2.35, pitch: 0.2, dist: 310 },
+  bottomEdge: { target: [165, 48, 95], yaw: 0.37, pitch: 0.14, dist: 590 },
   screen: { target: [248, 86, 86], yaw: -0.58, pitch: 0.72, dist: 270 },
-  sideIntake: { target: [215, 186, 155], yaw: 0.42, pitch: 0.24, dist: 460 },
+  sideIntake: { target: [215 + RADIATOR_X_SHIFT_MM, 186, 155], yaw: 0.42, pitch: 0.24, dist: 460 },
   interior: { target: [165, 165, 92], yaw: -0.72, pitch: 0.36, dist: 410 },
-  wiring: { target: [345, 175, 86], yaw: 0.56, pitch: 0.26, dist: 380 },
+  wiring: { target: [345 + PSU_X_SHIFT_MM, 175, 86], yaw: 0.56, pitch: 0.26, dist: 380 },
 };
 
 const VS_MESH = `
@@ -103,10 +110,12 @@ const VS_SMOKE = `
   varying vec2 vUv;
   varying vec3 vColor;
   varying vec3 vMeta;
+  varying mediump float vWorldY;
   void main() {
     vUv = aUv;
     vColor = aColor;
     vMeta = aMeta;
+    vWorldY = aPos.y;
     gl_Position = uMvp * vec4(aPos, 1.0);
   }
 `;
@@ -115,6 +124,7 @@ const FS_SMOKE = `
   varying vec2 vUv;
   varying vec3 vColor;
   varying vec3 vMeta;
+  varying mediump float vWorldY;
 
   float hash(vec2 p) {
     p = fract(p * vec2(23.34, 56.21));
@@ -130,7 +140,7 @@ const FS_SMOKE = `
   }
   void main() {
     float r2 = dot(vUv, vUv);
-    if (r2 >= 1.0) discard;
+    if (r2 >= 1.0 || vWorldY < ${TABLE_Y_MM.toFixed(1)}) discard;
     vec2 p = vUv * 2.1 + vec2(11.0, 19.0) * vMeta.y + vec2(0.15, -0.23) * vMeta.z;
     float detail = 0.6 * noise(p) + 0.27 * noise(p * 2.1) + 0.13 * noise(p * 4.3);
     float density = exp(-2.2 * r2) * (1.0 - smoothstep(0.28, 1.0, r2)) * smoothstep(0.12, 0.83, detail);
@@ -176,6 +186,7 @@ export interface AirflowViewportProps {
   smokeField: AirflowSnapshot | null;
   runId: number;
   probePoint: Vec3 | null;
+  roomRadius: number;
 }
 
 interface ViewBasis {
@@ -292,6 +303,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     smokeField,
     runId,
     probePoint,
+    roomRadius,
   },
   ref,
 ) {
@@ -316,6 +328,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     smokeField,
     runId,
     probePoint,
+    roomRadius,
   });
   propsRef.current = {
     visibleParts,
@@ -331,6 +344,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     smokeField,
     runId,
     probePoint,
+    roomRadius,
   };
 
   useImperativeHandle(ref, () => ({
@@ -388,8 +402,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     let meshLocs: { aPos: number; aCol: number; uMvp: WebGLUniformLocation | null; uAlpha: WebGLUniformLocation | null } | null = null;
     let sliceLocs: { aPos: number; aUv: number; uMvp: WebGLUniformLocation | null; uTex: WebGLUniformLocation | null } | null = null;
     let smokeLocs: { aPos: number; aUv: number; aColor: number; aMeta: number; uMvp: WebGLUniformLocation | null } | null = null;
-    const smokeVerts = new Float32Array(SMOKE_PARTICLE_COUNT * 6 * SMOKE_FLOATS_PER_VERT);
+    const smokeVerts = new Float32Array((SMOKE_PARTICLE_COUNT + ROOM_PARTICLE_COUNT) * 6 * SMOKE_FLOATS_PER_VERT);
     const smoke = new SmokeTracers();
+    const roomSmoke = new RoomSmoke();
     const smokeOrder: TracerParticle[] = [];
     const smokeRgb = new Float32Array(3);
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -527,7 +542,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     };
 
     const zoomView = (scale: number) => {
-      camRef.current.dist = clamp(camRef.current.dist * scale, 110, 1750);
+      camRef.current.dist = clamp(camRef.current.dist * scale, 110, 3300);
     };
 
     const onMouseDown = (e: MouseEvent) => {
@@ -638,7 +653,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         cam.yaw += Math.PI;
         cam.pitch = -cam.pitch;
       } else if (e.code === 'Home') {
-        Object.assign(cam, CAMERA_PRESETS.assembled, { target: [...CASE_CENTER] });
+        Object.assign(cam, CAMERA_PRESETS.assembled, { target: [...ASSEMBLED_TARGET] });
       } else if (e.code === 'NumpadDecimal' || ((e.code === 'KeyF' || e.key === 'f' || e.key === 'F') && !e.ctrlKey)) {
         const sel = propsRef.current.selectedPart;
         if (sel && geom.obj[sel]) {
@@ -726,6 +741,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     let lastShowSmoke = true;
     let lastShowArrows = false;
     let lastSmokeField: AirflowSnapshot | null = null;
+    let lastRoomRadius = -1;
     let lastRunId = -1;
     let lastProbePoint: Vec3 | null = null;
     let lastPaused = false;
@@ -766,6 +782,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         st.probePoint !== lastProbePoint ||
         st.paused !== lastPaused ||
         st.smokeField !== lastSmokeField ||
+        st.roomRadius !== lastRoomRadius ||
         st.runId !== lastRunId;
 
       const interacting = pointers.size > 0;
@@ -779,6 +796,10 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       if (fieldChanged) {
         smoke.setField(st.smokeField, st.runId !== lastRunId);
       }
+      if (fieldChanged || st.roomRadius !== lastRoomRadius) {
+        roomSmoke.updateField(st.smokeField, st.roomRadius, st.runId !== lastRunId);
+      }
+      if (st.showCfdParticles && !st.paused && !reducedMotion.matches) roomSmoke.step(frameElapsed);
       if (st.showCfdParticles && st.smokeField?.inlets.length) {
         if (!st.paused && !reducedMotion.matches) {
           smoke.step(frameElapsed);
@@ -791,6 +812,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       }
       lastTick = now;
       lastSmokeField = st.smokeField;
+      lastRoomRadius = st.roomRadius;
       lastRunId = st.runId;
       lastProbePoint = st.probePoint;
       lastPaused = st.paused;
@@ -840,6 +862,15 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         gl.vertexAttribPointer(meshLocs.aCol, 3, gl.FLOAT, false, 24, 12);
         gl.uniformMatrix4fv(meshLocs.uMvp, false, basis.mvp);
 
+        gl.disable(gl.BLEND);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        gl.uniform1f(meshLocs.uAlpha, 1);
+        for (const surface of meshBuffers) {
+          const level = surface.g.id === 'roomFloor' ? ROOM_FLOOR_Y_MM : surface.g.id === 'desk' ? TABLE_Y_MM : null;
+          if (level !== null && basis.eye[1] >= level) gl.drawArrays(gl.TRIANGLES, surface.offset, surface.count);
+        }
+
         if (cam.xray) {
           gl.enable(gl.BLEND);
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -854,7 +885,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         }
 
         for (const mb of meshBuffers) {
-          if (!st.visibleParts[mb.g.id]) continue;
+          if (mb.g.id === 'desk' || mb.g.id === 'roomFloor' || !st.visibleParts[mb.g.id]) continue;
           if (cam.xray) {
             gl.uniform1f(meshLocs.uAlpha, mb.g.id === st.selectedPart ? 0.56 : 0.21);
           }
@@ -910,6 +941,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         if (st.showCfdParticles && smokeProg && smokeLocs && smokeVbo) {
           smokeOrder.length = 0;
           for (const p of smoke.particles) {
+            if (p.active) smokeOrder.push(p);
+          }
+          for (const p of roomSmoke.particles) {
             if (p.active) smokeOrder.push(p);
           }
           const [dx, dy, dz] = basis.dir;
@@ -991,28 +1025,6 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
           ov.stroke();
         }
       }
-
-      // Subtle workbench floor grid
-      ov.strokeStyle = 'rgba(130, 165, 190, 0.14)';
-      ov.lineWidth = Math.max(1, dpr * 0.8);
-      ov.beginPath();
-      for (let x = 0; x <= 420; x += 60) {
-        const a = projectPoint([x, -10, 0], basis.mvp, w, h);
-        const b = projectPoint([x, -10, 191], basis.mvp, w, h);
-        if (a && b) {
-          ov.moveTo(a[0], a[1]);
-          ov.lineTo(b[0], b[1]);
-        }
-      }
-      for (let z = 0; z <= 191; z += 47.75) {
-        const a = projectPoint([0, -10, z], basis.mvp, w, h);
-        const b = projectPoint([420, -10, z], basis.mvp, w, h);
-        if (a && b) {
-          ov.moveTo(a[0], a[1]);
-          ov.lineTo(b[0], b[1]);
-        }
-      }
-      ov.stroke();
 
       // Schematic animated guide ribbons (optional toggle)
       if (st.showSchematicArrows) {

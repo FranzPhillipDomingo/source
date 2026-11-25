@@ -10,7 +10,7 @@ import {
 import { ProfileComparison } from '@/components/ProfileComparison';
 import { PROBE_LOCATIONS, TemperatureLegend, TemperatureProbe } from '@/components/TemperatureProbe';
 import { useCaseSimulation } from '@/components/useCaseSimulation';
-import { CASE_CENTER, COMPONENT_SPECS, FLOW_SPECS, REASONING_ITEMS, Vec3 } from '@/lib/caseGeometry';
+import { CASE_CENTER, COMPONENT_SPECS, DESK_GAP_MM, FLOW_SPECS, REASONING_ITEMS, Vec3 } from '@/lib/caseGeometry';
 import { PROFILES, ProfileId } from '@/lib/fanProfiles';
 import { extractAirSlice, slicePositionMm, SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/airflowField';
 import { FIELD_SCALES, scaleCss } from '@/lib/physics/fieldColors';
@@ -68,6 +68,8 @@ function ModelChecks({ a, b }: { a: CFDMetrics; b: CFDMetrics | null }) {
       <summary>Model and conservation checks</summary>
       <p>{GRID_NX} × {GRID_NY} × {GRID_NZ} grid at 10 mm. Airflow relaxes around the current fan speeds using pressure, porous resistance and buoyancy. The heat balance includes CPU and GPU power, board power and PSU losses.</p>
       <p>Fan RPM uses recorded duty calibration. Some fan pressure curves, vent resistance, heat transfer and GPU Zero RPM thresholds are estimated. Closed-case temperatures and airflow need measurement for validation.</p>
+      <p>The tabletop leaves a modeled {DESK_GAP_MM} mm gap under the case. Sideways flow through this gap adds resistance to the bottom intake.</p>
+      <p>The case is modeled at 400 mm long, with 55 mm between the rightmost bottom fan and the front wall.</p>
       <table className="wb-compare-table">
         <thead>
           <tr><th scope="col">Check</th><th scope="col">{b ? 'A' : 'Value'}</th>{b && <th scope="col">B</th>}</tr>
@@ -89,7 +91,7 @@ function ModelChecks({ a, b }: { a: CFDMetrics; b: CFDMetrics | null }) {
 export function FanControlWorkbench() {
   const vpRef = useRef<AirflowViewportHandle>(null);
   const cameraRef = useRef<CameraState>({
-    target: [...CASE_CENTER], yaw: -0.78, pitch: 0.42, dist: 670, ortho: false, xray: false,
+    target: [...CASE_CENTER], yaw: -0.68, pitch: 0.34, dist: 930, ortho: false, xray: false,
   });
   const [vsMode, setVsMode] = useState(false);
   const [profileIdB, setProfileIdB] = useState<ProfileId>('alpha3');
@@ -107,6 +109,7 @@ export function FanControlWorkbench() {
   const [xray, setXray] = useState(false);
   const [ortho, setOrtho] = useState(false);
   const [showCfdParticles, setShowCfdParticles] = useState(true);
+  const [roomRadius, setRoomRadius] = useState(200);
   const [showSchematicArrows, setShowSchematicArrows] = useState(false);
 
   const [sliceEnabled, setSliceEnabled] = useState(false);
@@ -231,6 +234,7 @@ export function FanControlWorkbench() {
       smokeField={second ? fieldB : field}
       runId={frame?.runId ?? -1}
       probePoint={probeEnabled ? probePoint : null}
+      roomRadius={roomRadius}
     />
   );
 
@@ -253,13 +257,31 @@ export function FanControlWorkbench() {
 
   return (
     <div className={`wb-root${vsMode ? ' wb-root-compare' : ''}`}>
+      <header className="wb-masthead">
+        <div className="wb-brand">
+          <span className="wb-brand-mark" aria-hidden="true"><i /><i /><i /></span>
+          <div><h1>Airflow Workbench</h1><span>Airflow case model</span></div>
+        </div>
+        <div className="wb-header-actions">
+          <button className="wb-btn" disabled={Boolean(error)} onClick={toggleFastForward}>
+            {remainingSec > 0 ? 'Cancel run' : 'Run +60 s'}
+          </button>
+          <button className={`wb-btn ${paused ? 'warn' : ''}`} onClick={() => setPaused((value) => !value)}>
+            {paused ? 'Resume' : 'Pause'}
+          </button>
+          <button className="wb-btn wb-primary" onClick={() => setVsMode((value) => !value)} aria-pressed={vsMode}>
+            {vsMode ? 'Exit comparison' : 'Compare profiles'}
+          </button>
+        </div>
+      </header>
       <div className={`wb-stage${vsMode ? ' wb-stage-compare' : ''}`}>
         <div className="wb-toolbar">
           <div className="wb-btn-row">
             {(
               [
+                ['room', 'Room view'],
                 ['assembled', 'Assembled'],
-                ['overhang', 'Overhang −15mm'],
+                ['bottomEdge', 'Bottom fans'],
                 ['screen', 'Screen Cooling'],
                 ['sideIntake', 'Side Intake'],
                 ['interior', 'Interior Hoses'],
@@ -335,17 +357,16 @@ export function FanControlWorkbench() {
             >
               Arrows
             </button>
-            <button className={`wb-btn ${paused ? 'warn' : ''}`} onClick={() => setPaused((v) => !v)}>
-              {paused ? 'Resume' : 'Pause'}
-            </button>
-            <button
-              className={`wb-btn ${vsMode ? 'active' : ''}`}
-              style={vsMode ? { background: 'linear-gradient(90deg, #1a3a5c 0%, #2a1f3c 100%)', borderColor: '#62d9f7' } : {}}
-              onClick={() => setVsMode((v) => !v)}
-              aria-pressed={vsMode}
-            >
-              {vsMode ? 'Exit comparison' : 'Compare profiles'}
-            </button>
+            {showCfdParticles && <label className="wb-room-range">
+              Air radius
+              <select className="wb-select" value={roomRadius} onChange={(event) => {
+                const radius = Number(event.target.value);
+                setRoomRadius(radius);
+              }}>
+                <option value={0}>Case only</option>
+                {[100, 200, 300].map((radius) => <option value={radius} key={radius}>{radius} mm</option>)}
+              </select>
+            </label>}
           </div>
         </div>
 
@@ -375,10 +396,17 @@ export function FanControlWorkbench() {
           )}
         </div>
 
-        {showCfdParticles && <TemperatureLegend />}
+        {showCfdParticles && <div className="wb-viewport-footer">
+          {roomRadius > 0 && <span className="wb-exterior-note">Room plumes estimated from vent flow · {roomRadius} mm</span>}
+          <TemperatureLegend />
+        </div>}
       </div>
 
       <aside className="wb-sidebar">
+        {vsMode && metrics && metricsB && <ProfileComparison
+          a={metrics} b={metricsB} ambientC={applied.ambientC}
+          labels={[PROFILES[profileId].label, PROFILES[profileIdB].label]}
+        />}
         <div className="wb-card">
           <div className="wb-card-title">
             <span>Profile &amp; Workload</span>
@@ -485,9 +513,6 @@ export function FanControlWorkbench() {
               <button className="wb-btn" disabled={Boolean(error) || remainingSec > 0} onClick={singleStep} title="Advance 0.25 simulated seconds">
                 Step
               </button>
-              <button className="wb-btn active" disabled={Boolean(error)} onClick={toggleFastForward}>
-                {remainingSec > 0 ? 'Cancel run' : 'Run +60 s'}
-              </button>
               <button className="wb-btn" onClick={reset} title="Restart at room temperature">
                 Reset
               </button>
@@ -503,7 +528,6 @@ export function FanControlWorkbench() {
         </div>
 
         {probeEnabled && <TemperatureProbe point={probePoint} onPointChange={setProbePoint} a={field} b={fieldB} compare={vsMode} />}
-        {vsMode && metrics && metricsB && <ProfileComparison a={metrics} b={metricsB} />}
 
         {metrics && <div className="wb-card">
           <div className="wb-card-title">

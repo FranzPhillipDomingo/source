@@ -6,6 +6,7 @@ export const GRID_NY = 29;
 export const GRID_NZ = 19;
 export const GRID_DX = 0.01; // meters
 export const CELL_MM = GRID_DX * 1000;
+export const ROOM_VENT_STRIDE = 8;
 export const GRID_TOTAL = GRID_NX * GRID_NY * GRID_NZ;
 export const X_MIN_MM = -20;
 
@@ -28,6 +29,7 @@ export interface AirflowSnapshot {
   p: Float32Array;
   temp: Float32Array;
   inlets: Float32Array; // x, y, z, face normal axis (0/1/2), cumulative inward volume flux
+  roomVents: Float32Array; // room-side x/y/z, normal axis/sign, outward m/s, air °C, cumulative absolute flux
 }
 
 export function cellIndex(i: number, j: number, k: number): number {

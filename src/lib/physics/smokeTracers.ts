@@ -1,6 +1,8 @@
-import { AirflowSnapshot, CELL_MM, gridCellAt, isFluid, sampleAirScalar, sampleVelocity } from './airflowField';
+import { AirflowSnapshot, CELL_AMBIENT, CELL_MM, ROOM_VENT_STRIDE, gridCellAt, isFluid, sampleAirScalar, sampleVelocity } from './airflowField';
+import { nearestFloorEdge, TABLE_Y_MM } from '@/lib/caseGeometry';
 
 export const SMOKE_PARTICLE_COUNT = 720;
+export const ROOM_PARTICLE_COUNT = 400;
 const INLET_STRIDE = 5;
 
 export interface TracerParticle {
@@ -112,5 +114,91 @@ export class SmokeTracers {
       }
       if (p.active) this.observe(field, p);
     }
+  }
+}
+
+interface RoomParticle extends TracerParticle {
+  vent: number;
+  distance: number;
+  phase: number;
+  spreadA: number;
+  spreadB: number;
+}
+
+/** Exterior pathlines extrapolated from signed CFD vent flux, with room-air entrainment. */
+export class RoomSmoke {
+  private field: AirflowSnapshot | null = null;
+  private radius = 0;
+  readonly particles: RoomParticle[] = Array.from({ length: ROOM_PARTICLE_COUNT }, (_, index) => ({
+    x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, tempC: 0, age: 0, life: 1.8, active: false,
+    vent: 0, distance: 0, seed: ((index * 0.61803398875) % 1),
+    phase: (index * 0.754877666) % 1,
+    spreadA: 2 * ((index * 0.41421356237) % 1) - 1,
+    spreadB: 2 * ((index * 0.73205080757) % 1) - 1,
+  }));
+
+  updateField(field: AirflowSnapshot | null, radius: number, restart: boolean) {
+    const reseed = restart || !this.field?.roomVents.length || radius !== this.radius;
+    this.field = field;
+    for (const p of this.particles) {
+      if (reseed) {
+        p.distance = radius * (0.02 + 0.96 * p.phase);
+      }
+      if (field?.roomVents.length && radius > 0) this.place(p, field.roomVents, field.ambientC, radius);
+      else p.active = false;
+    }
+    this.radius = radius;
+  }
+
+  step(seconds: number) {
+    const field = this.field;
+    if (!field?.roomVents.length || this.radius <= 0) return;
+    const vents = field.roomVents;
+    for (const p of this.particles) {
+      const speed = vents[p.vent + 5];
+      p.distance += Math.min(seconds, 0.06) * 1000 * speed / (1 + p.distance / 100);
+      if (p.distance > this.radius || p.distance < 0) {
+        p.distance = speed > 0 ? 1 : this.radius - 1;
+      }
+      this.place(p, vents, field.ambientC, this.radius);
+    }
+  }
+
+  private place(p: RoomParticle, vents: Float32Array, ambientC: number, radius: number) {
+    const target = p.seed * vents[vents.length - 1];
+    let lo = 0;
+    let hi = vents.length / ROOM_VENT_STRIDE - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (target < vents[mid * ROOM_VENT_STRIDE + 7]) hi = mid;
+      else lo = mid + 1;
+    }
+    const i = p.vent = lo * ROOM_VENT_STRIDE;
+    const axis = vents[i + 3], sign = vents[i + 4], speed = vents[i + 5], distance = p.distance;
+    const spread = 3 + distance * (speed > 0 ? 0.17 : 0.10);
+    const a = p.spreadA * spread, b = p.spreadB * spread, normal = sign * distance;
+    p.x = vents[i] + (axis === 0 ? normal : a);
+    p.y = vents[i + 1] + (axis === 1 ? normal : axis === 0 ? a : b);
+    p.z = vents[i + 2] + (axis === 2 ? normal : b);
+    const velocity = sign * speed / (1 + distance / 100);
+    p.vx = axis === 0 ? velocity : 0;
+    p.vy = axis === 1 ? velocity : 0;
+    p.vz = axis === 2 ? velocity : 0;
+    if (axis === 1 && sign < 0) {
+      const { axis: across, sign: edgeSign, distanceMm } = nearestFloorEdge(vents[i], vents[i + 2]);
+      const spreadAlongEdge = p.spreadA * Math.min(distance, 30) * 0.12;
+      const along = Math.max(0, distance - 3);
+      p.x = vents[i] + (across === 0 ? edgeSign * along : spreadAlongEdge);
+      p.y = Math.max(TABLE_Y_MM + 1, vents[i + 1] - Math.min(distance, 3));
+      p.z = vents[i + 2] + (across === 2 ? edgeSign * along : spreadAlongEdge);
+      if (along > distanceMm) p.y += Math.min((along - distanceMm) * 0.08, 9);
+      p.vx = across === 0 ? -edgeSign * velocity : 0;
+      p.vy = distance <= 3 ? velocity : 0;
+      p.vz = across === 2 ? -edgeSign * velocity : 0;
+    }
+    p.tempC = ambientC + (vents[i + 6] - ambientC) / (1 + distance / 85);
+    p.age = Math.min(p.life, 0.12 + distance / radius * 1.6);
+    const cell = gridCellAt(p.x, p.y, p.z);
+    p.active = p.y >= TABLE_Y_MM && (cell < 0 || this.field?.cellType[cell] === CELL_AMBIENT);
   }
 }

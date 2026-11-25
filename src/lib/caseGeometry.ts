@@ -48,7 +48,29 @@ export interface FlowGroup extends FlowSpec {
   paths: FlowRoute[];
 }
 
-export const CASE_CENTER: Vec3 = [210, 144, 95.5];
+export const BOTTOM_FAN_WIDTH_MM = 120;
+export const BOTTOM_FAN_START_MM = -15;
+export const BOTTOM_FAN_END_MM = BOTTOM_FAN_START_MM + 3 * BOTTOM_FAN_WIDTH_MM;
+export const CASE_FRONT_MM = 400;
+export const CASE_X_SCALE = CASE_FRONT_MM / 420;
+export const RADIATOR_X_SHIFT_MM = -10;
+export const PSU_X_SHIFT_MM = CASE_FRONT_MM - 420;
+export const CASE_CENTER: Vec3 = [CASE_FRONT_MM / 2, 144, 95.5];
+export const BOTTOM_FAN_CENTERS = [0.5, 1.5, 2.5].map((slot) => BOTTOM_FAN_START_MM + slot * BOTTOM_FAN_WIDTH_MM);
+export const DESK_GAP_MM = 8; // Existing modeled foot height. The installed gap has not been measured.
+export const TABLE_Y_MM = -DESK_GAP_MM;
+export const TABLE_HEIGHT_MM = 750; // Illustrative table height for the room view.
+export const ROOM_FLOOR_Y_MM = TABLE_Y_MM - TABLE_HEIGHT_MM;
+
+export function nearestFloorEdge(x: number, z: number) {
+  const rear = Math.max(0, x);
+  const front = Math.max(0, CASE_FRONT_MM - x);
+  const farSide = Math.max(0, z);
+  const nearSide = Math.max(0, 191 - z);
+  const distanceMm = Math.min(rear, front, farSide, nearSide);
+  if (distanceMm === rear || distanceMm === front) return { axis: 0, sign: distanceMm === rear ? -1 : 1, distanceMm };
+  return { axis: 2, sign: distanceMm === farSide ? -1 : 1, distanceMm };
+}
 
 export const HOSE_PATH: Vec3[] = [
   [101, 208, 49],
@@ -72,7 +94,7 @@ export const COMPONENT_SPECS: ComponentSpec[] = [
     name: 'Case rails',
     color: '#a7b6c1',
     detail:
-      'Lian Li lists 420 × 191 × 288 mm outer dimensions (including feet). This model uses 420 × 191 × 288 mm for the main frame with feet below y = 0 so internal mATX clearances stay exact. Rear and front chassis fan mounts remain open passive vents.',
+      'Rectangular case model with a 55 mm gap between the rightmost bottom fan and the front wall.',
   },
   {
     id: 'frame',
@@ -107,7 +129,7 @@ export const COMPONENT_SPECS: ComponentSpec[] = [
     name: 'Floor vent and magnetic filter',
     color: '#a2afbc',
     detail:
-      'Factory magnetic floor dust filter installed across the bottom intake (x = 8..412). The rear-most P12 Pro Reverse fan extends 15 mm past both the rear frame edge (x = 0) and the filter edge.',
+      'The floor filter sits below the bottom intake. The left fan extends 15 mm past the rear chassis wall at x = 0.',
   },
   {
     id: 'side',
@@ -128,7 +150,7 @@ export const COMPONENT_SPECS: ComponentSpec[] = [
     name: '3 ARCTIC P12 Pro Reverse',
     color: '#8aeac3',
     detail:
-      'Three 120 × 120 × 27 mm ARCTIC P12 Pro Reverse bottom intakes pushed together touching (x = -15..105, 105..225, 225..345, ITE 2). Rear-most fan overhangs 15 mm past rear edge; ~15 mm clearance below GPU; front fan clears GPU tip (x = 299..345) for upward bypass. Fix: silent 18% (~812 RPM) idle, restrained 30–39% across 75–81°C hotspot to prevent shroud turbulence & side-fin recirculation.',
+      'Three touching 120 × 120 × 27 mm bottom intakes. The left fan overhangs 15 mm and the right fan has 55 mm clearance.',
   },
   {
     id: 'gpu',
@@ -217,11 +239,11 @@ export const REASONING_ITEMS: ReasoningItem[] = [
   {
     id: 'r-bottom',
     color: '#8aeac3',
-    title: 'Bottom 27 mm touching + 15 mm rear overhang',
+    title: 'Bottom fan placement',
     focus: 'bottom',
-    preset: 'overhang',
+    preset: 'bottomEdge',
     flows: ['bottom', 'gpuSide'],
-    flow: '3× P12 Pro Reverse sit 15 mm below the GPU over the floor filter; rear overhangs 15 mm at GPU I/O; front bypasses GPU tip (x = 299..345). Excess bottom RPM creates shroud noise & lateral eddies.',
+    flow: 'The left fan overhangs 15 mm and the right fan sits about two inches from the front wall. The tabletop limits airflow into the bottom filter.',
     fix: 'Fix (alpha.4): Restrain 3,000-RPM floor fans (18% idle, 30–39% across 75–81°C hotspot) so flow matches WINDFORCE demand; use gentle 21–40% CPU front-bypass assist above 66°C.',
   },
   {
@@ -306,12 +328,24 @@ export function buildCaseGeometry(): {
     min: [Infinity, Infinity, Infinity],
     max: [-Infinity, -Infinity, -Infinity],
   }));
+  groups.push({ id: 'desk', name: 'Tabletop', detail: '', color: '#263747', index: 0,
+    vertices: [], min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
+  groups.push({ id: 'roomFloor', name: 'Room floor', detail: '', color: '#35414a', index: 0,
+    vertices: [], min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
   const obj = Object.fromEntries(groups.map((g) => [g.id, g]));
   const flows: FlowGroup[] = FLOW_SPECS.map((spec) => ({ ...spec, paths: [] }));
   const air = Object.fromEntries(flows.map((f) => [f.id, f]));
 
   const light = unit([0.4, 1, 0.75]);
-  function poly(id: string, points: Vec3[], hex: string) {
+  const chassisGroups = new Set(['case', 'frame', 'shell', 'sideMesh', 'floor']);
+  function poly(id: string, referencePoints: Vec3[], hex: string) {
+    const points = referencePoints.map(([x, y, z]): Vec3 => {
+      if (id === 'side' || id === 'sideFilter') x += RADIATOR_X_SHIFT_MM;
+      else if (id === 'psu') x += PSU_X_SHIFT_MM;
+      else if (id === 'cables') x += PSU_X_SHIFT_MM * clamp((x - 285) / 55, 0, 1);
+      else if (chassisGroups.has(id)) x *= CASE_X_SCALE;
+      return [x, y, z];
+    });
     const g = obj[id];
     const normal = unit(cross(sub(points[1], points[0]), sub(points[2], points[0])));
     const shade = 0.63 + Math.max(0, dot(normal, light)) * 0.34;
@@ -426,7 +460,9 @@ export function buildCaseGeometry(): {
     }
   }
   function airflow(id: string, points: Vec3[]) {
-    const p = points.length > 2 ? smooth(points) : points;
+    const shift = id === 'side' ? RADIATOR_X_SHIFT_MM : id === 'psu' ? PSU_X_SHIFT_MM : 0;
+    const world = shift ? points.map(([x, y, z]): Vec3 => [x + shift, y, z]) : points;
+    const p = world.length > 2 ? smooth(world) : world;
     let total = 0;
     const segments: FlowSegment[] = p.slice(1).map((end, i) => {
       const start = p[i];
@@ -448,7 +484,22 @@ export function buildCaseGeometry(): {
   for (const y of [0, 284]) for (const z of [0, 187]) box('case', [0, y, z], [420, 4, 4], '#8a9da9');
   for (const x of [0, 416]) for (const y of [0, 284]) box('case', [x, y, 0], [4, 4, 191], '#8a9da9');
   for (const x of [0, 416]) for (const z of [0, 187]) box('case', [x, 0, z], [4, 288, 4], '#718491');
-  for (const x of [28, 369]) for (const z of [16, 153]) box('case', [x, -8, z], [23, 8, 20], '#3f4b52');
+  for (const x of [28, 369]) for (const z of [16, 153]) box('case', [x, TABLE_Y_MM, z], [23, DESK_GAP_MM, 20], '#3f4b52');
+  box('desk', [-365, TABLE_Y_MM - 12, -350], [1150, 12, 890], '#253545');
+  for (const x of [-305, 679]) for (const z of [-290, 434]) {
+    box('desk', [x, ROOM_FLOOR_Y_MM, z], [46, TABLE_HEIGHT_MM - 12, 46], '#344857');
+  }
+  box('roomFloor', [-690, ROOM_FLOOR_Y_MM - 24, -655], [1800, 24, 1500], '#35414a');
+  for (let x = -540; x < 1110; x += 150) {
+    box('roomFloor', [x, ROOM_FLOOR_Y_MM, -655], [1, 0.08, 1500], '#46545d');
+  }
+  for (let z = -505; z < 845; z += 150) {
+    box('roomFloor', [-690, ROOM_FLOOR_Y_MM, z], [1800, 0.08, 1], '#46545d');
+  }
+  for (const x of [28, 369]) for (const z of [16, 153]) {
+    poly('desk', [[(x - 2) * CASE_X_SCALE, TABLE_Y_MM + 0.05, z - 2], [(x - 2) * CASE_X_SCALE, TABLE_Y_MM + 0.05, z + 22],
+      [(x + 25) * CASE_X_SCALE, TABLE_Y_MM + 0.05, z + 22], [(x + 25) * CASE_X_SCALE, TABLE_Y_MM + 0.05, z - 2]], '#111c25');
+  }
   box('case', [2, 30, 13], [5, 68, 12], '#647682');
   for (const y of [34, 51, 92]) box('case', [2, y, 25], [3, 4, 125], '#647682');
 
@@ -789,19 +840,18 @@ export function buildCaseGeometry(): {
       [x, 337, 94],
     ]);
   }
-  const bottomFanWidth = 120;
   const bottomHeight = 27;
-  const rearBottomFanX = bottomFanWidth * (0.5 - 1 / 8);
-  for (const x of [rearBottomFanX, rearBottomFanX + bottomFanWidth, rearBottomFanX + 2 * bottomFanWidth]) {
-    fan('bottom', [x, 4 + bottomHeight / 2, 95], bottomFanWidth, 'y', bottomHeight, '#8aeac3');
+  for (const x of BOTTOM_FAN_CENTERS) {
+    fan('bottom', [x, 4 + bottomHeight / 2, 95], BOTTOM_FAN_WIDTH_MM, 'y', bottomHeight, '#8aeac3');
     airflow('bottom', [
-      [x, -39, 95],
+      [x, TABLE_Y_MM + 3, -32],
+      [x, TABLE_Y_MM + 3, 95],
       [x, 42, 95],
     ]);
   }
   airflow('bottom', [
-    [322, 33, 95],
-    [322, 122, 95],
+    [BOTTOM_FAN_CENTERS[2], 33, 95],
+    [BOTTOM_FAN_CENTERS[2], 122, 95],
   ]);
   airflow('vents', [
     [211, 99, 167],

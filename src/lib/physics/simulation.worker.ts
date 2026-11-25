@@ -21,8 +21,8 @@ context.onmessage = ({ data }: MessageEvent<SimulationRequest>) => {
     const buffers: Transferable[] = [];
     for (const frame of [a, b]) {
       if (!frame) continue;
-      const { cellType, u, v, w, p, temp, inlets } = frame.field;
-      buffers.push(cellType.buffer, u.buffer, v.buffer, w.buffer, p.buffer, temp.buffer, inlets.buffer);
+      const { cellType, u, v, w, p, temp, inlets, roomVents } = frame.field;
+      buffers.push(cellType.buffer, u.buffer, v.buffer, w.buffer, p.buffer, temp.buffer, inlets.buffer, roomVents.buffer);
     }
     const response: SimulationResponse = {
       kind: 'frame', runId: data.runId, inputs: data.inputs, a, b,

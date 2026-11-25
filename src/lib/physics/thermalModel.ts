@@ -1,3 +1,4 @@
+import { PSU_X_SHIFT_MM } from '@/lib/caseGeometry';
 import {
   AirflowSnapshot, CELL_POROUS_GPU_FINS, CELL_POROUS_RAD, GRID_DX, GRID_NX, GRID_NY, GRID_TOTAL,
   X_MIN_MM, isFluid, uIndex, vIndex, wIndex,
@@ -70,7 +71,7 @@ export class ThermalModel {
       else if (x >= 120 && x < 195 && y >= 106 && y <= 137 && z >= 12 && z < 36) node = SSD;
       else if (x >= 166 && x < 189 && y >= 145 && y <= 244 && z >= 34 && z <= 55) node = DIMM1;
       else if (x >= 189 && x <= 214 && y >= 145 && y <= 244 && z >= 34 && z <= 55) node = DIMM3;
-      else if (x >= 333 && x <= 415 && y >= 155 && y <= 276 && z <= 140) node = PSU;
+      else if (x >= 333 + PSU_X_SHIFT_MM && x <= 415 + PSU_X_SHIFT_MM && y >= 155 && y <= 276 && z <= 140) node = PSU;
       if (node >= 0) this.areaCounts[node]++;
       this.areas[c] = node;
     }

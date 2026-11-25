@@ -1,4 +1,4 @@
-import type { Vec3 } from '@/lib/caseGeometry';
+import { BOTTOM_FAN_CENTERS, CASE_FRONT_MM, RADIATOR_X_SHIFT_MM, type Vec3 } from '@/lib/caseGeometry';
 import { AirflowSnapshot, probeAir } from '@/lib/physics/airflowField';
 import { FIELD_SCALES, sampleFieldColor, scaleCss } from '@/lib/physics/fieldColors';
 
@@ -7,13 +7,13 @@ const TEMPERATURE_GRADIENT = scaleCss(TEMPERATURE_SCALE);
 
 export const PROBE_LOCATIONS: { id: string; label: string; point: Vec3 }[] = [
   { id: 'gpu', label: 'GPU outlet', point: [255, 105, 85] },
-  { id: 'rad', label: 'Radiator outlet', point: [215, 187, 125] },
+  { id: 'rad', label: 'Radiator outlet', point: [215 + RADIATOR_X_SHIFT_MM, 187, 125] },
   { id: 'top', label: 'Top exhaust', point: [222, 285, 94] },
-  { id: 'bottom', label: 'Bottom intake', point: [165, 5, 95] },
+  { id: 'bottom', label: 'Bottom intake', point: [BOTTOM_FAN_CENTERS[1], 5, 95] },
 ];
 
 const PROBE_AXES = [
-  { label: 'X', min: -15, max: 415 },
+  { label: 'X', min: -15, max: CASE_FRONT_MM - 5 },
   { label: 'Y', min: 5, max: 285 },
   { label: 'Z', min: 5, max: 185 },
 ];

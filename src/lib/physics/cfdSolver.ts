@@ -1,4 +1,4 @@
-import { HOSE_PATH, Vec3, clamp } from '@/lib/caseGeometry';
+import { BOTTOM_FAN_CENTERS, BOTTOM_FAN_START_MM, BOTTOM_FAN_WIDTH_MM, CASE_FRONT_MM, CASE_X_SCALE, DESK_GAP_MM, HOSE_PATH, PSU_X_SHIFT_MM, RADIATOR_X_SHIFT_MM, Vec3, clamp, nearestFloorEdge } from '@/lib/caseGeometry';
 import {
   ControlKey,
   FanControlRuntime,
@@ -29,6 +29,7 @@ const Z_MIN_MM = 0;
 const MMH2O_TO_PA = 9.80665;
 const M3S_TO_CFM = 2118.880003;
 const FACE_AREA = GRID_DX ** 2;
+const AIR_KINEMATIC_VISCOSITY = 1.55e-5;
 const CONTROLLER_INTERVAL = 1; // Fan Control PWM slew is per update.
 
 export type WorkloadPresetId = 'idle' | 'light' | 'gpu' | 'cpu' | 'gaming' | 'combined';
@@ -183,7 +184,6 @@ function upwind(value: number, before: number, after: number, speed: number) {
   return speed * (speed >= 0 ? value - before : after - value);
 }
 
-const BOTTOM_FAN_X = [45, 165, 285] as const;
 const SIDE_FAN_X = [90, 210, 330] as const;
 const TOP_FAN_X = [99, 222] as const;
 const GPU_FAN_X = [60, 153, 246] as const;
@@ -226,6 +226,7 @@ export class B4CFDSolver {
   // Exterior screen conductance for open boundary faces (0 = sealed, >0 = permeable to P_ext=0)
   private readonly condX = new Float32Array((GRID_NX + 1) * GRID_NY * GRID_NZ);
   private readonly condY = new Float32Array(GRID_NX * (GRID_NY + 1) * GRID_NZ);
+  private readonly deskGapDrag = new Float32Array(GRID_NX * GRID_NZ);
   private readonly condZ = new Float32Array(GRID_NX * GRID_NY * (GRID_NZ + 1));
   private readonly ambX = new Uint8Array((GRID_NX + 1) * GRID_NY * GRID_NZ);
   private readonly ambY = new Uint8Array(GRID_NX * (GRID_NY + 1) * GRID_NZ);
@@ -257,7 +258,8 @@ export class B4CFDSolver {
   private rpms: FanSpeeds = { ...this.duties };
   private heatBalance = EMPTY_HEAT_BALANCE;
   private readonly field: AirflowSnapshot = {
-    ambientC: 25, cellType: this.cellType, u: this.u, v: this.v, w: this.w, p: this.p, temp: this.temp, inlets: new Float32Array(0),
+    ambientC: 25, cellType: this.cellType, u: this.u, v: this.v, w: this.w, p: this.p, temp: this.temp,
+    inlets: new Float32Array(0), roomVents: new Float32Array(0),
   };
   private lastMetrics!: CFDMetrics;
 
@@ -287,7 +289,9 @@ export class B4CFDSolver {
       for (let j = 0; j < GRID_NY; j++) {
         const y = Y_MIN_MM + (j + 0.5) * 10;
         for (let i = 0; i < GRID_NX; i++) {
-          const x = X_MIN_MM + (i + 0.5) * 10;
+          const xMm = X_MIN_MM + (i + 0.5) * 10;
+          const x = xMm;
+          const radiatorX = x - RADIATOR_X_SHIFT_MM;
           const idx = cellIndex(i, j, k);
 
           this.rsZone[idx] = -1;
@@ -300,9 +304,8 @@ export class B4CFDSolver {
           let dyDrag = 0.05;
           let dzDrag = 0.05;
 
-          // Exterior void behind rear wall (x < 0) except 15 mm overhanging bottom fan plenum
-          const inRearOverhangPlenum = x >= -15 && x < 0 && y >= 0 && y < 35 && z >= 32 && z <= 158;
-          if (x < 0 && !inRearOverhangPlenum) {
+          const rearFanOverhang = xMm >= BOTTOM_FAN_START_MM && xMm < 0 && y < 35 && z >= 35 && z <= 155;
+          if ((xMm < 0 && !rearFanOverhang) || xMm >= CASE_FRONT_MM) {
             type = CELL_AMBIENT;
           }
 
@@ -314,8 +317,8 @@ export class B4CFDSolver {
             const inChipset = x >= 219 && x <= 245 && y >= 102 && y <= 127 && z <= 24;
             const inRam = x >= 173 && x <= 205 && y >= 146 && y <= 239 && z >= 12 && z <= 42;
             const inPumpBlock = x >= 102 && x <= 154 && y >= 184 && y <= 234 && z >= 12 && z <= 79;
-            const inPsuBox = x >= 344 && x <= 409 && y >= 166 && y <= 266 && z >= 5 && z <= 130;
-            const inFrontIoBezel = x >= 389 && x <= 420 && y >= 280;
+            const inPsuBox = x >= 344 + PSU_X_SHIFT_MM && x <= 409 + PSU_X_SHIFT_MM && y >= 166 && y <= 266 && z >= 5 && z <= 130;
+            const inFrontIoBezel = x >= 389 * CASE_X_SCALE && y >= 280;
             const inRearIoShield = x >= 0 && x <= 10 && y >= 145 && y <= 266 && z >= 9 && z <= 44;
             const inRearAcBezel = x >= 0 && x <= 10 && y >= 260 && z >= 124 && z <= 162;
             const inRearBottomSill = x >= 0 && x <= 10 && y >= 31 && y <= 48 && z >= 25 && z <= 170;
@@ -400,7 +403,7 @@ export class B4CFDSolver {
           }
 
           // Side 360 radiator (20 FPI, x = 12..408, y = 127..247, z = 130..157)
-          if (type === CELL_AIR && x >= 12 && x <= 408 && y >= 127 && y <= 247 && z >= 130 && z < 160) {
+          if (type === CELL_AIR && radiatorX >= 12 && radiatorX <= 408 && y >= 127 && y <= 247 && z >= 130 && z < 160) {
             type = CELL_POROUS_RAD;
             // Tubular channels guide flow straight along -Z while resisting transverse slip
             dxDrag = 160;
@@ -411,11 +414,11 @@ export class B4CFDSolver {
           // 3x RS120 fan planes (z = 160..180) + external filter/mesh (k = 18 -> z = 180..190)
           if (type === CELL_AIR && z >= 157 && y >= 127 && y <= 247) {
             for (let f = 0; f < 3; f++) {
-              if (Math.hypot(x - SIDE_FAN_X[f], y - 187) <= 58) {
+              if (Math.hypot(radiatorX - SIDE_FAN_X[f], y - 187) <= 58) {
                 this.rsZone[idx] = f;
               }
             }
-            if (z < 180 && x >= 12 && x <= 408 && this.rsZone[idx] < 0) {
+            if (z < 180 && radiatorX >= 12 && radiatorX <= 408 && this.rsZone[idx] < 0) {
               type = CELL_SOLID;
             } else if (z >= 180) {
               type = CELL_POROUS_MESH;
@@ -427,19 +430,17 @@ export class B4CFDSolver {
             }
           }
 
-          // 3x P12 Pro Reverse bottom intakes (x = -15..345, y = 0..32, z = 35..155)
-          if (type === CELL_AIR && y < 35 && x >= -15 && x <= 345 && z >= 35 && z <= 155) {
-            for (let f = 0; f < 3; f++) {
-              if (Math.hypot(x - BOTTOM_FAN_X[f], z - 95) <= 58) {
-                this.botZone[idx] = f;
+          // Apply each square fan housing and its circular opening independently.
+          if (type === CELL_AIR && y < 35 && z >= 35 && z <= 155) {
+            const slot = BOTTOM_FAN_CENTERS.findIndex((center) => xMm >= center - BOTTOM_FAN_WIDTH_MM / 2 && xMm < center + BOTTOM_FAN_WIDTH_MM / 2);
+            if (slot >= 0) {
+              if (Math.hypot(xMm - BOTTOM_FAN_CENTERS[slot], z - 95) <= 58) this.botZone[idx] = slot;
+              if (y >= 10 && y < 31 && this.botZone[idx] < 0) type = CELL_SOLID;
+              else if (y < 10) {
+                type = CELL_POROUS_MESH;
+              const overFilter = x >= 8 * CASE_X_SCALE && x <= 412 * CASE_X_SCALE && z >= 20 && z <= 170;
+                dyDrag += overFilter ? 4.8 * filt + 1.5 / meshPor : 0.8;
               }
-            }
-            if (y >= 10 && y < 31 && this.botZone[idx] < 0) {
-              type = CELL_SOLID;
-            } else if (y < 10) {
-              type = CELL_POROUS_MESH;
-              const overFilter = x >= 8 && x <= 412 && z >= 20 && z <= 170;
-              dyDrag += overFilter ? 4.8 * filt + 1.5 / meshPor : 0.8;
             }
           }
 
@@ -469,7 +470,7 @@ export class B4CFDSolver {
               type = CELL_POROUS_MESH;
               const inGpuSlots = y < 92;
               dxDrag += (inGpuSlots ? 16 : 6.5) / meshPor;
-            } else if (x >= 410) {
+            } else if (x >= CASE_FRONT_MM - 10) {
               type = CELL_POROUS_MESH;
               dxDrag += 4.2 / meshPor;
             } else if (z < 10 || z >= 180) {
@@ -542,6 +543,15 @@ export class B4CFDSolver {
             const floorFilterDrop = j === 0 && i >= 3 && i <= 42 ? clamp(1 / (0.65 + 0.35 * filt), 0.35, 1.1) : 1.0;
             this.condY[fi] = cellPermeability(inner) * clamp(0.75 * meshPor, 0.25, 1.0) * floorFilterDrop;
             this.ambY[fi] = bot === CELL_AMBIENT ? 1 : 2;
+            if (j === 0) {
+              const x = X_MIN_MM + (i + 0.5) * 10;
+              const z = (k + 0.5) * 10;
+              const length = nearestFloorEdge(x, z).distanceMm / 1000;
+              const gap = DESK_GAP_MM / 1000;
+              // Parallel-plate viscous loss. Mean sideways speed grows with the
+              // tributary path length, approximately |vNormal| * length / (2 * gap).
+              this.deskGapDrag[i + GRID_NX * k] = 6 * AIR_KINEMATIC_VISCOSITY * length ** 2 / (GRID_DX * gap ** 3);
+            }
           } else {
             this.condY[fi] = Math.min(cellPermeability(bot), cellPermeability(top));
             this.ambY[fi] = 0;
@@ -562,7 +572,8 @@ export class B4CFDSolver {
             this.ambZ[fi] = 0;
           } else if (back === CELL_AMBIENT || front === CELL_AMBIENT) {
             const inner = back === CELL_AMBIENT ? front : back;
-            const isSideFilterArea = k === GRID_NZ && i >= 5 && i <= 40 && j >= 12 && j <= 24;
+            const x = X_MIN_MM + (i + 0.5) * 10 - RADIATOR_X_SHIFT_MM;
+            const isSideFilterArea = k === GRID_NZ && x >= 30 && x <= 390 && j >= 12 && j <= 24;
             const fDrop = isSideFilterArea ? clamp(1 / (0.6 + 0.45 * filt), 0.3, 1.1) : baseOpenCond;
             this.condZ[fi] = cellPermeability(inner) * fDrop;
             this.ambZ[fi] = back === CELL_AMBIENT ? 1 : 2;
@@ -641,18 +652,27 @@ export class B4CFDSolver {
   getFieldSnapshot(): AirflowSnapshot {
     const faces = [this.u, this.v, this.w];
     const inlets: number[] = [];
+    const roomVents: number[] = [];
     let cumulative = 0;
+    let cumulativeRoom = 0;
     for (const { axis, index, sign, x, y, z } of this.openings) {
-      const influx = -sign * faces[axis][index] * FACE_AREA;
-      if (influx <= 0) continue;
-      cumulative += influx;
-      inlets.push(x, y, z, axis, cumulative);
+      const speed = sign * faces[axis][index];
+      if (speed < 0) {
+        cumulative -= speed * FACE_AREA;
+        inlets.push(x, y, z, axis, cumulative);
+      }
+      if (Math.abs(speed) < 0.015) continue;
+      const cell = gridCellAt(x, y, z);
+      cumulativeRoom += Math.abs(speed) * FACE_AREA;
+      roomVents.push(x + (axis === 0 ? 2 * sign : 0), y + (axis === 1 ? 2 * sign : 0),
+        z + (axis === 2 ? 2 * sign : 0), axis, sign, speed,
+        speed > 0 ? this.temp[cell] : this.field.ambientC, cumulativeRoom);
     }
     return {
       ...this.field,
       cellType: this.cellType.slice(),
       u: this.u.slice(), v: this.v.slice(), w: this.w.slice(),
-      p: this.p.slice(), temp: this.temp.slice(), inlets: Float32Array.from(inlets),
+      p: this.p.slice(), temp: this.temp.slice(), inlets: Float32Array.from(inlets), roomVents: Float32Array.from(roomVents),
     };
   }
 
@@ -709,7 +729,7 @@ export class B4CFDSolver {
     this.wTmp.set(this.w);
 
     const advection = dt / GRID_DX;
-    const viscosity = 1.55e-5 * dt / GRID_DX ** 2; // kinematic viscosity of room-temperature air (m²/s)
+    const viscosity = AIR_KINEMATIC_VISCOSITY * dt / GRID_DX ** 2;
 
     // Update U (X-faces, including ambient boundaries i=0, NX and rear x=0 vents)
     for (let k = 0; k < GRID_NZ; k++) {
@@ -769,7 +789,8 @@ export class B4CFDSolver {
             const inner = this.ambY[fi] === 1 ? cellIndex(i, j, k) : cellIndex(i, j - 1, k);
             const vOld = this.vTmp[fi];
             const drag = Math.max(1.2, this.dragY[inner]);
-            this.v[fi] = vOld / (1 + dt * drag * (1 + 0.65 * Math.abs(vOld)));
+            const desk = j === 0 ? this.deskGapDrag[i + GRID_NX * k] : 0;
+            this.v[fi] = vOld / (1 + dt * (desk + drag * (1 + 0.65 * Math.abs(vOld))));
             continue;
           }
           const cB = cellIndex(i, j - 1, k);
@@ -932,8 +953,8 @@ export class B4CFDSolver {
           // Radiator outlet plane at k = 13 (w points -Z into case)
           if (ct === CELL_POROUS_RAD && k === 13) {
             const q = -this.w[wIndex(i, j, 13)] * faceArea;
-            if (x < 150) radRear += q;
-            else if (x < 270) radMid += q;
+            if (x < 150 + RADIATOR_X_SHIFT_MM) radRear += q;
+            else if (x < 270 + RADIATOR_X_SHIFT_MM) radMid += q;
             else radFront += q;
           }
 
@@ -941,7 +962,7 @@ export class B4CFDSolver {
           if (j === 3 && this.botZone[cellIndex(i, 2, k)] >= 0) {
             const q = this.v[vIndex(i, 3, k)] * faceArea;
             botTotal += q;
-            if (x >= 295) botBypass += q;
+            if (x >= 300) botBypass += q;
           }
 
           // Top exhaust outlet plane at j = 28 (y = 280 mm)
@@ -972,7 +993,7 @@ export class B4CFDSolver {
       if (q > 0) netOut += q;
       else netIn -= q;
       if (axis === 0 && sign < 0 && x < 10) rearBleed += q;
-      if (axis === 0 && sign > 0 && x > 410) frontBleed += q;
+      if (axis === 0 && sign > 0 && x >= CASE_FRONT_MM - 6) frontBleed += q;
     }
 
     const radTotal = radRear + radMid + radFront;
