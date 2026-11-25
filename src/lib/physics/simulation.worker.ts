@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import { registerProfiles } from '@/lib/fanProfiles';
 import { SimulationRequest, SimulationResponse, SimulationRun } from './simulationRun';
 
 const context = self as unknown as DedicatedWorkerGlobalScope;
@@ -9,6 +10,7 @@ let currentRunId = -1;
 context.onmessage = ({ data }: MessageEvent<SimulationRequest>) => {
   try {
     if (data.kind === 'reset') {
+      if (data.customProfiles?.length) registerProfiles(data.customProfiles);
       currentRunId = data.runId;
       run = new SimulationRun(data.inputs, data.profileB);
     } else if (run && data.runId === currentRunId) {

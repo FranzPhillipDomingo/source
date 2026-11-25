@@ -5,6 +5,7 @@ import { FIELD_SCALES, sampleFieldColor } from './fieldColors';
 import { SimulationRun } from './simulationRun';
 import { RoomSmoke, SmokeTracers } from './smokeTracers';
 import { coolingPerformance, preferredProfile } from './coolingComparison';
+import { BENCHMARK_STAGES, rankBenchmark, runBenchmark, type BenchmarkProgress } from './benchmark';
 import { BOTTOM_FAN_CENTERS, TABLE_Y_MM, buildCaseGeometry } from '@/lib/caseGeometry';
 
 function makeInputs(overrides?: Partial<SimulationInputs>): SimulationInputs {
@@ -27,6 +28,34 @@ function makeInputs(overrides?: Partial<SimulationInputs>): SimulationInputs {
 }
 
 describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
+  it('benchmarks every preset and carries each profile temperature into the workload switch', () => {
+    expect(new Set(BENCHMARK_STAGES.map((stage) => stage.workload))).toEqual(
+      new Set(['idle', 'light', 'gaming', 'gaming4k', 'combined', 'cpu', 'gpu']),
+    );
+    const settings = makeInputs();
+    const snapshots: BenchmarkProgress[] = [];
+    const results = runBenchmark({ inputs: settings, profiles: ['alpha4', 'main'] }, (progress) => snapshots.push(progress), [
+      { workload: 'light', seconds: 1 },
+      { workload: 'gaming4k', seconds: 1 },
+    ]);
+    expect(results).toHaveLength(2);
+    expect(snapshots.at(-1)?.samples.map(({ profileId, metrics }) => [profileId, metrics.simTimeSec]))
+      .toEqual([['alpha4', 2], ['main', 2]]);
+    expect(snapshots.find((progress) => progress.stage === 1 && progress.stageElapsedSec === 0)?.elapsedSec).toBe(1);
+    for (const result of results) {
+      const [light, gaming] = result.readings;
+      expect(light.cpuStartC).toBe(settings.ambientC);
+      expect(gaming.cpuStartC).toBe(light.cpuPeakC);
+      expect(gaming.hotspotSwitchEndC).toBeGreaterThan(gaming.hotspotStartC);
+      expect(gaming.coolingJ).toBeGreaterThan(0);
+    }
+    expect(rankBenchmark([
+      { ...results[0], overTargetSec: 1, averageScore: 60 },
+      { ...results[1], overTargetSec: 0, averageScore: 50 },
+    ])[0].profileId).toBe('main');
+    expect(rankBenchmark(results.map((result) => ({ ...result, overTargetSec: 0, averageScore: 60 })))
+      .map(({ rank }) => rank)).toEqual([1, 1]);
+  });
   it('keeps the bottom fans touching with the specified rear overhang and front clearance', () => {
     const { bottom, case: chassis, side: radiator } = buildCaseGeometry().obj;
     expect(bottom.min[0]).toBeCloseTo(-15);
@@ -272,5 +301,107 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     expect(hot.wattsPerWatt!).toBeGreaterThan(22);
     expect(preferredProfile(cool, hot)).toBe('A');
     expect(preferredProfile(cool, cool)).toBeNull();
+    expect(hot.issues.some((issue) => issue.id === 'over-target')).toBe(true);
+  });
+
+  it('models dust buildup fouling on filters and fins while conserving mass and energy', () => {
+    const clean = new B4CFDSolver().equilibrate(
+      makeInputs({ profileId: 'profileAlpha', cpuWatts: 138, gpuWatts: 255 }),
+      14,
+    );
+    const dusty = new B4CFDSolver().equilibrate(
+      makeInputs({
+        profileId: 'profileAlpha',
+        cpuWatts: 138,
+        gpuWatts: 255,
+        uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: 0.75 },
+      }),
+      14,
+    );
+
+    expect(dusty.diagnostics.dustBuildup).toBeCloseTo(0.75, 5);
+    expect(dusty.flowsCfm.radiator).toBeLessThan(clean.flowsCfm.radiator);
+    expect(dusty.flowsCfm.bottom).toBeLessThan(clean.flowsCfm.bottom);
+    expect(dusty.coolantC).toBeGreaterThan(clean.coolantC);
+    expect(dusty.physicalTemps.hotspot).toBeGreaterThan(clean.physicalTemps.hotspot);
+    expect(dusty.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
+    expect(Math.abs(dusty.heatBalance.residualW)).toBeLessThan(0.02);
+  });
+
+  it('tracks partial/peripheral sensor failures, pump/radiator stalls, dust ingress and noise diagnostics', () => {
+    const hotspotFault = new B4CFDSolver().equilibrate(
+      makeInputs({
+        profileId: 'profileAlpha',
+        cpuWatts: 50,
+        gpuWatts: 180,
+        faults: {
+          loseCpuSensor: false,
+          loseGpuSensor: false,
+          loseGpuHotspotOnly: true,
+          loseSsdSensor: true,
+          loseDimmSensor: true,
+          stallTopFans: false,
+          stallBottomFans: true,
+          burstActive: false,
+        },
+      }),
+      10,
+    );
+    expect(hotspotFault.reportedReadings.hotspot).toBeNull();
+    expect(hotspotFault.reportedReadings.edge).not.toBeNull();
+    expect(hotspotFault.reportedReadings.ssd).toBeNull();
+    expect(hotspotFault.reportedReadings.dimm1).toBeNull();
+    expect(hotspotFault.rpms.bottom).toBe(0);
+    // Negative pressure with bottom stalled + top running draws unfiltered air and raises dust ingress
+    expect(hotspotFault.diagnostics.unfilteredIntakeCfm).toBeGreaterThan(0);
+    expect(hotspotFault.diagnostics.dustIngressMgHr).toBeGreaterThan(0);
+    expect(hotspotFault.diagnostics.noiseDba).toBeGreaterThan(20);
+
+    const perf = coolingPerformance(hotspotFault, 25);
+    expect(perf.issues.some((i) => i.id === 'stalled-banks')).toBe(true);
+    expect(perf.subScores.stability).toBeLessThan(100);
+
+    const pumpStall = new B4CFDSolver().equilibrate(
+      makeInputs({
+        profileId: 'profileAlpha',
+        cpuWatts: 142,
+        gpuWatts: 20,
+        faults: {
+          loseCpuSensor: false,
+          loseGpuSensor: false,
+          stallTopFans: false,
+          stallBottomFans: false,
+          stallPump: true,
+          burstActive: false,
+        },
+      }),
+      10,
+    );
+    expect(pumpStall.rpms.pump).toBe(0);
+    expect(pumpStall.physicalTemps.cpu).toBeGreaterThan(95);
+  });
+
+  it('includes fail sensors, bursts, fan stalls, and dust stress in BENCHMARK_STAGES and keeps fast speeds accurate', () => {
+    expect(BENCHMARK_STAGES.some((s) => s.category === 'sensorFault')).toBe(true);
+    expect(BENCHMARK_STAGES.some((s) => s.category === 'dustStress')).toBe(true);
+    expect(BENCHMARK_STAGES.some((s) => s.category === 'hardwareFault')).toBe(true);
+    expect(BENCHMARK_STAGES.some((s) => s.burstPattern)).toBe(true);
+
+    const shortStages = [
+      { workload: 'gaming' as const, seconds: 6 },
+      { workload: 'cpu' as const, seconds: 6, faults: { loseCpuSensor: true }, category: 'sensorFault' as const },
+      { workload: 'combined' as const, seconds: 6, dustBuildup: 0.65, ambientDeltaC: 4, category: 'dustStress' as const },
+    ];
+    const inputs = makeInputs({ profileId: 'profileAlpha' });
+    const ref = runBenchmark({ inputs, profiles: ['profileAlpha', 'amateur'], speed: '1x' }, () => {}, shortStages);
+    const fast = runBenchmark({ inputs, profiles: ['profileAlpha', 'amateur'], speed: '4x' }, () => {}, shortStages);
+    const instant = runBenchmark({ inputs, profiles: ['profileAlpha', 'amateur'], speed: 'instant' }, () => {}, shortStages);
+
+    expect(Math.abs(instant[0].peakTemps.cpu - ref[0].peakTemps.cpu)).toBeLessThan(1.5);
+    expect(Math.abs(instant[0].peakTemps.hotspot - ref[0].peakTemps.hotspot)).toBeLessThan(1.5);
+    expect(Math.abs(fast[0].peakTemps.cpu - ref[0].peakTemps.cpu)).toBeLessThan(0.8);
+    expect(rankBenchmark(instant)[0].profileId).toBe(rankBenchmark(ref)[0].profileId);
+    expect(ref[1].fanStallCycles).toBeGreaterThan(0);
+    expect(ref[0].dustIngressMg).toBeGreaterThan(0);
   });
 });

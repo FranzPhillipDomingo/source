@@ -8,11 +8,21 @@ import {
   CameraState,
 } from '@/components/AirflowViewport';
 import { ProfileComparison } from '@/components/ProfileComparison';
+import { BenchmarkDialog } from '@/components/BenchmarkDialog';
 import { PROBE_LOCATIONS, TemperatureLegend, TemperatureProbe } from '@/components/TemperatureProbe';
 import { useCaseSimulation } from '@/components/useCaseSimulation';
+import {
+  AlertTriangleIcon,
+  CompareIcon,
+  DustIcon,
+  FaultIcon,
+  InfoCircleIcon,
+  ShieldCheckIcon,
+} from '@/components/Icons';
 import { CASE_CENTER, COMPONENT_SPECS, DESK_GAP_MM, FLOW_SPECS, REASONING_ITEMS, Vec3 } from '@/lib/caseGeometry';
-import { PROFILES, ProfileId } from '@/lib/fanProfiles';
+import { getAllProfiles, getProfile, registerProfiles, ProfileDefinition, ProfileId } from '@/lib/fanProfiles';
 import { extractAirSlice, slicePositionMm, SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/airflowField';
+import { coolingPerformance } from '@/lib/physics/coolingComparison';
 import { FIELD_SCALES, scaleCss } from '@/lib/physics/fieldColors';
 import {
   CFDMetrics,
@@ -51,6 +61,16 @@ function getFlowSpeeds(metrics: CFDMetrics): Record<string, number> {
 }
 
 const CHECK_ROWS: [string, string, number, (m: CFDMetrics) => number][] = [
+  ['Acoustic noise', 'dBA', 1, (m) => m.diagnostics.noiseDba],
+  ['Unfiltered dust intake', 'CFM', 2, (m) => m.diagnostics.unfilteredIntakeCfm],
+  ['Internal dust ingress', 'mg/hr', 3, (m) => m.diagnostics.dustIngressMgHr],
+  ['Filter dust load', 'mg/hr', 2, (m) => m.diagnostics.filterLoadMgHr],
+  ['Stagnant hot cells', '%', 1, (m) => m.diagnostics.stagnantHotPct],
+  ['GPU intake air', '°C', 1, (m) => m.diagnostics.gpuIntakeTempC],
+  ['Hose pocket air', '°C', 1, (m) => m.diagnostics.hosePocketTempC],
+  ['Fan backflow', 'CFM', 2, (m) => m.diagnostics.backflowCfm],
+  ['Bottom front bypass', '%', 0, (m) => m.diagnostics.bypassPct],
+  ['Airflow per cooling watt', 'CFM/W', 1, (m) => m.diagnostics.cfmPerWatt],
   ['Heat input', 'W', 1, (m) => m.heatBalance.inputW],
   ['Heat through vents', 'W', 1, (m) => m.heatBalance.exhaustW],
   ['Heat through surfaces and PSU', 'W', 1, (m) => m.heatBalance.surfaceLossW],
@@ -65,9 +85,9 @@ const CHECK_ROWS: [string, string, number, (m: CFDMetrics) => number][] = [
 function ModelChecks({ a, b }: { a: CFDMetrics; b: CFDMetrics | null }) {
   return (
     <details className="wb-card wb-model-checks">
-      <summary>Model and conservation checks</summary>
+      <summary>Model, acoustics &amp; conservation checks</summary>
       <p>{GRID_NX} × {GRID_NY} × {GRID_NZ} grid at 10 mm. Airflow relaxes around the current fan speeds using pressure, porous resistance and buoyancy. The heat balance includes CPU and GPU power, board power and PSU losses.</p>
-      <p>Fan RPM uses recorded duty calibration. Some fan pressure curves, vent resistance, heat transfer and GPU Zero RPM thresholds are estimated. Closed-case temperatures and airflow need measurement for validation.</p>
+      <p>Fan RPM uses recorded duty calibration. Dust buildup increases external side filter drag, floor filter drag, passive mesh obstruction, and radiator/GPU fin fouling.</p>
       <p>The tabletop leaves a modeled {DESK_GAP_MM} mm gap under the case. Sideways flow through this gap adds resistance to the bottom intake.</p>
       <p>The case is modeled at 400 mm long, with 55 mm between the rightmost bottom fan and the front wall.</p>
       <table className="wb-compare-table">
@@ -94,9 +114,9 @@ export function FanControlWorkbench() {
     target: [...CASE_CENTER], yaw: -0.68, pitch: 0.34, dist: 930, ortho: false, xray: false,
   });
   const [vsMode, setVsMode] = useState(false);
-  const [profileIdB, setProfileIdB] = useState<ProfileId>('alpha3');
+  const [profileIdB, setProfileIdB] = useState<ProfileId>('alpha4');
 
-  const [profileId, setProfileId] = useState<ProfileId>('alpha4');
+  const [profileId, setProfileId] = useState<ProfileId>('profileAlpha');
   const [presetId, setPresetId] = useState<WorkloadPresetId>('gaming');
   const [cpuWatts, setCpuWatts] = useState<number>(WORKLOAD_PRESETS.gaming.cpuWatts);
   const [gpuWatts, setGpuWatts] = useState<number>(WORKLOAD_PRESETS.gaming.gpuWatts);
@@ -106,6 +126,7 @@ export function FanControlWorkbench() {
   const [faults, setFaults] = useState<SimulationFaults>(DEFAULT_FAULTS);
 
   const [paused, setPaused] = useState(false);
+  const [benchmarkOpen, setBenchmarkOpen] = useState(false);
   const [xray, setXray] = useState(false);
   const [ortho, setOrtho] = useState(false);
   const [showCfdParticles, setShowCfdParticles] = useState(true);
@@ -129,6 +150,9 @@ export function FanControlWorkbench() {
   const [activeReason, setActiveReason] = useState<string | null>('r-gpu');
   const [showReference, setShowReference] = useState(false);
   const [repoFiles, setRepoFiles] = useState<Array<{ relPath: string; sizeBytes: number }>>([]);
+  const [detectedProfiles, setDetectedProfiles] = useState<ProfileDefinition[]>(() => getAllProfiles());
+  const [profileSources, setProfileSources] = useState<Array<{ id: string; label: string; relPath: string; curveCount: number }>>([]);
+  const [profileVersion, setProfileVersion] = useState(0);
 
   const inputs: SimulationInputs = useMemo(
     () => ({
@@ -144,7 +168,7 @@ export function FanControlWorkbench() {
   );
 
   const { frame, error, remainingSec, reset, singleStep, toggleFastForward } = useCaseSimulation(
-    inputs, vsMode ? profileIdB : null, paused,
+    inputs, vsMode ? profileIdB : null, paused || benchmarkOpen, detectedProfiles, profileVersion,
   );
   const metrics = frame?.a.metrics ?? null;
   const metricsB = frame?.b?.metrics ?? null;
@@ -162,6 +186,14 @@ export function FanControlWorkbench() {
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.files) setRepoFiles(data.files);
+        if (Array.isArray(data?.profileSources)) setProfileSources(data.profileSources);
+        if (Array.isArray(data?.profiles) && data.profiles.length) {
+          const prev = JSON.stringify(getAllProfiles());
+          registerProfiles(data.profiles);
+          const nextList = getAllProfiles();
+          setDetectedProfiles(nextList);
+          if (JSON.stringify(nextList) !== prev) setProfileVersion((v) => v + 1);
+        }
       })
       .catch(() => {});
   }, []);
@@ -188,7 +220,14 @@ export function FanControlWorkbench() {
   const panelsOpen = !(visibleParts.sideMesh || visibleParts.sideFilter);
   const flowSpeeds = useMemo(() => metrics ? getFlowSpeeds(metrics) : {}, [metrics]);
   const flowSpeedsB = useMemo(() => metricsB ? getFlowSpeeds(metricsB) : {}, [metricsB]);
+  const livePerformance = useMemo(
+    () => (metrics ? coolingPerformance(metrics, applied.ambientC) : null),
+    [metrics, applied.ambientC],
+  );
   const slicePosMm = slicePositionMm(sliceAxis, sliceFraction);
+  const dustPct = Math.round((uncertainties.dustBuildup ?? 0) * 100);
+  const anyFaultActive = Object.values(faults).some(Boolean);
+  const allSensorsLost = Boolean(faults.loseCpuSensor && faults.loseGpuSensor && faults.loseSsdSensor && faults.loseDimmSensor);
 
   const selectedSpec = COMPONENT_SPECS.find((c) => c.id === selectedPart) ?? null;
   const workload = WORKLOAD_PRESETS[presetId];
@@ -216,7 +255,7 @@ export function FanControlWorkbench() {
       visibleFlows={visibleFlows}
       showSchematicArrows={showSchematicArrows}
       showCfdParticles={showCfdParticles}
-      paused={paused}
+      paused={paused || benchmarkOpen}
       selectedPart={selectedPart}
       onSelectPart={setSelectedPart}
       onCameraFlagsChange={({ ortho: nextOrtho, xray: nextXray }) => {
@@ -247,7 +286,7 @@ export function FanControlWorkbench() {
         ({sliceMetric === 'temp' ? 'Air Temp °C' : sliceMetric === 'speed' ? 'Airspeed m/s' : 'Static Pressure Pa'})
       </div>
       <div className="wb-scale-bar" style={{ background: scaleCss(FIELD_SCALES[sliceMetric]) }} />
-      <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--muted)', marginTop: 2 }}>
+      <div className="wb-slice-scale-ticks">
         <span>{slice.minVal}</span>
         <span>{((slice.minVal + slice.maxVal) / 2).toFixed(1)}</span>
         <span>{slice.maxVal}</span>
@@ -260,17 +299,27 @@ export function FanControlWorkbench() {
       <header className="wb-masthead">
         <div className="wb-brand">
           <span className="wb-brand-mark" aria-hidden="true"><i /><i /><i /></span>
-          <div><h1>Airflow Workbench</h1><span>Airflow case model</span></div>
+          <div>
+            <h1>Airflow Workbench</h1>
+            <span>Lian Li B4-mATX Mesh · 3D CFD &amp; Fan Control Diagnostics</span>
+          </div>
         </div>
         <div className="wb-header-actions">
+          <BenchmarkDialog
+            inputs={inputs}
+            profiles={detectedProfiles}
+            onOpenChange={setBenchmarkOpen}
+            onDustChange={(dust) => setUncertainties((u) => ({ ...u, dustBuildup: dust }))}
+          />
           <button className="wb-btn" disabled={Boolean(error)} onClick={toggleFastForward}>
             {remainingSec > 0 ? 'Cancel run' : 'Run +60 s'}
           </button>
-          <button className={`wb-btn ${paused ? 'warn' : ''}`} onClick={() => setPaused((value) => !value)}>
+          <button className={`wb-btn ${paused ? 'warn' : ''}`} onClick={() => setPaused((value) => !value)} aria-pressed={paused}>
             {paused ? 'Resume' : 'Pause'}
           </button>
           <button className="wb-btn wb-primary" onClick={() => setVsMode((value) => !value)} aria-pressed={vsMode}>
-            {vsMode ? 'Exit comparison' : 'Compare profiles'}
+            <CompareIcon size={15} />
+            <span>{vsMode ? 'Exit comparison' : 'Compare profiles'}</span>
           </button>
         </div>
       </header>
@@ -297,6 +346,7 @@ export function FanControlWorkbench() {
           <div className="wb-btn-row">
             <button
               className={`wb-btn ${xray ? 'active' : ''}`}
+              aria-pressed={xray}
               onClick={() => {
                 setXray((v) => !v);
                 vpRef.current?.toggleXray();
@@ -307,6 +357,7 @@ export function FanControlWorkbench() {
             </button>
             <button
               className={`wb-btn ${ortho ? 'active' : ''}`}
+              aria-pressed={ortho}
               onClick={() => {
                 setOrtho((v) => !v);
                 vpRef.current?.toggleOrtho();
@@ -317,6 +368,7 @@ export function FanControlWorkbench() {
             </button>
             <button
               className={`wb-btn ${panelsOpen ? 'active' : ''}`}
+              aria-pressed={panelsOpen}
               onClick={() =>
                 setVisibleParts((prev) => ({
                   ...prev,
@@ -353,6 +405,7 @@ export function FanControlWorkbench() {
             </button>
             <button
               className={`wb-btn ${showSchematicArrows ? 'active' : ''}`}
+              aria-pressed={showSchematicArrows}
               onClick={() => setShowSchematicArrows((v) => !v)}
             >
               Arrows
@@ -372,14 +425,14 @@ export function FanControlWorkbench() {
 
         {vsMode && (
           <div className="wb-compare-context">
-            <strong>{metrics ? metrics.simTimeSec.toFixed(2) + ' s' : 'Starting run'}</strong> · CPU {applied.cpuWatts + (applied.faults.burstActive ? 42 : 0)} W · GPU {applied.gpuWatts} W · Room {applied.ambientC} °C
+            <strong>{metrics ? metrics.simTimeSec.toFixed(2) + ' s' : 'Starting run'}</strong> · CPU {applied.cpuWatts + (applied.faults.burstActive ? 42 : 0)} W · GPU {applied.gpuWatts} W · Room {applied.ambientC} °C · Dust {Math.round((applied.uncertainties.dustBuildup ?? 0) * 100)}%
             <span>Drag either model to rotate both. Scroll to zoom.</span>
           </div>
         )}
 
         <div className="wb-models">
           <section className="wb-model" aria-label={vsMode ? 'Profile A model' : 'Case model'}>
-            {vsMode && <div className="wb-model-label wb-vs-a">A · {PROFILES[profileId].label}</div>}
+            {vsMode && <div className="wb-model-label wb-vs-a">A · {getProfile(profileId).label}</div>}
             <div className="wb-model-view">
               {renderViewport(false)}
               {renderSliceLegend(sliceTex)}
@@ -387,7 +440,7 @@ export function FanControlWorkbench() {
           </section>
           {vsMode && (
             <section className="wb-model" aria-label="Profile B model">
-              <div className="wb-model-label wb-vs-b">B · {PROFILES[profileIdB].label}</div>
+              <div className="wb-model-label wb-vs-b">B · {getProfile(profileIdB).label}</div>
               <div className="wb-model-view">
                 {renderViewport(true)}
                 {renderSliceLegend(sliceTexB)}
@@ -405,53 +458,53 @@ export function FanControlWorkbench() {
       <aside className="wb-sidebar">
         {vsMode && metrics && metricsB && <ProfileComparison
           a={metrics} b={metricsB} ambientC={applied.ambientC}
-          labels={[PROFILES[profileId].label, PROFILES[profileIdB].label]}
+          labels={[getProfile(profileId).label, getProfile(profileIdB).label]}
         />}
         <div className="wb-card">
           <div className="wb-card-title">
             <span>Profile &amp; Workload</span>
-            <span style={{ color: 'var(--accent)' }}>{metrics ? metrics.simTimeSec.toFixed(2) + ' s' : '—'}</span>
+            <span className="wb-sim-clock">{metrics ? metrics.simTimeSec.toFixed(2) + ' s' : '—'}</span>
           </div>
 
           {vsMode ? (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center', gap: 5, marginBottom: 7 }}>
+            <div className="wb-vs-picker-grid">
               <div>
-                <div style={{ fontSize: 10, color: '#62d9f7', fontWeight: 700, marginBottom: 3, letterSpacing: '0.04em' }}>PROFILE A</div>
+                <div className="wb-profile-tag wb-vs-a">PROFILE A</div>
                 <select
                   className="wb-select"
                   aria-label="Profile A"
                   value={profileId}
                   onChange={(e) => setProfileId(e.target.value as ProfileId)}
                 >
-                  {Object.values(PROFILES).map((p) => (
+                  {detectedProfiles.map((p) => (
                     <option key={p.id} value={p.id}>{p.label}</option>
                   ))}
                 </select>
               </div>
-              <span style={{ color: 'var(--muted)', fontWeight: 700, fontSize: 12 }}>VS</span>
+              <span className="wb-vs-sep">VS</span>
               <div>
-                <div style={{ fontSize: 10, color: '#ffb16c', fontWeight: 700, marginBottom: 3, letterSpacing: '0.04em' }}>PROFILE B</div>
+                <div className="wb-profile-tag wb-vs-b">PROFILE B</div>
                 <select
                   className="wb-select"
                   aria-label="Profile B"
                   value={profileIdB}
                   onChange={(e) => setProfileIdB(e.target.value as ProfileId)}
                 >
-                  {Object.values(PROFILES).map((p) => (
+                  {detectedProfiles.map((p) => (
                     <option key={p.id} value={p.id}>{p.label}</option>
                   ))}
                 </select>
               </div>
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 7 }}>
+            <div className="wb-single-picker-grid">
               <select
                 className="wb-select"
                 aria-label="Profile"
                 value={profileId}
                 onChange={(e) => setProfileId(e.target.value as ProfileId)}
               >
-                {Object.values(PROFILES).map((p) => (
+                {detectedProfiles.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
                   </option>
@@ -465,9 +518,10 @@ export function FanControlWorkbench() {
           {selectedPreset && <p className="wb-workload-note">{workload.note}</p>}
 
           <div className="wb-slider-row">
-            <label>9800X3D CPU Heat</label>
+            <label htmlFor="wb-cpu-slider">9800X3D CPU Heat</label>
             <span>{cpuWatts} W</span>
             <input
+              id="wb-cpu-slider"
               type="range"
               aria-label="CPU heat (W)"
               min={15}
@@ -478,9 +532,10 @@ export function FanControlWorkbench() {
             />
           </div>
           <div className="wb-slider-row">
-            <label>RX 9070 GRE Heat</label>
+            <label htmlFor="wb-gpu-slider">RX 9070 GRE Heat</label>
             <span>{gpuWatts} W</span>
             <input
+              id="wb-gpu-slider"
               type="range"
               aria-label="GPU heat (W)"
               min={12}
@@ -491,9 +546,10 @@ export function FanControlWorkbench() {
             />
           </div>
           <div className="wb-slider-row">
-            <label>Room Ambient</label>
+            <label htmlFor="wb-ambient-slider">Room Ambient</label>
             <span>{ambientC}°C</span>
             <input
+              id="wb-ambient-slider"
               type="range"
               aria-label="Room temperature (°C)"
               min={18}
@@ -505,7 +561,7 @@ export function FanControlWorkbench() {
           </div>
 
           <div className="wb-simulation-controls">
-            <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+            <label className="wb-check-label">
               <input type="checkbox" checked={gpuZeroRpm} onChange={(e) => setGpuZeroRpm(e.target.checked)} />
               Adrenalin Zero RPM
             </label>
@@ -529,6 +585,88 @@ export function FanControlWorkbench() {
 
         {probeEnabled && <TemperatureProbe point={probePoint} onPointChange={setProbePoint} a={field} b={fieldB} compare={vsMode} />}
 
+        {!vsMode && metrics && livePerformance && (
+          <section className="wb-card wb-health-card" aria-labelledby="wb-health-heading">
+            <div className="wb-card-title">
+              <span id="wb-health-heading">System Health &amp; Diagnostics</span>
+              <span className="wb-health-score-wrap">
+                <span className="wb-grade-badge" data-grade={livePerformance.grade}>{livePerformance.grade}</span>
+                <strong className="wb-health-score">{livePerformance.score.toFixed(1)} <small>/ 100</small></strong>
+              </span>
+            </div>
+
+            <div className="wb-subscore-list">
+              {[
+                ['Thermal protection', livePerformance.subScores.thermal, 'var(--accent)'],
+                ['Acoustics & power', livePerformance.subScores.acousticPower, 'var(--ok)'],
+                ['Airflow & dust', livePerformance.subScores.airflowDust, 'var(--warn)'],
+                ['Control stability', livePerformance.subScores.stability, 'var(--profile-c)'],
+              ].map(([label, val, color]) => (
+                <div className="wb-subscore-row" key={String(label)}>
+                  <span>{label}</span>
+                  <div className="wb-subscore-bar">
+                    <div style={{ width: `${Number(val)}%`, background: String(color) }} />
+                  </div>
+                  <span>{Number(val).toFixed(0)}</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="wb-kv-grid wb-diag-grid">
+              <div className="wb-kv">
+                <span>Noise</span>
+                <strong>{metrics.diagnostics.noiseDba.toFixed(1)} dBA</strong>
+              </div>
+              <div className="wb-kv">
+                <span>Dust ingress</span>
+                <strong className={metrics.diagnostics.unfilteredIntakeCfm >= 0.8 ? 'wb-warn-text' : undefined}>
+                  {metrics.diagnostics.dustIngressMgHr.toFixed(2)} mg/h
+                </strong>
+              </div>
+              <div className="wb-kv">
+                <span>Unfiltered air</span>
+                <strong className={metrics.diagnostics.unfilteredIntakeCfm >= 0.8 ? 'wb-warn-text' : undefined}>
+                  {metrics.diagnostics.unfilteredIntakeCfm.toFixed(1)} CFM
+                </strong>
+              </div>
+              <div className="wb-kv">
+                <span>Stagnant hot</span>
+                <strong className={metrics.diagnostics.stagnantHotPct >= 6 ? 'wb-warn-text' : undefined}>
+                  {metrics.diagnostics.stagnantHotPct.toFixed(1)}%
+                </strong>
+              </div>
+              <div className="wb-kv">
+                <span>GPU preheat</span>
+                <strong>+{Math.max(0, metrics.diagnostics.gpuIntakeTempC - applied.ambientC).toFixed(1)} °C</strong>
+              </div>
+              <div className="wb-kv">
+                <span>Backflow</span>
+                <strong>{metrics.diagnostics.backflowCfm.toFixed(2)} CFM</strong>
+              </div>
+            </div>
+
+            {livePerformance.issues.length > 0 ? (
+              <ul className="wb-findings-list wb-live-issues" aria-label="Active cooling issues">
+                {livePerformance.issues.map((issue) => (
+                  <li key={issue.id} className="wb-finding-item" data-severity={issue.severity}>
+                    <span className="wb-finding-icon">
+                      {issue.severity === 'info' ? <InfoCircleIcon size={13} /> : <AlertTriangleIcon size={13} />}
+                    </span>
+                    <div>
+                      <strong>{issue.label}</strong>
+                      <span>{issue.detail}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="wb-rank-clean">
+                <ShieldCheckIcon size={14} /> Balanced positive pressure, safe margins, and clean airflow.
+              </div>
+            )}
+          </section>
+        )}
+
         {metrics && <div className="wb-card">
           <div className="wb-card-title">
             <span>Component temperatures{vsMode ? ' · A' : ''}</span>
@@ -537,32 +675,38 @@ export function FanControlWorkbench() {
           <div className="wb-kv-grid">
             <div className="wb-kv">
               <span>CPU Tctl</span>
-              <strong style={{ color: applied.faults.loseCpuSensor ? 'var(--hot)' : 'var(--text)' }}>
+              <strong className={applied.faults.loseCpuSensor ? 'wb-disadvantage' : undefined}>
                 {metrics.physicalTemps.cpu.toFixed(1)}°C{applied.faults.loseCpuSensor ? ' (LOST)' : ''}
               </strong>
             </div>
             <div className="wb-kv">
               <span>GPU Hotspot</span>
-              <strong style={{ color: applied.faults.loseGpuSensor ? 'var(--hot)' : 'var(--text)' }}>
-                {metrics.physicalTemps.hotspot.toFixed(1)}°C{applied.faults.loseGpuSensor ? ' (LOST)' : ''}
+              <strong className={applied.faults.loseGpuSensor || applied.faults.loseGpuHotspotOnly ? 'wb-disadvantage' : undefined}>
+                {metrics.physicalTemps.hotspot.toFixed(1)}°C{applied.faults.loseGpuSensor || applied.faults.loseGpuHotspotOnly ? ' (LOST)' : ''}
               </strong>
             </div>
             <div className="wb-kv">
               <span>GPU Edge</span>
-              <strong>{metrics.physicalTemps.edge.toFixed(1)}°C</strong>
+              <strong className={applied.faults.loseGpuSensor ? 'wb-disadvantage' : undefined}>
+                {metrics.physicalTemps.edge.toFixed(1)}°C{applied.faults.loseGpuSensor ? ' (LOST)' : ''}
+              </strong>
             </div>
             <div className="wb-kv">
               <span>GPU VRAM</span>
-              <strong>{metrics.physicalTemps.vram.toFixed(1)}°C</strong>
+              <strong className={applied.faults.loseGpuSensor ? 'wb-disadvantage' : undefined}>
+                {metrics.physicalTemps.vram.toFixed(1)}°C{applied.faults.loseGpuSensor ? ' (LOST)' : ''}
+              </strong>
             </div>
             <div className="wb-kv">
               <span>SSD M2A_CPU</span>
-              <strong>{metrics.physicalTemps.ssd.toFixed(1)}°C</strong>
+              <strong className={applied.faults.loseSsdSensor ? 'wb-disadvantage' : undefined}>
+                {metrics.physicalTemps.ssd.toFixed(1)}°C{applied.faults.loseSsdSensor ? ' (LOST)' : ''}
+              </strong>
             </div>
             <div className="wb-kv">
               <span>DIMM A2 / B2</span>
-              <strong>
-                {metrics.physicalTemps.dimm1.toFixed(1)} / {metrics.physicalTemps.dimm3.toFixed(1)}°C
+              <strong className={applied.faults.loseDimmSensor ? 'wb-disadvantage' : undefined}>
+                {metrics.physicalTemps.dimm1.toFixed(1)} / {metrics.physicalTemps.dimm3.toFixed(1)}°C{applied.faults.loseDimmSensor ? ' (LOST)' : ''}
               </strong>
             </div>
           </div>
@@ -627,11 +771,11 @@ export function FanControlWorkbench() {
                 <div className="wb-bar-fill" style={{ width: `${row.duty}%`, background: row.color }} />
               </div>
               {vsMode && row.dutyB !== undefined && (
-                <div className="wb-bar-track" style={{ marginTop: 2, opacity: 0.72 }}>
-                  <div className="wb-bar-fill" style={{ width: `${row.dutyB}%`, background: '#ffb16c' }} />
+                <div className="wb-bar-track wb-bar-track-b">
+                  <div className="wb-bar-fill" style={{ width: `${row.dutyB}%`, background: 'var(--profile-b)' }} />
                 </div>
               )}
-              <div style={{ fontSize: 10.8, color: 'var(--muted)', marginTop: 3 }}>{row.sub}</div>
+              <div className="wb-fan-sub">{row.sub}</div>
             </div>
           ))}
         </div>}
@@ -640,21 +784,65 @@ export function FanControlWorkbench() {
 
         <div className="wb-card">
           <div className="wb-card-title">
-            <span>Faults &amp; Transient Injection</span>
+            <span className="wb-title-with-icon"><FaultIcon size={13} /> Fail Sensors &amp; Hardware Faults</span>
+            {anyFaultActive && (
+              <button className="wb-btn" onClick={() => setFaults(DEFAULT_FAULTS)}>
+                Clear all
+              </button>
+            )}
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+          <div className="wb-fault-section-label">Fail Sensors</div>
+          <div className="wb-fault-grid">
             {(
               [
-                ['loseCpuSensor', 'CPU Sensor Loss'],
-                ['loseGpuSensor', 'GPU Sensor Loss'],
+                ['loseCpuSensor', 'CPU Lost'],
+                ['loseGpuSensor', 'GPU All Lost'],
+                ['loseGpuHotspotOnly', 'GPU Hotspot Lost'],
+                ['loseSsdSensor', 'SSD Lost'],
+                ['loseDimmSensor', 'DIMM Lost'],
+              ] as Array<[keyof SimulationFaults, string]>
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                className={`wb-btn danger ${faults[k] ? 'active' : ''}`}
+                aria-pressed={Boolean(faults[k])}
+                onClick={() => setFaults((prev) => ({ ...prev, [k]: !prev[k] }))}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              className={`wb-btn danger ${allSensorsLost ? 'active' : ''}`}
+              aria-pressed={allSensorsLost}
+              onClick={() =>
+                setFaults((prev) => ({
+                  ...prev,
+                  loseCpuSensor: !allSensorsLost,
+                  loseGpuSensor: !allSensorsLost,
+                  loseGpuHotspotOnly: false,
+                  loseSsdSensor: !allSensorsLost,
+                  loseDimmSensor: !allSensorsLost,
+                }))
+              }
+            >
+              All Sensors Lost
+            </button>
+          </div>
+          <div className="wb-fault-section-label">Hardware Stalls &amp; Transients</div>
+          <div className="wb-fault-grid">
+            {(
+              [
                 ['stallTopFans', 'Stall Top Slims'],
                 ['stallBottomFans', 'Stall Bottoms'],
+                ['stallRadiatorFans', 'Stall Radiator'],
+                ['stallPump', 'Stall Pump'],
                 ['burstActive', 'CPU Burst (+42W)'],
               ] as Array<[keyof SimulationFaults, string]>
             ).map(([k, label]) => (
               <button
                 key={k}
                 className={`wb-btn danger ${faults[k] ? 'active' : ''}`}
+                aria-pressed={Boolean(faults[k])}
                 onClick={() => setFaults((prev) => ({ ...prev, [k]: !prev[k] }))}
               >
                 {label}
@@ -665,9 +853,24 @@ export function FanControlWorkbench() {
 
         <div className="wb-card">
           <div className="wb-card-title">
-            <span>3D Slice &amp; Physics Uncertainties</span>
+            <span className="wb-title-with-icon"><DustIcon size={13} /> Dust Buildup, 3D Slice &amp; Drag</span>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 6, marginBottom: 7 }}>
+          <div className="wb-slider-row">
+            <label htmlFor="wb-dust-slider">Dust Buildup (Filters + Fin Fouling)</label>
+            <span className={dustPct >= 50 ? 'wb-warn-text' : undefined}>
+              {dustPct}% {dustPct === 0 ? '(Clean)' : dustPct < 40 ? '(Light)' : dustPct < 75 ? '(Heavy)' : '(Clogged)'}
+            </span>
+            <input
+              id="wb-dust-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={dustPct}
+              onChange={(e) => setUncertainties((u) => ({ ...u, dustBuildup: Number(e.target.value) / 100 }))}
+            />
+          </div>
+          <div className="wb-slice-selects">
             <select className="wb-select" aria-label="Slice axis" value={sliceAxis} onChange={(e) => setSliceAxis(e.target.value as SliceAxis)}>
               <option value="z">Z-Plane (Depth)</option>
               <option value="x">X-Plane (Length)</option>
@@ -680,9 +883,10 @@ export function FanControlWorkbench() {
             </select>
           </div>
           <div className="wb-slider-row">
-            <label>Slice Position ({sliceAxis.toUpperCase()})</label>
+            <label htmlFor="wb-slice-pos-slider">Slice Position ({sliceAxis.toUpperCase()})</label>
             <span>{slicePosMm} mm</span>
             <input
+              id="wb-slice-pos-slider"
               type="range"
               min={0}
               max={1}
@@ -692,9 +896,10 @@ export function FanControlWorkbench() {
             />
           </div>
           <div className="wb-slider-row">
-            <label>S-Fold Hose Obstruction</label>
+            <label htmlFor="wb-hose-slider">S-Fold Hose Obstruction</label>
             <span>{uncertainties.hoseObstruction.toFixed(2)}×</span>
             <input
+              id="wb-hose-slider"
               type="range"
               min={0.3}
               max={2.0}
@@ -704,9 +909,10 @@ export function FanControlWorkbench() {
             />
           </div>
           <div className="wb-slider-row">
-            <label>External Filter Drag</label>
+            <label htmlFor="wb-filter-slider">External Filter Drag</label>
             <span>{uncertainties.filterDrag.toFixed(2)}×</span>
             <input
+              id="wb-filter-slider"
               type="range"
               min={0.3}
               max={2.2}
@@ -716,9 +922,10 @@ export function FanControlWorkbench() {
             />
           </div>
           <div className="wb-slider-row">
-            <label>GPU Fin Outlet Resistance</label>
+            <label htmlFor="wb-gpu-res-slider">GPU Fin Outlet Resistance</label>
             <span>{uncertainties.gpuRecirculation.toFixed(2)}×</span>
             <input
+              id="wb-gpu-res-slider"
               type="range"
               min={0.2}
               max={2.0}
@@ -728,9 +935,10 @@ export function FanControlWorkbench() {
             />
           </div>
           <div className="wb-slider-row">
-            <label>Passive Mesh Porosity</label>
+            <label htmlFor="wb-mesh-slider">Passive Mesh Porosity</label>
             <span>{uncertainties.meshPorosity.toFixed(2)}×</span>
             <input
+              id="wb-mesh-slider"
               type="range"
               min={0.3}
               max={1.8}
@@ -752,9 +960,9 @@ export function FanControlWorkbench() {
               style={{ borderLeftColor: item.color }}
               onClick={() => handleReasonClick(item)}
             >
-              <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 3 }}>{item.title}</div>
-              <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 4 }}>{item.flow}</div>
-              <div style={{ fontSize: 11, color: '#cfe7f5' }}>{item.fix}</div>
+              <div className="wb-reason-title">{item.title}</div>
+              <div className="wb-reason-flow">{item.flow}</div>
+              <div className="wb-reason-fix">{item.fix}</div>
             </button>
           ))}
         </div>
@@ -767,12 +975,12 @@ export function FanControlWorkbench() {
             </button>
           </div>
           {selectedSpec && (
-            <div style={{ background: '#121b22', border: '1px solid #243340', borderRadius: 5, padding: 7, marginBottom: 7 }}>
-              <div style={{ fontWeight: 600, color: selectedSpec.color }}>{selectedSpec.name}</div>
-              <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{selectedSpec.detail}</div>
+            <div className="wb-part-preview">
+              <div className="wb-part-preview-name" style={{ color: selectedSpec.color }}>{selectedSpec.name}</div>
+              <div className="wb-part-preview-detail">{selectedSpec.detail}</div>
             </div>
           )}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 1 }}>
+          <div className="wb-layer-list">
             {COMPONENT_SPECS.map((c) => (
               <label key={c.id} className="wb-layer-item">
                 <input
@@ -782,7 +990,7 @@ export function FanControlWorkbench() {
                 />
                 <span className="wb-dot" style={{ background: c.color }} />
                 <span
-                  style={{ color: selectedPart === c.id ? 'var(--accent)' : 'var(--text)' }}
+                  className={selectedPart === c.id ? 'wb-layer-selected' : undefined}
                   onClick={() => {
                     setSelectedPart(c.id);
                     vpRef.current?.focusPart(c.id);
@@ -806,12 +1014,23 @@ export function FanControlWorkbench() {
             <img
               src="/accuratepc3dview.png"
               alt="Recovered Lian Li B4-mATX Mesh reference layout"
-              style={{ width: '100%', borderRadius: 5, border: '1px solid var(--border)', marginBottom: 7 }}
+              className="wb-ref-photo"
             />
           )}
-          <div style={{ fontSize: 11, color: 'var(--muted)', maxHeight: 130, overflowY: 'auto' }}>
+          {profileSources.length > 0 && (
+            <div className="wb-detected-profiles">
+              <div className="wb-detected-heading">Detected Fan Control Profiles</div>
+              {profileSources.map((src) => (
+                <div key={`${src.id}:${src.relPath}`} className="wb-detected-row">
+                  <span>{src.label}</span>
+                  <span>{src.relPath}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="wb-repo-list">
             {repoFiles.map((f) => (
-              <div key={f.relPath} style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}>
+              <div key={f.relPath} className="wb-repo-row">
                 <span>{f.relPath}</span>
                 <span>{(f.sizeBytes / 1024).toFixed(1)} KB</span>
               </div>

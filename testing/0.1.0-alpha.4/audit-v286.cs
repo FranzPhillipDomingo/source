@@ -173,6 +173,12 @@ static class Audit
 
     static void Main(string[] args)
     {
+        if (args.Length == 3 && args[2] == "profile-alpha")
+        {
+            AuditProfileAlpha(args[0], args[1]);
+            return;
+        }
+
         using (var engine = new Engine(Load(args[0], args[1])))
         {
             AssertOutput("Warm idle", engine.Tick(55, 46, 49, 50, 49, 44, 44), 24, 24, 18, 75);
@@ -239,6 +245,77 @@ static class Audit
             AssertOutput("CPU full duty at beginning of cooldown", cooling, 100, 100, 22.14f, 100);
             for (int tick = 0; tick < 39; tick++) { Thread.Sleep(1000); cooling = engine.Tick(idle); }
             AssertOutput("CPU returns to warm-idle duty after cooldown", cooling, 24, 24, 18, 75);
+        }
+    }
+
+    static void AuditProfileAlpha(string installFolder, string profile)
+    {
+        var idle = new float?[] { 55, 46, 49, 50, 49, 44, 44 };
+        using (var engine = new Engine(Load(installFolder, profile)))
+        {
+            AssertOutput("Cold idle", engine.Tick(42, 42, 45, 45, 42, 40, 40), 24, 24, 18, 75);
+        }
+        using (var engine = new Engine(Load(installFolder, profile)))
+        {
+            AssertOutput("Warm idle", engine.Tick(idle), 28.86f, 30.7f, 18, 75);
+            for (int burst = 0; burst < 3; burst++)
+            {
+                if (burst > 0) Thread.Sleep(1050);
+                var transient = engine.Tick(78, 46, 49, 50, 49, 44, 44);
+                AssertOutput("CPU transient t=" + burst, new[] { transient[0], transient[1], transient[2] }, 28.86f, 30.7f, 18);
+            }
+            AssertOutput("CPU first sample at 90 C", engine.Tick(90, 46, 49, 50, 49, 44, 44), 100, 100, 36, 100);
+            AssertOutput("CPU guard held at 87 C", engine.Tick(87, 46, 49, 50, 49, 44, 44), 100, 100, 36, 100);
+            AssertOutput("CPU guard held on first cool sample", engine.Tick(idle), 100, 100, 36, 100);
+            float?[] cooled = null;
+            for (int tick = 0; tick < 36; tick++) { Thread.Sleep(1000); cooled = engine.Tick(idle); }
+            AssertOutput("CPU guard released after cooldown", cooled, 28.86f, 30.7f, 18, 75);
+        }
+
+        using (var engine = new Engine(Load(installFolder, profile)))
+        {
+            engine.Tick(idle);
+            engine.Tick(87.2f, 46, 49, 50, 49, 44, 44);
+            Thread.Sleep(1050);
+            AssertOutput("Harsh soak 87.2 C 1s trip", engine.Tick(87.2f, 46, 49, 50, 49, 44, 44), 92, 88, 18, 100);
+        }
+        using (var engine = new Engine(Load(installFolder, profile)))
+        {
+            AssertOutput("Light work", engine.Tick(62, 51, 58, 56, 52, 47, 47), 35, 34.44f, 24.29f, 75);
+        }
+        using (var engine = new Engine(Load(installFolder, profile)))
+        {
+            AssertOutput("Sustained CPU render", engine.Tick(84, 46, 49, 50, 49, 44, 44), 77.67f, 58.5f, 18, 100);
+        }
+        using (var engine = new Engine(Load(installFolder, profile)))
+        {
+            AssertOutput("GPU-only load", engine.Tick(58, 63, 79, 69, 52, 48, 48), 35.33f, 51.5f, 64, 75);
+        }
+        using (var engine = new Engine(Load(installFolder, profile)))
+        {
+            AssertOutput("Simultaneous CPU and GPU load", engine.Tick(75, 63, 79, 69, 52, 48, 48), 62, 53.33f, 64, 86.14f);
+        }
+
+        var limits = new[] { 90, 83, 97, 92, 65, 71, 71 };
+        for (int i = 1; i < Keys.Length; i++)
+        {
+            using (var engine = new Engine(Load(installFolder, profile)))
+            {
+                engine.Tick(idle);
+                var hot = (float?[])idle.Clone();
+                hot[i] = limits[i];
+                AssertOutput(Keys[i] + " immediate guard", engine.Tick(hot), 28.86f, 100, i <= 3 ? 100 : 18, 75);
+            }
+        }
+
+        using (var engine = new Engine(Load(installFolder, profile)))
+        {
+            engine.Tick(idle);
+            AssertOutput("CPU sensor unavailable", engine.Tick(null, 46, 49, 50, 49, 44, 44), 70, 65, 18, 100);
+            AssertOutput("CPU sensor zero", engine.Tick(0, 46, 49, 50, 49, 44, 44), 70, 65, 18, 100);
+            AssertOutput("GPU hotspot unavailable", engine.Tick(55, 46, null, 50, 49, 44, 44), 28, 50, 50, 75);
+            AssertOutput("All telemetry unavailable", engine.Tick(null, null, null, null, null, null, null), 70, 65, 50, 100);
+            AssertOutput("All telemetry restored", engine.Tick(idle), 28.86f, 30.7f, 18, 75);
         }
     }
 }

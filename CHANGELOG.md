@@ -1,6 +1,13 @@
 # Changelog
 
-[Compare profiles by workload and cooling priority](alpha/0.1.0-alpha.4/README.md#which-profile-fits-your-workload)
+[Compare beta, alpha, and baseline profiles by workload](beta/0.1.0-beta.1/README.md#3d-cfd-benchmark-summary-9-stages--290-simulated-seconds)
+
+## 0.1.0-beta.1 (profile alpha) · 2026-11-25
+
+- Promoted `profile alpha` to the first release candidate at [beta/0.1.0-beta.1/fancontrol-b4-matx.json](beta/0.1.0-beta.1/fancontrol-b4-matx.json) with full hardware/curve documentation in [beta/0.1.0-beta.1/README.md](beta/0.1.0-beta.1/README.md) and a synchronized root Fan Control profile at [profile alpha.json](profile%20alpha.json).
+- Tuned against the 3D incompressible Eulerian CFD model to resolve floor desk-gap / magnetic-filter starvation under GPU heat (holding bottom P12 Pro Reverse fans at `18%` on idle/CPU while applying firmer static pressure for GPU workloads), add active low-duty top exhaust (`28–30.5%`) and RS120 filtered intake (`28–29%`) at warm idle/light desktop when GPU/PSU sit in Zero RPM, add `Top exhaust · simultaneous CPU and GPU load` (`Mix(Min)`), ramp the Nautilus pump earlier (`72→81°C`), tighten the CPU latch (`88°C / 83.5°C / 12 s`), keep `<= 3 s` CPU bursts silent (`4 s` filter up to `86°C`), and protect against clogged filters / warm rooms (`1 s` guard above `86.4°C`).
+- Ranked **#1** in the 9-stage 290 s 3D CFD nominal benchmark (`54.6` mean score, `0.00 s` over targets, `19.3 J/J`) and highest mean score in the harsh stress sweep (`30°C` ambient, `5 mm` desk gap, `1.8×` filter drag, `1.5×` hose obstruction: `50.3` score, `14.1 J/J`), alongside V286 `FanControl.Library.dll` native checks and offline invariant tests in [testing/0.1.0-beta.1/results.md](testing/0.1.0-beta.1/results.md).
+- Updated the Next.js 3D CFD workbench ([FanControlWorkbench.tsx](src/components/FanControlWorkbench.tsx)) and `/api/profiles` ([route.ts](src/app/api/profiles/route.ts)) to load `0.1.0-beta.1 (profile alpha)` from `beta/`, scan deeper documentation folders (`maxDepth = 5`), and auto-detect Fan Control V286 JSON profiles on disk.
 
 ## 0.1.0-alpha.4 · 2026-11-25
 

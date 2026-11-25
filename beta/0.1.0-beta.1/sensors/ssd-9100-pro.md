@@ -1,0 +1,5 @@
+# Samsung 9100 PRO SMART temperature
+
+`/nvme/0/temperature/0` reads the primary NVMe SMART channel for the **Samsung 9100 PRO 1 TB** installed in `M2A_CPU` between the CPU pump block and the RX 9070 GRE backplate (`49°C` at live warm idle; `50°C` during the `130 s` GPU run). Samsung rates SMART operating temperature at `0–70°C`. [Samsung 9100 PRO datasheet](https://download.semiconductor.samsung.com/resources/data-sheet/Samsung_NVMe_SSD_9100_PRO_Datasheet_Rev.2.0_10149814992944.pdf)
+
+In `0.1.0-beta.1` (`profile alpha`), warm-idle/light-load cooling starts earlier on both **top exhaust** (`42→24%, 47→28.5%, 52→34%`, climbing steeply across `56→47%, 60→67%, 65→100%`) and **side radiator assist** (`43→24%, 49→28%, 54→34%, 65→65%`) to draw filtered air cleanly over `M2A_CPU`, while **bottom assist** waits until sustained SSD heat (`54→18%, 62→33%, 65→42%`). At `65°C`, an instant hold latches top exhaust at `100%` until `59°C` for `20 s`. Storage polling runs at `5 s` intervals; missing/zero readings request `47%` top and `28%` bottom.

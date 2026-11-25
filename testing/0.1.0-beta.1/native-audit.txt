@@ -1,0 +1,25 @@
+Cold idle: 24, 24, 18, 75
+Warm idle: 28.857143, 30.7, 18, 75
+CPU transient t=0: 28.857143, 30.7, 18
+CPU transient t=1: 28.857143, 30.7, 18
+CPU transient t=2: 28.857143, 30.7, 18
+CPU first sample at 90 C: 100, 100, 36, 100
+CPU guard held at 87 C: 100, 100, 36, 100
+CPU guard held on first cool sample: 100, 100, 36, 100
+CPU guard released after cooldown: 28.857143, 30.7, 18, 75
+Harsh soak 87.2 C 1s trip: 91.99974, 87.999756, 18, 100
+Light work: 35, 34.4375, 24.285715, 75
+Sustained CPU render: 77.666664, 58.5, 18, 100
+GPU-only load: 35.333332, 51.5, 64, 75
+Simultaneous CPU and GPU load: 62, 53.333332, 64, 86.14286
+edge immediate guard: 28.857143, 100, 100, 75
+hotspot immediate guard: 28.857143, 100, 100, 75
+vram immediate guard: 28.857143, 100, 100, 75
+ssd immediate guard: 28.857143, 100, 18, 75
+dimm1 immediate guard: 28.857143, 100, 18, 75
+dimm3 immediate guard: 28.857143, 100, 18, 75
+CPU sensor unavailable: 70, 65, 18, 100
+CPU sensor zero: 70, 65, 18, 100
+GPU hotspot unavailable: 28, 50, 50, 75
+All telemetry unavailable: 70, 65, 50, 100
+All telemetry restored: 28.857143, 30.7, 18, 75

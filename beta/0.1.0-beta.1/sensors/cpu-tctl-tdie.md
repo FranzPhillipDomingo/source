@@ -1,0 +1,5 @@
+# Ryzen 7 9800X3D temperature
+
+`/amdcpu/0/temperature/2` is LibreHardwareMonitor `Core (Tctl/Tdie)`. Live warm idle averaged `54.6–55.0°C` (`55.4°C` peak). AMD specifies `95°C` Tjmax. [AMD 9800X3D specs](https://www.amd.com/en/products/processors/desktops/ryzen/9000-series/amd-ryzen-7-9800x3d.html)
+
+In `0.1.0-beta.1` (`profile alpha`), CPU Tctl/Tdie gently lifts **RS120 side radiator** (`43→24%, 49→28%, 56→29%`) and **15 mm top exhaust** (`42→24%, 48→28%, 55→30.5%`) across warm idle/light load so external filter resistance and Zero-RPM GPU/PSU stagnation are cleared, holds **bottom intake** at `18%` up to `86°C` (`90→36%`), and ramps the **pump** across `72–81°C` (`75→100%`). A `4 s` rise filter (`1.0 / 1.5°C` hysteresis) suppresses `<= 3 s` boost spikes, while dedicated `1 s` harsh-filter curves catch thermal soak above `86.4°C` (`87.2→92%` rad / `88%` top, `87.6→100%`), and `88°C` latches `100%` radiator/top/pump until `83.5°C` for `12 s`. Missing or `≤ 4°C` readings request `70%` radiator, `65%` top, and `100%` pump. [Control logic](../control-logic.md)

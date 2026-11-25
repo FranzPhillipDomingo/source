@@ -2,10 +2,10 @@ import { BOTTOM_FAN_CENTERS, BOTTOM_FAN_START_MM, BOTTOM_FAN_WIDTH_MM, CASE_FRON
 import {
   ControlKey,
   FanControlRuntime,
-  PROFILES,
   ProfileId,
   RPM_CALIBRATION,
   SensorReadings,
+  getProfile,
   gpuCurveDuty,
   interpolateCurve,
 } from '@/lib/fanProfiles';
@@ -32,20 +32,28 @@ const FACE_AREA = GRID_DX ** 2;
 const AIR_KINEMATIC_VISCOSITY = 1.55e-5;
 const CONTROLLER_INTERVAL = 1; // Fan Control PWM slew is per update.
 
-export type WorkloadPresetId = 'idle' | 'light' | 'gpu' | 'cpu' | 'gaming' | 'combined';
+export type WorkloadPresetId = 'idle' | 'light' | 'gpu' | 'cpu' | 'gaming' | 'gaming4k' | 'combined';
 
 export interface PhysicsUncertainties {
   hoseObstruction: number; // 0.25..2.0 (1.0 nominal)
-  filterDrag: number; // 0.3..2.2 (1.0 nominal)
+  filterDrag: number; // External radiator filter, 0.3..2.2 (1.0 nominal)
+  floorFilterDrag?: number; // Defaults to filterDrag for the workbench's shared filter control.
+  deskGapMm?: number; // Sub-grid tabletop clearance, 8 mm in the rendered geometry.
   gpuRecirculation: number; // lateral GPU fin resistance multiplier (1.0 nominal)
   meshPorosity: number; // 0.3..1.8 (1.0 nominal)
+  dustBuildup?: number; // 0..1 (0 = clean, 1 = heavy filter + fin + mesh fouling)
 }
 
 export interface SimulationFaults {
   loseCpuSensor: boolean;
   loseGpuSensor: boolean;
+  loseGpuHotspotOnly?: boolean;
+  loseSsdSensor?: boolean;
+  loseDimmSensor?: boolean;
   stallTopFans: boolean;
   stallBottomFans: boolean;
+  stallRadiatorFans?: boolean;
+  stallPump?: boolean;
   burstActive: boolean;
 }
 
@@ -60,6 +68,26 @@ export interface SimulationInputs {
 }
 
 type FanSpeeds = Record<ControlKey | 'gpu' | 'psu', number>;
+
+export interface CFDDiagnostics {
+  noiseDba: number;
+  dustBuildup: number;
+  unfilteredIntakeCfm: number;
+  filteredIntakeCfm: number;
+  dustIngressMgHr: number;
+  filterLoadMgHr: number;
+  backflowCfm: number;
+  bypassPct: number;
+  stagnantHotPct: number;
+  meanAirTempC: number;
+  maxAirTempC: number;
+  hosePocketTempC: number;
+  gpuIntakeTempC: number;
+  cpuCoolantDeltaC: number;
+  gpuHotspotDeltaC: number;
+  negativePressurePa: number;
+  cfmPerWatt: number;
+}
 
 export interface CFDMetrics {
   simTimeSec: number;
@@ -94,6 +122,7 @@ export interface CFDMetrics {
   };
   maxDivergence: number;
   heatBalance: HeatBalance;
+  diagnostics: CFDDiagnostics;
 }
 
 export const WORKLOAD_PRESETS: Record<
@@ -130,6 +159,12 @@ export const WORKLOAD_PRESETS: Record<
     gpuWatts: 235,
     note: 'Mixed CPU + GPU gaming load testing top vs. bottom fan balance.',
   },
+  gaming4k: {
+    label: '4K gaming',
+    cpuWatts: 72,
+    gpuWatts: 270,
+    note: 'GPU-heavy gaming scenario with an estimated 270 W GPU load.',
+  },
   combined: {
     label: 'Combined torture',
     cpuWatts: 138,
@@ -143,10 +178,20 @@ export const DEFAULT_UNCERTAINTIES: PhysicsUncertainties = {
   filterDrag: 1.0,
   gpuRecirculation: 1.0,
   meshPorosity: 1.0,
+  dustBuildup: 0,
 };
 
 export const DEFAULT_FAULTS: SimulationFaults = {
-  loseCpuSensor: false, loseGpuSensor: false, stallTopFans: false, stallBottomFans: false, burstActive: false,
+  loseCpuSensor: false,
+  loseGpuSensor: false,
+  loseGpuHotspotOnly: false,
+  loseSsdSensor: false,
+  loseDimmSensor: false,
+  stallTopFans: false,
+  stallBottomFans: false,
+  stallRadiatorFans: false,
+  stallPump: false,
+  burstActive: false,
 };
 
 const INITIAL_INPUTS: SimulationInputs = {
@@ -268,7 +313,8 @@ export class B4CFDSolver {
   }
 
   private getGeometryKey(u: PhysicsUncertainties): string {
-    return `${u.hoseObstruction.toFixed(3)}:${u.filterDrag.toFixed(3)}:${u.gpuRecirculation.toFixed(3)}:${u.meshPorosity.toFixed(3)}`;
+    return [u.hoseObstruction, u.filterDrag, u.gpuRecirculation, u.meshPorosity,
+      u.floorFilterDrag ?? u.filterDrag, u.deskGapMm ?? DESK_GAP_MM, u.dustBuildup ?? 0].map((value) => value.toFixed(3)).join(':');
   }
 
   /**
@@ -279,10 +325,13 @@ export class B4CFDSolver {
     if (key === this.lastGeometryKey) return;
     this.lastGeometryKey = key;
 
+    const dust = clamp(unc.dustBuildup ?? 0, 0, 1);
     const hoseObs = clamp(unc.hoseObstruction, 0.25, 2.2);
-    const filt = clamp(unc.filterDrag, 0.25, 2.5);
+    const filt = clamp(unc.filterDrag * (1 + 1.15 * dust), 0.25, 3.2);
+    const floorFilter = clamp((unc.floorFilterDrag ?? unc.filterDrag) * (1 + 1.45 * dust), 0.25, 3.5);
+    const deskGap = clamp(unc.deskGapMm ?? DESK_GAP_MM, 3, 30) / 1000;
     const gpuRecirc = clamp(unc.gpuRecirculation, 0.2, 2.2);
-    const meshPor = clamp(unc.meshPorosity, 0.25, 2.0);
+    const meshPor = clamp(unc.meshPorosity * (1 - 0.32 * dust), 0.25, 2.0);
 
     for (let k = 0; k < GRID_NZ; k++) {
       const z = Z_MIN_MM + (k + 0.5) * 10;
@@ -391,9 +440,9 @@ export class B4CFDSolver {
             // Transverse YZ heatsink fins: low drag along Z, moderate Y (higher outside Screen Cooling), high X
             type = CELL_POROUS_GPU_FINS;
             const inScreenCutout = x >= 237 && x <= 286 && z >= 38 && z <= 121;
-            dxDrag = 75;
-            dyDrag = inScreenCutout ? 12 : 30;
-            dzDrag = 6.5 * gpuRecirc;
+            dxDrag = 75 * (1 + 0.35 * dust);
+            dyDrag = (inScreenCutout ? 12 : 30) * (1 + 0.55 * dust);
+            dzDrag = 6.5 * gpuRecirc * (1 + 0.55 * dust);
 
             for (let g = 0; g < 3; g++) {
               if (y <= 60 && Math.hypot(x - GPU_FAN_X[g], z - 78) <= GPU_FAN_R[g]) {
@@ -406,9 +455,9 @@ export class B4CFDSolver {
           if (type === CELL_AIR && radiatorX >= 12 && radiatorX <= 408 && y >= 127 && y <= 247 && z >= 130 && z < 160) {
             type = CELL_POROUS_RAD;
             // Tubular channels guide flow straight along -Z while resisting transverse slip
-            dxDrag = 160;
-            dyDrag = 160;
-            dzDrag = 55;
+            dxDrag = 160 * (1 + 0.4 * dust);
+            dyDrag = 160 * (1 + 0.4 * dust);
+            dzDrag = 55 * (1 + 0.65 * dust);
           }
 
           // 3x RS120 fan planes (z = 160..180) + external filter/mesh (k = 18 -> z = 180..190)
@@ -438,8 +487,8 @@ export class B4CFDSolver {
               if (y >= 10 && y < 31 && this.botZone[idx] < 0) type = CELL_SOLID;
               else if (y < 10) {
                 type = CELL_POROUS_MESH;
-              const overFilter = x >= 8 * CASE_X_SCALE && x <= 412 * CASE_X_SCALE && z >= 20 && z <= 170;
-                dyDrag += overFilter ? 4.8 * filt + 1.5 / meshPor : 0.8;
+                const overFilter = x >= 8 * CASE_X_SCALE && x <= 412 * CASE_X_SCALE && z >= 20 && z <= 170;
+                dyDrag += overFilter ? 4.8 * floorFilter + 1.5 / meshPor : 0.8;
               }
             }
           }
@@ -487,14 +536,14 @@ export class B4CFDSolver {
       }
     }
 
-    this.rebuildFaceMasks(meshPor, filt);
+    this.rebuildFaceMasks(meshPor, filt, floorFilter, deskGap, dust);
     this.rebuildTopology();
   }
 
-  private rebuildFaceMasks(meshPor: number, filt: number) {
+  private rebuildFaceMasks(meshPor: number, filt: number, floorFilter: number, deskGap: number, dust: number) {
     const baseOpenCond = clamp(0.45 * meshPor, 0.12, 0.95);
-    const radCond = 0.55;
-    const gpuFinCond = 0.72;
+    const radCond = 0.55 / (1 + 0.35 * dust);
+    const gpuFinCond = 0.72 / (1 + 0.3 * dust);
 
     const cellPermeability = (t: number): number => {
       if (t === CELL_SOLID || t === CELL_AMBIENT) return 0;
@@ -540,17 +589,16 @@ export class B4CFDSolver {
             this.ambY[fi] = 0;
           } else if (bot === CELL_AMBIENT || top === CELL_AMBIENT) {
             const inner = bot === CELL_AMBIENT ? top : bot;
-            const floorFilterDrop = j === 0 && i >= 3 && i <= 42 ? clamp(1 / (0.65 + 0.35 * filt), 0.35, 1.1) : 1.0;
+            const floorFilterDrop = j === 0 && i >= 3 && i <= 42 ? clamp(1 / (0.65 + 0.35 * floorFilter), 0.35, 1.1) : 1.0;
             this.condY[fi] = cellPermeability(inner) * clamp(0.75 * meshPor, 0.25, 1.0) * floorFilterDrop;
             this.ambY[fi] = bot === CELL_AMBIENT ? 1 : 2;
             if (j === 0) {
               const x = X_MIN_MM + (i + 0.5) * 10;
               const z = (k + 0.5) * 10;
               const length = nearestFloorEdge(x, z).distanceMm / 1000;
-              const gap = DESK_GAP_MM / 1000;
               // Parallel-plate viscous loss. Mean sideways speed grows with the
               // tributary path length, approximately |vNormal| * length / (2 * gap).
-              this.deskGapDrag[i + GRID_NX * k] = 6 * AIR_KINEMATIC_VISCOSITY * length ** 2 / (GRID_DX * gap ** 3);
+              this.deskGapDrag[i + GRID_NX * k] = 6 * AIR_KINEMATIC_VISCOSITY * length ** 2 / (GRID_DX * deskGap ** 3);
             }
           } else {
             this.condY[fi] = Math.min(cellPermeability(bot), cellPermeability(top));
@@ -690,12 +738,16 @@ export class B4CFDSolver {
 
   private getReportedReadings(faults: SimulationFaults): SensorReadings {
     const t = this.thermal.temperatures();
+    const loseGpuAll = faults.loseGpuSensor;
     return {
       ...t,
       cpu: faults.loseCpuSensor ? null : t.cpu,
-      edge: faults.loseGpuSensor ? null : t.edge,
-      hotspot: faults.loseGpuSensor ? null : t.hotspot,
-      vram: faults.loseGpuSensor ? null : t.vram,
+      edge: loseGpuAll ? null : t.edge,
+      hotspot: loseGpuAll || faults.loseGpuHotspotOnly ? null : t.hotspot,
+      vram: loseGpuAll ? null : t.vram,
+      ssd: faults.loseSsdSensor ? null : t.ssd,
+      dimm1: faults.loseDimmSensor ? null : t.dimm1,
+      dimm3: faults.loseDimmSensor ? null : t.dimm3,
     };
   }
 
@@ -889,10 +941,49 @@ export class B4CFDSolver {
     }
   }
 
+  private computeNoiseDba(rpms: FanSpeeds, filterDrag: number, dust: number): number {
+    const turb = 2.2 * dust + 1.2 * Math.max(0, filterDrag - 1);
+    const banks: Array<[rpm: number, refRpm: number, refDba: number, slope: number, hasFilter: boolean]> = [
+      [rpms.radiator, 2100, 38.5, 42, true],
+      [rpms.top, 2015, 39.5, 40, false],
+      [rpms.bottom, 3000, 44.5, 42, true],
+      [rpms.gpu, 3843, 43.0, 42, false],
+      [rpms.pump, 3169, 25.5, 28, false],
+      [rpms.psu, 3000, 37.0, 38, false],
+    ];
+    let energy = 10 ** 1.8; // 18 dBA ambient room floor
+    for (const [rpm, refRpm, refDba, slope, hasFilter] of banks) {
+      if (rpm <= 5) continue;
+      const ratio = clamp(rpm / refRpm, 0.08, 1.5);
+      const spl = refDba + slope * Math.log10(ratio) + (hasFilter ? turb : 0.4 * turb);
+      energy += 10 ** (spl / 10);
+    }
+    return 10 * Math.log10(energy);
+  }
+
+  private computePowerW(rpms: FanSpeeds): number {
+    const banks: Array<[number, number, number]> = [
+      [rpms.radiator, 2100, 14.4],
+      [rpms.top, 2015, 6],
+      [rpms.bottom, 3000, 14.4],
+      [rpms.gpu, 3843, 9],
+      [rpms.pump, 3169, 5],
+      [rpms.psu, 3000, 3],
+    ];
+    let total = 0;
+    for (const [rpm, ref, watts] of banks) {
+      const r = Math.max(0, rpm / ref);
+      total += watts * (0.18 * r + 0.82 * r ** 3);
+    }
+    return total;
+  }
+
   private computeMetricsSnapshot(inputs: SimulationInputs): CFDMetrics {
     const reported = this.getReportedReadings(inputs.faults);
     const { duties, rpms } = this;
     const faceArea = FACE_AREA;
+    const ambientC = inputs.ambientC;
+    const dust = clamp(inputs.uncertainties.dustBuildup ?? 0, 0, 1);
     let radRear = 0;
     let radMid = 0;
     let radFront = 0;
@@ -906,6 +997,9 @@ export class B4CFDSolver {
     let frontBleed = 0;
     let netIn = 0;
     let netOut = 0;
+    let filteredIn = 0;
+    let unfilteredIn = 0;
+    let backflowM3s = 0;
     let maxDiv = 0;
 
     let pSum = 0;
@@ -916,6 +1010,14 @@ export class B4CFDSolver {
     let pTopCnt = 0;
     let pHoseSum = 0;
     let pHoseCnt = 0;
+
+    let tSum = 0;
+    let maxAirTempC = ambientC;
+    let stagnantHotCount = 0;
+    let tHoseSum = 0;
+    let tHoseCnt = 0;
+    let tGpuSum = 0;
+    let tGpuCnt = 0;
 
     // 1. Exterior boundary mass balance across every ambient-adjacent face
     for (let k = 0; k < GRID_NZ; k++) {
@@ -928,18 +1030,29 @@ export class B4CFDSolver {
           const y = Y_MIN_MM + (j + 0.5) * 10;
           const z = Z_MIN_MM + (k + 0.5) * 10;
 
-          this.div[idx] = (
-            this.u[uIndex(i + 1, j, k)] - this.u[uIndex(i, j, k)]
-            + this.v[vIndex(i, j + 1, k)] - this.v[vIndex(i, j, k)]
-            + this.w[wIndex(i, j, k + 1)] - this.w[wIndex(i, j, k)]
-          ) / GRID_DX;
+          const uL = this.u[uIndex(i, j, k)];
+          const uR = this.u[uIndex(i + 1, j, k)];
+          const vB = this.v[vIndex(i, j, k)];
+          const vT = this.v[vIndex(i, j + 1, k)];
+          const wBk = this.w[wIndex(i, j, k)];
+          const wFr = this.w[wIndex(i, j, k + 1)];
+
+          this.div[idx] = (uR - uL + vT - vB + wFr - wBk) / GRID_DX;
           maxDiv = Math.max(maxDiv, Math.abs(this.div[idx]));
           pSum += this.p[idx];
           pCount++;
 
+          const tCell = this.temp[idx];
+          tSum += tCell;
+          if (tCell > maxAirTempC) maxAirTempC = tCell;
+          const speedC = Math.hypot(0.5 * (uL + uR), 0.5 * (vB + vT), 0.5 * (wBk + wFr));
+          if (tCell - ambientC >= 10 && speedC < 0.15) stagnantHotCount++;
+
           if (y >= 15 && y <= 48 && x >= 15 && x <= 295 && z >= 25 && z <= 145) {
             pGpuSum += this.p[idx];
             pGpuCnt++;
+            tGpuSum += tCell;
+            tGpuCnt++;
           }
           if (y >= 245 && y <= 270 && x >= 35 && x <= 280 && z >= 35 && z <= 150) {
             pTopSum += this.p[idx];
@@ -948,11 +1061,14 @@ export class B4CFDSolver {
           if (x >= 40 && x <= 145 && y >= 170 && y <= 245 && z >= 45 && z <= 125) {
             pHoseSum += this.p[idx];
             pHoseCnt++;
+            tHoseSum += tCell;
+            tHoseCnt++;
           }
 
           // Radiator outlet plane at k = 13 (w points -Z into case)
           if (ct === CELL_POROUS_RAD && k === 13) {
-            const q = -this.w[wIndex(i, j, 13)] * faceArea;
+            const q = -wBk * faceArea;
+            if (q < 0) backflowM3s += -q;
             if (x < 150 + RADIATOR_X_SHIFT_MM) radRear += q;
             else if (x < 270 + RADIATOR_X_SHIFT_MM) radMid += q;
             else radFront += q;
@@ -960,48 +1076,68 @@ export class B4CFDSolver {
 
           // Bottom fan outlet plane at j = 3 (y = 30 mm)
           if (j === 3 && this.botZone[cellIndex(i, 2, k)] >= 0) {
-            const q = this.v[vIndex(i, 3, k)] * faceArea;
+            const q = vB * faceArea;
+            if (q < 0) backflowM3s += -q;
             botTotal += q;
             if (x >= 300) botBypass += q;
           }
 
           // Top exhaust outlet plane at j = 28 (y = 280 mm)
           if (j === 28 && this.topZone[cellIndex(i, 27, k)] >= 0) {
-            const q = this.v[vIndex(i, 28, k)] * faceArea;
+            const q = vB * faceArea;
+            if (q < 0) backflowM3s += -q;
             if (x < 160) topRear += q;
             else topCenter += q;
           }
 
           // GPU Screen Cooling outlet at y = 90 mm (x = 237..286, z = 38..121).
           if (j === 9 && x >= 237 && x <= 286 && z >= 38 && z <= 121) {
-            gpuScreen += Math.max(0, this.v[vIndex(i, 9, k)]) * faceArea;
+            gpuScreen += Math.max(0, vB) * faceArea;
           }
 
           // GPU lateral fin discharge through the two faces of the porous fin bank.
           if (ct === CELL_POROUS_GPU_FINS && y >= 55 && y <= 88 && x >= 15 && x <= 285) {
-            if (k === 13) gpuSide += Math.max(0, this.w[wIndex(i, j, 14)]) * faceArea;
-            if (k === 1) gpuSide += Math.max(0, -this.w[wIndex(i, j, 1)]) * faceArea;
+            if (k === 13) gpuSide += Math.max(0, wFr) * faceArea;
+            if (k === 1) gpuSide += Math.max(0, -wBk) * faceArea;
           }
-
         }
       }
     }
 
     const velocities = [this.u, this.v, this.w];
-    for (const { axis, index, sign, x } of this.openings) {
+    for (const { axis, index, sign, x, y, z } of this.openings) {
       const q = sign * velocities[axis][index] * faceArea;
       if (q > 0) netOut += q;
-      else netIn -= q;
+      else {
+        const inQ = -q;
+        netIn += inQ;
+        const isSideFilter = axis === 2 && sign > 0 && z >= 180 && x >= 30 && x <= 390 && y >= 127 && y <= 247;
+        const isFloorFilter = axis === 1 && sign < 0 && y < 10 && x >= 8 * CASE_X_SCALE && x <= 412 * CASE_X_SCALE && z >= 20 && z <= 170;
+        if (isSideFilter || isFloorFilter) filteredIn += inQ;
+        else unfilteredIn += inQ;
+      }
       if (axis === 0 && sign < 0 && x < 10) rearBleed += q;
       if (axis === 0 && sign > 0 && x >= CASE_FRONT_MM - 6) frontBleed += q;
     }
 
     const radTotal = radRear + radMid + radFront;
     const topTotal = topRear + topCenter;
+    const physicalTemps = this.thermal.temperatures();
+    const caseMean = pCount > 0 ? pSum / pCount : 0;
+    const filteredIntakeCfm = filteredIn * M3S_TO_CFM;
+    const unfilteredIntakeCfm = unfilteredIn * M3S_TO_CFM;
+    // Indoor PM (~35 ug/m^3 -> 0.0595 mg/hr per CFM); dust filters trap ~78%.
+    const mgPerHrPerCfm = 0.0595;
+    const filterLoadMgHr = filteredIntakeCfm * mgPerHrPerCfm * 0.78;
+    const dustIngressMgHr = unfilteredIntakeCfm * mgPerHrPerCfm + filteredIntakeCfm * mgPerHrPerCfm * 0.22;
+    const powerW = this.computePowerW(rpms);
+    const bottomCfm = botTotal * M3S_TO_CFM;
+    const bypassCfm = botBypass * M3S_TO_CFM;
+    const activeCoolingCfm = Math.max(0, radTotal * M3S_TO_CFM) + Math.max(0, bottomCfm) + Math.max(0, topTotal * M3S_TO_CFM);
 
     return {
       simTimeSec: this.simTime,
-      physicalTemps: this.thermal.temperatures(),
+      physicalTemps,
       reportedReadings: reported,
       coolantC: this.thermal.coolantC,
       duties,
@@ -1011,8 +1147,8 @@ export class B4CFDSolver {
         radiatorRear: radRear * M3S_TO_CFM,
         radiatorMid: radMid * M3S_TO_CFM,
         radiatorFront: radFront * M3S_TO_CFM,
-        bottom: botTotal * M3S_TO_CFM,
-        bottomBypass: botBypass * M3S_TO_CFM,
+        bottom: bottomCfm,
+        bottomBypass: bypassCfm,
         top: topTotal * M3S_TO_CFM,
         topRear: topRear * M3S_TO_CFM,
         topCenter: topCenter * M3S_TO_CFM,
@@ -1025,13 +1161,32 @@ export class B4CFDSolver {
         balanceErrorCfm: Math.abs(netIn - netOut) * M3S_TO_CFM,
       },
       pressuresPa: {
-        caseMean: pCount > 0 ? pSum / pCount : 0,
+        caseMean,
         gpuPlenum: pGpuCnt > 0 ? pGpuSum / pGpuCnt : 0,
         topPlenum: pTopCnt > 0 ? pTopSum / pTopCnt : 0,
         hosePocket: pHoseCnt > 0 ? pHoseSum / pHoseCnt : 0,
       },
       maxDivergence: maxDiv,
       heatBalance: this.heatBalance,
+      diagnostics: {
+        noiseDba: this.computeNoiseDba(rpms, inputs.uncertainties.filterDrag, dust),
+        dustBuildup: dust,
+        unfilteredIntakeCfm,
+        filteredIntakeCfm,
+        dustIngressMgHr,
+        filterLoadMgHr,
+        backflowCfm: backflowM3s * M3S_TO_CFM,
+        bypassPct: bottomCfm > 0.5 ? clamp((Math.max(0, bypassCfm) / bottomCfm) * 100, 0, 100) : 0,
+        stagnantHotPct: pCount > 0 ? (stagnantHotCount / pCount) * 100 : 0,
+        meanAirTempC: pCount > 0 ? tSum / pCount : ambientC,
+        maxAirTempC,
+        hosePocketTempC: tHoseCnt > 0 ? tHoseSum / tHoseCnt : ambientC,
+        gpuIntakeTempC: tGpuCnt > 0 ? tGpuSum / tGpuCnt : ambientC,
+        cpuCoolantDeltaC: physicalTemps.cpu - this.thermal.coolantC,
+        gpuHotspotDeltaC: physicalTemps.hotspot - physicalTemps.edge,
+        negativePressurePa: Math.max(0, -caseMean),
+        cfmPerWatt: powerW > 0 ? activeCoolingCfm / powerW : 0,
+      },
     };
   }
 
@@ -1041,7 +1196,17 @@ export class B4CFDSolver {
   }
 
   private refreshFanCommands(inputs: SimulationInputs, dt: number, steady: boolean) {
-    this.commands = this.runtime.step(PROFILES[inputs.profileId], this.getReportedReadings(inputs.faults), dt, steady);
+    this.commands = this.runtime.step(getProfile(inputs.profileId), this.getReportedReadings(inputs.faults), dt, steady);
+  }
+
+  private getFaultKey(faults: SimulationFaults): string {
+    return [
+      faults.loseCpuSensor,
+      faults.loseGpuSensor,
+      faults.loseGpuHotspotOnly,
+      faults.loseSsdSensor,
+      faults.loseDimmSensor,
+    ].map((flag) => Number(Boolean(flag))).join(':');
   }
 
   private updateActuators(inputs: SimulationInputs) {
@@ -1051,10 +1216,13 @@ export class B4CFDSolver {
     const gpu = this.gpuSpinning ? gpuCurveDuty(inputs.profileId, this.thermal.hotspotC, false) : 0;
     const systemDcW = this.effectiveCpuWatts(inputs) + inputs.gpuWatts + AUXILIARY_DC_W;
     const psu = systemDcW > 340 ? clamp(20 + (systemDcW - 340) / 510 * 80, 20, 100) : 0;
+    const pumpDuty = inputs.faults.stallPump ? 0 : this.commands.pump;
     this.duties = {
       ...this.commands,
+      radiator: inputs.faults.stallRadiatorFans ? 0 : this.commands.radiator,
       top: inputs.faults.stallTopFans ? 0 : this.commands.top,
       bottom: inputs.faults.stallBottomFans ? 0 : this.commands.bottom,
+      pump: pumpDuty,
       gpu,
       psu,
     };
@@ -1063,7 +1231,7 @@ export class B4CFDSolver {
       radiator: interpolateCurve(RPM_CALIBRATION.radiator, d.radiator),
       top: interpolateCurve(RPM_CALIBRATION.top, d.top),
       bottom: interpolateCurve(RPM_CALIBRATION.bottom, d.bottom),
-      pump: interpolateCurve(RPM_CALIBRATION.pump, d.pump),
+      pump: inputs.faults.stallPump ? 0 : interpolateCurve(RPM_CALIBRATION.pump, d.pump),
       gpu: interpolateCurve(RPM_CALIBRATION.gpu, d.gpu),
       psu: psu > 0 ? 750 + 22.5 * psu : 0,
     };
@@ -1073,7 +1241,11 @@ export class B4CFDSolver {
    * Advances the thermal network and air enthalpy through the requested time.
    * Momentum is relaxed on the faster airflow time scale and held during each thermal interval.
    */
-  step(inputs: SimulationInputs, dtSeconds = 0.25, options?: { steadyFan?: boolean; fluidSubsteps?: number }): CFDMetrics {
+  step(
+    inputs: SimulationInputs,
+    dtSeconds = 0.25,
+    options?: { steadyFan?: boolean; fluidSubsteps?: number; skipFlow?: boolean; quasiSteadyAir?: boolean },
+  ): CFDMetrics {
     if (!(dtSeconds > 0) || !Number.isFinite(dtSeconds)) return this.lastMetrics;
     this.field.ambientC = inputs.ambientC;
     this.rebuildGeometry(inputs.uncertainties);
@@ -1083,8 +1255,10 @@ export class B4CFDSolver {
       this.controlProfile = inputs.profileId;
       this.refreshFanCommands(inputs, 0, true);
     }
-    const faultKey = Number(inputs.faults.loseCpuSensor) + ':' + Number(inputs.faults.loseGpuSensor);
+    const faultKey = this.getFaultKey(inputs.faults);
+    const dust = clamp(inputs.uncertainties.dustBuildup ?? 0, 0, 1);
     let remaining = dtSeconds;
+    let flowSolved = false;
 
     while (remaining > 1e-9) {
       if (this.controllerElapsed >= CONTROLLER_INTERVAL - 1e-9 || options?.steadyFan || this.controlFaultKey !== faultKey) {
@@ -1094,10 +1268,16 @@ export class B4CFDSolver {
       }
       const dt = Math.min(remaining, CONTROLLER_INTERVAL - this.controllerElapsed);
       this.updateActuators(inputs);
-      this.relaxAirflow(density, options?.fluidSubsteps ?? (this.simTime === 0 ? 10 : 4));
+      const substeps = options?.fluidSubsteps ?? (this.simTime === 0 ? 10 : 4);
+      if (!options?.skipFlow && substeps > 0 && !flowSolved) {
+        this.relaxAirflow(density, substeps);
+        this.thermal.markTransportDirty();
+        flowSolved = true;
+      }
       this.heatBalance = this.thermal.advance(
         dt, this.field, this.cells, [this.ambX, this.ambY, this.ambZ], density,
-        this.effectiveCpuWatts(inputs), inputs.gpuWatts, this.rpms.pump, this.rpms.psu,
+        this.effectiveCpuWatts(inputs), inputs.gpuWatts, this.rpms.pump, this.rpms.psu, dust,
+        Boolean(options?.quasiSteadyAir),
       );
       this.controllerElapsed += dt;
       this.simTime += dt;
@@ -1133,7 +1313,7 @@ export class B4CFDSolver {
     this.simTime = 0;
     this.controllerElapsed = 0;
     this.controlProfile = inputs.profileId;
-    this.controlFaultKey = Number(inputs.faults.loseCpuSensor) + ':' + Number(inputs.faults.loseGpuSensor);
+    this.controlFaultKey = this.getFaultKey(inputs.faults);
     this.gpuSpinning = false;
     this.heatBalance = EMPTY_HEAT_BALANCE;
     this.refreshFanCommands(inputs, 0, true);

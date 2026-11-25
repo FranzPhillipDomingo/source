@@ -1,15 +1,21 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ProfileId } from '@/lib/fanProfiles';
+import type { ProfileDefinition, ProfileId } from '@/lib/fanProfiles';
 import type { SimulationInputs } from '@/lib/physics/cfdSolver';
 import { FAST_FORWARD_TICKS, TICK_SECONDS, SimulationRequest, SimulationResponse } from '@/lib/physics/simulationRun';
 
 type FrameResponse = Extract<SimulationResponse, { kind: 'frame' }>;
 
-export function useCaseSimulation(inputs: SimulationInputs, profileB: ProfileId | null, paused: boolean) {
-  const settings = useRef({ inputs, profileB, paused });
-  settings.current = { inputs, profileB, paused };
+export function useCaseSimulation(
+  inputs: SimulationInputs,
+  profileB: ProfileId | null,
+  paused: boolean,
+  customProfiles?: ProfileDefinition[],
+  profileVersion = 0,
+) {
+  const settings = useRef({ inputs, profileB, paused, customProfiles });
+  settings.current = { inputs, profileB, paused, customProfiles };
   const workerRef = useRef<Worker | null>(null);
   const busy = useRef(false);
   const restartPending = useRef(true);
@@ -24,11 +30,11 @@ export function useCaseSimulation(inputs: SimulationInputs, profileB: ProfileId 
   const dispatch = useCallback((automatic: boolean) => {
     const worker = workerRef.current;
     if (!worker || busy.current || failed.current) return;
-    const { inputs: current, profileB: second, paused: isPaused } = settings.current;
+    const { inputs: current, profileB: second, paused: isPaused, customProfiles: profiles } = settings.current;
     let message: SimulationRequest;
     if (restartPending.current) {
       restartPending.current = false;
-      message = { kind: 'reset', runId: runId.current, inputs: current, profileB: second };
+      message = { kind: 'reset', runId: runId.current, inputs: current, profileB: second, customProfiles: profiles };
     } else if (fastTicks.current > 0) {
       message = { kind: 'advance', runId: runId.current, inputs: current, ticks: Math.min(4, fastTicks.current), fast: true };
     } else if (stepsPending.current > 0 || (automatic && !isPaused && !document.hidden)) {
@@ -98,7 +104,7 @@ export function useCaseSimulation(inputs: SimulationInputs, profileB: ProfileId 
     dispatch(false);
   }, [dispatch]);
 
-  useEffect(reset, [inputs.profileId, profileB, reset]);
+  useEffect(reset, [inputs.profileId, profileB, profileVersion, reset]);
 
   const singleStep = () => {
     if (failed.current || fastTicks.current) return;

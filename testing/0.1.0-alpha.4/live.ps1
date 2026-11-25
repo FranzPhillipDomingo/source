@@ -5,11 +5,12 @@ param(
     [Parameter(Mandatory)]
     [string]$ResultsPath,
     [string[]]$Profiles = @('baseline', 'alpha3', 'alpha4'),
-    [ValidateSet('all', 'gpu', 'cpu', 'combined')]
+    [ValidateSet('all', 'light', 'gpu', 'cpu', 'combined')]
     [string]$Suite = 'all',
-    [ValidateSet('baseline', 'alpha3', 'alpha4')]
+    [ValidateSet('baseline', 'alpha3', 'alpha4', 'profileAlpha')]
     [string]$GamingProfile = 'alpha4',
-    [int]$GamingSeconds = 300
+    [int]$GamingSeconds = 300,
+    [switch]$Quick
 )
 
 $ErrorActionPreference = 'Stop'
@@ -155,7 +156,7 @@ function Measure-Stage([string]$Stage, [double]$Seconds, [switch]$AllowZeroCaseF
 }
 
 function Select-Profile([string]$Name) {
-    $client = Start-Process -FilePath $fanControlPath -WorkingDirectory $fanControlDirectory -ArgumentList @('-c', $Name) -WindowStyle Hidden -PassThru
+    $client = Start-Process -FilePath $fanControlPath -WorkingDirectory $fanControlDirectory -ArgumentList ('-c "{0}"' -f $Name) -WindowStyle Hidden -PassThru
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 200
@@ -184,7 +185,8 @@ function New-TestProfile([string]$Stage, $Profile) {
     $path = Join-Path $configDirectory $fileName
     if (Test-Path -LiteralPath $path) { throw "Temporary profile exists: $path" }
     $temporaryProfiles.Add($path)
-    [IO.File]::WriteAllText($path, ($Profile | ConvertTo-Json -Depth 42), [Text.UTF8Encoding]::new($false))
+    $json = if ($Profile -is [string]) { $Profile } else { $Profile | ConvertTo-Json -Depth 42 }
+    [IO.File]::WriteAllText($path, $json, [Text.UTF8Encoding]::new($false))
     $fileName
 }
 
@@ -238,17 +240,20 @@ function Invoke-Workload([string]$Stage, [string]$Kind, [int]$Seconds, [int]$Thr
 function Reset-ThermalBaseline([string]$FlushName, [string]$TargetProfileName, [string]$StageLabel) {
     $script:hasSwitched = $true
     Select-Profile $FlushName
-    Start-Sleep -Seconds 35
+    $flushSeconds = if ($Quick) { 18 } else { 35 }
+    $settleSeconds = if ($Quick) { 18 } else { 32 }
+    $settleLimit = if ($Quick) { 75 } else { 140 }
+    Start-Sleep -Seconds $flushSeconds
     Select-Profile $TargetProfileName
     Wait-ForTelemetry "$StageLabel-settle"
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $recent = [Collections.Generic.Queue[object]]::new()
     Write-Status "Settling $StageLabel baseline."
-    while ($timer.Elapsed.TotalSeconds -lt 140) {
+    while ($timer.Elapsed.TotalSeconds -lt $settleLimit) {
         $sample = @(Measure-Stage "$StageLabel-settle" 4 -Quiet)[-1]
         $recent.Enqueue($sample)
         if ($recent.Count -gt 4) { $recent.Dequeue() | Out-Null }
-        if ($timer.Elapsed.TotalSeconds -lt 32 -or $recent.Count -lt 4) { continue }
+        if ($timer.Elapsed.TotalSeconds -lt $settleSeconds -or $recent.Count -lt 4) { continue }
         $stable = $sample.cpu_c -lt 66 -and $sample.gpu_hotspot_c -lt 64 -and $sample.ssd_c -lt 58
         foreach ($f in 'cpu_c','gpu_edge_c','gpu_vram_c') {
             $r = $recent | Measure-Object -Property $f -Minimum -Maximum
@@ -282,6 +287,12 @@ try {
     $alpha4 = Get-Content -Raw -Encoding UTF8 -LiteralPath $alpha4Path | ConvertFrom-Json
     $alpha4Name = New-TestProfile 'alpha4' $alpha4
     Write-Status "alpha.4 SHA256 $((Get-FileHash -LiteralPath $alpha4Path).Hash)."
+    if (($Mode -eq 'Compare' -and 'profileAlpha' -in $Profiles) -or ($Mode -eq 'GamingLog' -and $GamingProfile -eq 'profileAlpha')) {
+        $betaPath = Join-Path $repoRoot 'beta\0.1.0-beta.1\fancontrol-b4-matx.json'
+        $profileAlphaPath = if (Test-Path -LiteralPath $betaPath) { $betaPath } else { Join-Path $repoRoot 'profile alpha.json' }
+        $profileAlphaName = New-TestProfile 'profile alpha' ([IO.File]::ReadAllText($profileAlphaPath))
+        Write-Status "profile alpha SHA256 $((Get-FileHash -LiteralPath $profileAlphaPath).Hash) ($profileAlphaPath)."
+    }
 
     if ($Mode -eq 'StartupCheck') {
         Compile-Workload
@@ -350,6 +361,7 @@ try {
             'baseline' { 'main.json' }
             'alpha3' { $script:hasSwitched = $true; New-TestProfile 'gaming-alpha3' $alpha3 }
             'alpha4' { $script:hasSwitched = $true; $alpha4Name }
+            'profileAlpha' { $script:hasSwitched = $true; $profileAlphaName }
         }
         if ($targetName -ne 'main.json') { Select-Profile $targetName }
         Wait-ForTelemetry "gaming-$GamingProfile"
@@ -363,6 +375,10 @@ try {
             alpha3 = @{ Label='alpha3'; Name=(New-TestProfile 'alpha3' $alpha3) }
             alpha4 = @{ Label='alpha4'; Name=$alpha4Name }
         }
+        if ($profileAlphaName) { $profileMap.profileAlpha = @{ Label='profile-alpha'; Name=$profileAlphaName } }
+        foreach ($name in $Profiles) {
+            if (-not $profileMap.ContainsKey($name)) { throw "Unknown comparison profile $name." }
+        }
         $selected = @($Profiles | ForEach-Object { $profileMap[$_] })
 
         # Idle comparison across selected profiles
@@ -370,15 +386,25 @@ try {
             if ($p.Name -ne 'main.json') { $script:hasSwitched = $true }
             Select-Profile $p.Name
             Wait-ForTelemetry "$($p.Label)-idle"
-            Start-Sleep -Seconds 15
+            $idleSettleSeconds = if ($Quick) { 8 } else { 15 }
+            Start-Sleep -Seconds $idleSettleSeconds
             Measure-Stage "$($p.Label)-idle" 30 | Out-Null
         }
 
-        $tests = @(
+        $tests = if ($Quick) {
+            @(
+                @{Kind='light'; Arg='cpu'; Seconds=38; Threads=3},
+                @{Kind='gpu'; Arg='gpu'; Seconds=85; Threads=0},
+                @{Kind='cpu'; Arg='cpu-heavy'; Seconds=95; Threads=16},
+                @{Kind='combined'; Arg='combined-heavy'; Seconds=95; Threads=14}
+            )
+        } else { @(
             @{Kind='gpu'; Arg='gpu'; Seconds=150; Threads=0},
             @{Kind='cpu'; Arg='cpu-heavy'; Seconds=120; Threads=16},
             @{Kind='combined'; Arg='combined-heavy'; Seconds=150; Threads=14}
-        )
+        ) }
+        if (-not $Quick -and $Suite -eq 'light') { throw 'The light workload is available with -Quick.' }
+        $cooldownSeconds = if ($Quick) { 18 } else { 60 }
         foreach ($t in $tests) {
             if ($Suite -ne 'all' -and $Suite -ne $t.Kind) { continue }
             foreach ($p in $selected) {
@@ -386,7 +412,7 @@ try {
                 if ($p.Name -ne 'main.json') { $script:hasSwitched = $true }
                 Reset-ThermalBaseline $flushName $p.Name $stage | Out-Null
                 Invoke-Workload $stage $t.Arg $t.Seconds $t.Threads
-                Measure-Stage "$stage-cooldown" 60 | Out-Null
+                Measure-Stage "$stage-cooldown" $cooldownSeconds | Out-Null
             }
         }
     }

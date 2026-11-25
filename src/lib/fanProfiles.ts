@@ -1,8 +1,13 @@
 import { FanControl as mainConfig } from '../../main.json';
 import { FanControl as alpha3Config } from '../../alpha/0.1.0-alpha.3/fancontrol-b4-matx.json';
 import { FanControl as alpha4Config } from '../../alpha/0.1.0-alpha.4/fancontrol-b4-matx.json';
+import { FanControl as profileAlphaConfig } from '../../beta/0.1.0-beta.1/fancontrol-b4-matx.json';
+import { FanControl as basicConfig } from '../../profile-basic.json';
+import { FanControl as averageConfig } from '../../profile-average.json';
+import { FanControl as amateurConfig } from '../../profile-amateur.json';
 
-export type ProfileId = 'alpha4' | 'alpha3' | 'main';
+export type BuiltinProfileId = 'profileAlpha' | 'alpha4' | 'alpha3' | 'main' | 'average' | 'basic' | 'amateur';
+export type ProfileId = string;
 export type SensorKey = 'cpu' | 'edge' | 'hotspot' | 'vram' | 'ssd' | 'dimm1' | 'dimm3';
 export type ControlKey = 'radiator' | 'top' | 'bottom' | 'pump';
 export type CurvePoint = [number, number];
@@ -70,7 +75,7 @@ export interface ProfileDefinition {
   curves: CurveSpec[];
 }
 
-interface NativeCurve {
+export interface NativeCurve {
   Name: string;
   SelectedTempSource?: { Identifier: string } | null;
   Points?: string[];
@@ -91,7 +96,7 @@ interface NativeCurve {
   SelectedMixFunction?: number;
 }
 
-interface NativeControl {
+export interface NativeControl {
   Identifier: string;
   SelectedFanCurve?: { Name: string } | null;
   SelectedOffset: number;
@@ -101,6 +106,11 @@ interface NativeControl {
   SelectedCommandStepDown: number;
   SelectedStart: number;
   SelectedStop: number;
+}
+
+export interface NativeFanControlConfig {
+  Controls: NativeControl[];
+  FanCurves: NativeCurve[];
 }
 
 function parseCurve(curve: NativeCurve): CurveSpec {
@@ -136,7 +146,7 @@ function parseCurve(curve: NativeCurve): CurveSpec {
   throw new Error('Unsupported native curve ' + name);
 }
 
-function loadProfile(id: ProfileId, label: string, config: { Controls: NativeControl[]; FanCurves: NativeCurve[] }): ProfileDefinition {
+export function loadProfile(id: ProfileId, label: string, config: NativeFanControlConfig): ProfileDefinition {
   const ordered = new Map<string, CurveSpec>();
   const byName = new Map(config.FanCurves.map((curve) => [curve.Name, curve]));
   const visiting = new Set<string>();
@@ -175,17 +185,50 @@ export const RPM_CALIBRATION: Record<ControlKey | 'gpu', CurvePoint[]> = {
   gpu: [[0, 0], [1, 1062], [20, 1062], [30, 1489], [40, 1919], [50, 2240], [60, 2621], [70, 2935], [80, 3176], [90, 3448], [100, 3843]],
 };
 
-export const ADRENALIN_GPU_CURVE: Record<ProfileId, CurvePoint[]> = {
+const installedGpuCurve: CurvePoint[] = [[45, 20], [65, 24], [77, 33], [86, 56], [95, 100]];
+
+export const ADRENALIN_GPU_CURVE: Record<BuiltinProfileId, CurvePoint[]> = {
   main: [[45, 20], [65, 24], [78, 32], [88, 55], [96, 100]],
   alpha3: [[45, 20], [65, 24], [78, 32], [87, 55], [96, 100]],
-  alpha4: [[45, 20], [65, 24], [77, 33], [86, 56], [95, 100]],
+  alpha4: installedGpuCurve,
+  profileAlpha: installedGpuCurve,
+  average: [[45, 20], [60, 25], [75, 45], [85, 70], [92, 100]],
+  basic: [[40, 20], [60, 45], [75, 70], [88, 100]],
+  amateur: [[50, 0], [65, 50], [75, 85], [85, 100]],
 };
 
-export const PROFILES: Record<ProfileId, ProfileDefinition> = {
-  alpha4: loadProfile('alpha4', '0.1.0-alpha.4 (new)', alpha4Config),
+export const PROFILES: Record<BuiltinProfileId, ProfileDefinition> = {
+  profileAlpha: loadProfile('profileAlpha', '0.1.0-beta.1 (profile alpha)', profileAlphaConfig),
+  alpha4: loadProfile('alpha4', '0.1.0-alpha.4', alpha4Config),
   alpha3: loadProfile('alpha3', '0.1.0-alpha.3', alpha3Config),
   main: loadProfile('main', 'main.json (baseline)', mainConfig),
+  average: loadProfile('average', 'Average Curve Profile', averageConfig),
+  basic: loadProfile('basic', 'Basic Curve Profile (BIOS linear)', basicConfig),
+  amateur: loadProfile('amateur', 'Amateur Curve Profile (Aggressive / Zero-RPM)', amateurConfig),
 };
+
+const runtimeProfiles = new Map<string, ProfileDefinition>();
+
+/** Register parsed profiles discovered dynamically from `/api/profiles`. */
+export function registerProfiles(profiles: readonly ProfileDefinition[]) {
+  for (const profile of profiles) runtimeProfiles.set(profile.id, profile);
+}
+
+/** Resolve a built-in or dynamically registered profile by ID. */
+export function getProfile(id: ProfileId): ProfileDefinition {
+  const found = runtimeProfiles.get(id) ?? (PROFILES as Record<string, ProfileDefinition | undefined>)[id];
+  if (!found) throw new Error('Unknown Fan Control profile ' + id);
+  return found;
+}
+
+/** Return ordered built-in profiles merged with any live-detected updates or additions. */
+export function getAllProfiles(): ProfileDefinition[] {
+  const ordered = (Object.keys(PROFILES) as BuiltinProfileId[]).map((id) => getProfile(id));
+  const extras = [...runtimeProfiles.values()]
+    .filter((profile) => !(profile.id in PROFILES))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  return [...ordered, ...extras];
+}
 
 export function interpolateCurve(points: CurvePoint[], x: number): number {
   const idx = points.findIndex(([tx]) => tx >= x);
@@ -250,7 +293,8 @@ export class FanControlRuntime {
       const control = profile.controls[key];
       const target = Math.max(control.minPercent, Math.min(control.maxPercent, (commands.get(control.curve) ?? 0) + control.offset));
       const previous = this.prevDuty[key];
-      const stopped = control.stopPercent === 0 && target < control.startPercent;
+      const stopThreshold = control.stopPercent > 0 ? control.stopPercent : control.startPercent;
+      const stopped = previous === 0 ? target < control.startPercent : target < stopThreshold;
       const duty = stopped ? 0 : steady ? target : Math.max(previous - control.stepDown, Math.min(previous + control.stepUp, target));
       output[key] = duty;
     }
@@ -319,5 +363,6 @@ export class FanControlRuntime {
 
 export function gpuCurveDuty(profileId: ProfileId, hotspotC: number, zeroRpm: boolean): number {
   if (zeroRpm && hotspotC < 50) return 0;
-  return interpolateCurve(ADRENALIN_GPU_CURVE[profileId], hotspotC);
+  const curve = (ADRENALIN_GPU_CURVE as Record<string, CurvePoint[] | undefined>)[profileId] ?? installedGpuCurve;
+  return interpolateCurve(curve, hotspotC);
 }

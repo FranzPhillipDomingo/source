@@ -1,4 +1,4 @@
-import type { ProfileId } from '@/lib/fanProfiles';
+import type { ProfileDefinition, ProfileId } from '@/lib/fanProfiles';
 import type { AirflowSnapshot } from './airflowField';
 import { B4CFDSolver, CFDMetrics, SimulationInputs } from './cfdSolver';
 
@@ -11,7 +11,7 @@ export interface SimulationFrame {
 }
 
 export type SimulationRequest =
-  | { kind: 'reset'; runId: number; inputs: SimulationInputs; profileB: ProfileId | null }
+  | { kind: 'reset'; runId: number; inputs: SimulationInputs; profileB: ProfileId | null; customProfiles?: ProfileDefinition[] }
   | { kind: 'advance'; runId: number; inputs: SimulationInputs; ticks: number; fast: boolean };
 
 export type SimulationResponse =
