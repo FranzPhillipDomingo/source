@@ -1,5 +1,7 @@
 # Changelog
 
+[Compare profiles by workload and cooling priority](alpha/0.1.0-alpha.4/README.md#which-profile-fits-your-workload)
+
 ## 0.1.0-alpha.4 · 2026-11-25
 
 - Updated the [standalone 3D layout &amp; air simulator](layout.html) (plus [testing/0.1.0-alpha.4/layout.html](testing/0.1.0-alpha.4/layout.html)) to match verified physical geometry: 27 mm ARCTIC P12 Pro Reverse bottom intakes pushed together touching (`-15..345 mm` with 15 mm rear overhang) over the floor magnetic filter, SP850 V2 SFX PSU oriented `63.5 × 100 × 125 mm` with top AC exhaust and bottom modular cables, aftermarket `360 × 120 mm` external side filter over the RS120 intake, left-facing (`-X`) Nautilus 360 RS pump fittings feeding the vertically stacked S-fold hoses, interactive airflow bottleneck reasoning/fixes, and a reduced-order 3D air particle simulator.

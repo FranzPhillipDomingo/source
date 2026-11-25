@@ -1,0 +1,323 @@
+import { FanControl as mainConfig } from '../../main.json';
+import { FanControl as alpha3Config } from '../../alpha/0.1.0-alpha.3/fancontrol-b4-matx.json';
+import { FanControl as alpha4Config } from '../../alpha/0.1.0-alpha.4/fancontrol-b4-matx.json';
+
+export type ProfileId = 'alpha4' | 'alpha3' | 'main';
+export type SensorKey = 'cpu' | 'edge' | 'hotspot' | 'vram' | 'ssd' | 'dimm1' | 'dimm3';
+export type ControlKey = 'radiator' | 'top' | 'bottom' | 'pump';
+export type CurvePoint = [number, number];
+
+const CONTROL_IDS: Record<ControlKey, string> = {
+  radiator: '/lpc/it8696e/control/0',
+  top: '/lpc/it8696e/control/1',
+  bottom: '/lpc/it8696e/control/2',
+  pump: '/lpc/it8696e/control/4',
+};
+const CONTROL_KEYS = Object.keys(CONTROL_IDS) as ControlKey[];
+const SENSOR_IDS: Record<string, SensorKey> = {
+  '/amdcpu/0/temperature/2': 'cpu',
+  'ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU': 'edge',
+  'ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot': 'hotspot',
+  'ADLX/AMD Radeon RX 9070 GRE/768/temp/Memory': 'vram',
+  '/nvme/0/temperature/0': 'ssd',
+  '/memory/dimm/1/temperature/0': 'dimm1',
+  '/memory/dimm/3/temperature/0': 'dimm3',
+};
+
+interface GraphSpec {
+  kind: 'graph';
+  name: string;
+  sensor: SensorKey;
+  points: CurvePoint[];
+  upDelay: number;
+  downDelay: number;
+  hystUp: number;
+  hystDown: number;
+  ignoreAtLimits: boolean;
+}
+
+interface TriggerSpec {
+  kind: 'trigger';
+  name: string;
+  sensor: SensorKey;
+  loadTemp: number;
+  idleTemp: number;
+  loadSpeed: number;
+  idleSpeed: number;
+  upDelay: number;
+  downDelay: number;
+}
+
+type CurveSpec = GraphSpec | TriggerSpec |
+  { kind: 'flat'; name: string; percent: number } |
+  { kind: 'mix'; name: string; operation: number; children: string[] };
+
+interface ControlProfileSpec {
+  curve: string;
+  offset: number;
+  minPercent: number;
+  maxPercent: number;
+  stepUp: number;
+  stepDown: number;
+  startPercent: number;
+  stopPercent: number;
+}
+
+export interface ProfileDefinition {
+  id: ProfileId;
+  label: string;
+  controls: Record<ControlKey, ControlProfileSpec>;
+  curves: CurveSpec[];
+}
+
+interface NativeCurve {
+  Name: string;
+  SelectedTempSource?: { Identifier: string } | null;
+  Points?: string[];
+  HysteresisConfig?: {
+    ResponseTimeUp: number;
+    ResponseTimeDown: number;
+    HysteresisValueUp: number;
+    HysteresisValueDown: number;
+    IgnoreHysteresisAtLimits: boolean;
+  };
+  LoadFanSpeed?: number;
+  LoadTemperature?: number;
+  IdleFanSpeed?: number;
+  IdleTemperature?: number;
+  ResponseTimeConfig?: { ResponseTimeUp: number; ResponseTimeDown: number };
+  Percent?: number;
+  SelectedFanCurves?: { Name: string }[];
+  SelectedMixFunction?: number;
+}
+
+interface NativeControl {
+  Identifier: string;
+  SelectedFanCurve?: { Name: string } | null;
+  SelectedOffset: number;
+  MinimumPercent: number;
+  MaximumPercent: number;
+  SelectedCommandStepUp: number;
+  SelectedCommandStepDown: number;
+  SelectedStart: number;
+  SelectedStop: number;
+}
+
+function parseCurve(curve: NativeCurve): CurveSpec {
+  const name = curve.Name;
+  if (typeof curve.Percent === 'number') return { kind: 'flat', name, percent: curve.Percent };
+  if (curve.SelectedFanCurves && typeof curve.SelectedMixFunction === 'number') {
+    return { kind: 'mix', name, operation: curve.SelectedMixFunction, children: curve.SelectedFanCurves.map(({ Name }) => Name) };
+  }
+  const sensor = curve.SelectedTempSource && SENSOR_IDS[curve.SelectedTempSource.Identifier];
+  if (!sensor) throw new Error('Unsupported temperature source for curve ' + name);
+  const settings = curve.HysteresisConfig;
+  if (curve.Points && settings) {
+    const points: CurvePoint[] = curve.Points.map((line) => {
+      const [temperature, duty] = line.split(',').map(Number);
+      return [temperature, duty];
+    });
+    return {
+      kind: 'graph', name, sensor, points,
+      upDelay: settings.ResponseTimeUp, downDelay: settings.ResponseTimeDown,
+      hystUp: settings.HysteresisValueUp, hystDown: settings.HysteresisValueDown,
+      ignoreAtLimits: settings.IgnoreHysteresisAtLimits,
+    };
+  }
+  if (curve.ResponseTimeConfig && curve.LoadTemperature !== undefined && curve.LoadFanSpeed !== undefined
+    && curve.IdleTemperature !== undefined && curve.IdleFanSpeed !== undefined) {
+    return {
+      kind: 'trigger', name, sensor,
+      loadTemp: curve.LoadTemperature, loadSpeed: curve.LoadFanSpeed,
+      idleTemp: curve.IdleTemperature, idleSpeed: curve.IdleFanSpeed,
+      upDelay: curve.ResponseTimeConfig.ResponseTimeUp, downDelay: curve.ResponseTimeConfig.ResponseTimeDown,
+    };
+  }
+  throw new Error('Unsupported native curve ' + name);
+}
+
+function loadProfile(id: ProfileId, label: string, config: { Controls: NativeControl[]; FanCurves: NativeCurve[] }): ProfileDefinition {
+  const ordered = new Map<string, CurveSpec>();
+  const byName = new Map(config.FanCurves.map((curve) => [curve.Name, curve]));
+  const visiting = new Set<string>();
+  function visit(name: string) {
+    if (ordered.has(name)) return;
+    const entry = byName.get(name);
+    if (!entry || visiting.has(name)) throw new Error('Invalid Fan Control curve dependency ' + name);
+    visiting.add(name);
+    const curve = parseCurve(entry);
+    if (curve.kind === 'mix') curve.children.forEach(visit);
+    ordered.set(name, curve);
+    visiting.delete(name);
+  }
+
+  const controls = {} as Record<ControlKey, ControlProfileSpec>;
+  for (const key of CONTROL_KEYS) {
+    const control = config.Controls.find((candidate) => candidate.Identifier === CONTROL_IDS[key]);
+    if (!control?.SelectedFanCurve) throw new Error('Missing Fan Control header ' + key);
+    const curve = control.SelectedFanCurve.Name;
+    visit(curve);
+    controls[key] = {
+      curve, offset: control.SelectedOffset,
+      minPercent: control.MinimumPercent, maxPercent: control.MaximumPercent,
+      stepUp: control.SelectedCommandStepUp, stepDown: control.SelectedCommandStepDown,
+      startPercent: control.SelectedStart, stopPercent: control.SelectedStop,
+    };
+  }
+  return { id, label, controls, curves: [...ordered.values()] };
+}
+
+export const RPM_CALIBRATION: Record<ControlKey | 'gpu', CurvePoint[]> = {
+  radiator: [[0, 0], [20, 425], [24, 507], [28, 581], [30, 627], [40, 841], [60, 1255], [80, 1671], [100, 2096]],
+  top: [[0, 0], [20, 584], [24, 689], [27, 771], [28, 791], [40, 1077], [60, 1452], [80, 1758], [100, 2015]],
+  bottom: [[0, 0], [15, 712], [18, 812], [21, 891], [35, 1316], [50, 1709], [70, 2250], [100, 2860]],
+  pump: [[0, 1554], [75, 2744], [80, 2824], [85, 2922], [90, 3027], [95, 3125], [100, 3169]],
+  gpu: [[0, 0], [1, 1062], [20, 1062], [30, 1489], [40, 1919], [50, 2240], [60, 2621], [70, 2935], [80, 3176], [90, 3448], [100, 3843]],
+};
+
+export const ADRENALIN_GPU_CURVE: Record<ProfileId, CurvePoint[]> = {
+  main: [[45, 20], [65, 24], [78, 32], [88, 55], [96, 100]],
+  alpha3: [[45, 20], [65, 24], [78, 32], [87, 55], [96, 100]],
+  alpha4: [[45, 20], [65, 24], [77, 33], [86, 56], [95, 100]],
+};
+
+export const PROFILES: Record<ProfileId, ProfileDefinition> = {
+  alpha4: loadProfile('alpha4', '0.1.0-alpha.4 (new)', alpha4Config),
+  alpha3: loadProfile('alpha3', '0.1.0-alpha.3', alpha3Config),
+  main: loadProfile('main', 'main.json (baseline)', mainConfig),
+};
+
+export function interpolateCurve(points: CurvePoint[], x: number): number {
+  const idx = points.findIndex(([tx]) => tx >= x);
+  if (idx === -1) return points[points.length - 1][1];
+  if (idx === 0) return points[0][1];
+  const [x0, y0] = points[idx - 1];
+  const [x1, y1] = points[idx];
+  return y0 + ((y1 - y0) * (x - x0)) / (x1 - x0);
+}
+
+export type SensorReadings = Record<SensorKey, number | null>;
+
+interface GraphMemory {
+  temperature: number;
+  direction: number;
+  since: number;
+}
+interface TriggerMemory {
+  command: number;
+  direction: number;
+  since: number;
+}
+
+export class FanControlRuntime {
+  private readonly graphMem = new Map<string, GraphMemory>();
+  private readonly trigMem = new Map<string, TriggerMemory>();
+  private prevDuty: Record<ControlKey, number> = { radiator: 0, top: 0, bottom: 0, pump: 75 };
+  private time = 0;
+
+  reset(initialDuty?: Partial<Record<ControlKey, number>>) {
+    this.graphMem.clear();
+    this.trigMem.clear();
+    this.prevDuty = { radiator: 0, top: 0, bottom: 0, pump: 75, ...initialDuty };
+    this.time = 0;
+  }
+
+  step(profile: ProfileDefinition, readings: SensorReadings, dtSeconds: number, steady = false): Record<ControlKey, number> {
+    this.time += dtSeconds;
+    const commands = new Map<string, number | null>();
+    for (const curve of profile.curves) {
+      let value: number | null;
+      if (curve.kind === 'flat') {
+        value = curve.percent;
+      } else if (curve.kind === 'mix') {
+        value = this.mix(curve, commands);
+      } else {
+        const key = profile.id + ':' + curve.name;
+        const sensed = readings[curve.sensor];
+        if (sensed === null || !Number.isFinite(sensed)) {
+          this.graphMem.delete(key);
+          this.trigMem.delete(key);
+          value = null;
+        } else {
+          value = curve.kind === 'graph' ? this.graph(curve, key, sensed, steady) : this.trigger(curve, key, sensed, steady);
+        }
+      }
+      commands.set(curve.name, value);
+    }
+
+    const output = {} as Record<ControlKey, number>;
+    for (const key of CONTROL_KEYS) {
+      const control = profile.controls[key];
+      const target = Math.max(control.minPercent, Math.min(control.maxPercent, (commands.get(control.curve) ?? 0) + control.offset));
+      const previous = this.prevDuty[key];
+      const stopped = control.stopPercent === 0 && target < control.startPercent;
+      const duty = stopped ? 0 : steady ? target : Math.max(previous - control.stepDown, Math.min(previous + control.stepUp, target));
+      output[key] = duty;
+    }
+    this.prevDuty = output;
+    return output;
+  }
+
+  private mix(curve: Extract<CurveSpec, { kind: 'mix' }>, commands: ReadonlyMap<string, number | null>) {
+    const [first, ...rest] = curve.children.map((name) => commands.get(name) ?? null);
+    const available = rest.filter((value) => value !== null);
+    if (curve.operation === 4) {
+      return first === null ? null : Math.max(0, first - available.reduce((sum, value) => sum + value, 0));
+    }
+    if (first !== null) available.push(first);
+    if (!available.length) return null;
+    if (curve.operation === 0) return Math.max(...available);
+    if (curve.operation === 3) return Math.min(...available);
+    throw new Error('Unsupported Fan Control mix operation ' + curve.operation);
+  }
+
+  private delayElapsed(memory: GraphMemory | TriggerMemory, direction: number, delay: number) {
+    if (memory.direction !== direction) {
+      memory.direction = direction;
+      memory.since = this.time;
+    }
+    return this.time - memory.since + 1e-9 >= delay;
+  }
+
+  private graph(curve: GraphSpec, key: string, sensed: number, steady: boolean) {
+    let memory = this.graphMem.get(key);
+    if (!memory) {
+      memory = { temperature: sensed, direction: 0, since: this.time };
+      this.graphMem.set(key, memory);
+    }
+    const atLimit = curve.ignoreAtLimits &&
+      (sensed <= curve.points[0][0] || sensed >= curve.points[curve.points.length - 1][0]);
+    const diff = sensed - memory.temperature;
+    const direction = Math.sign(diff);
+    const pastHysteresis = direction !== 0 && Math.abs(diff) >= (direction > 0 ? curve.hystUp : curve.hystDown);
+    if (steady || atLimit || (pastHysteresis && this.delayElapsed(memory, direction, direction > 0 ? curve.upDelay : curve.downDelay))) {
+      memory.temperature = sensed;
+      memory.direction = 0;
+    } else if (!pastHysteresis) {
+      memory.direction = 0;
+    }
+    return interpolateCurve(curve.points, memory.temperature);
+  }
+
+  private trigger(curve: TriggerSpec, key: string, sensed: number, steady: boolean) {
+    let memory = this.trigMem.get(key);
+    if (!memory) {
+      memory = { command: curve.idleSpeed, direction: 0, since: this.time };
+      this.trigMem.set(key, memory);
+    }
+    const direction = sensed >= curve.loadTemp ? 1 : sensed <= curve.idleTemp ? -1 : 0;
+    const target = direction > 0 ? curve.loadSpeed : curve.idleSpeed;
+    if (direction === 0 || target === memory.command) {
+      memory.direction = 0;
+    } else if (steady || this.delayElapsed(memory, direction, direction > 0 ? curve.upDelay : curve.downDelay)) {
+      memory.command = target;
+      memory.direction = 0;
+    }
+    return memory.command;
+  }
+}
+
+export function gpuCurveDuty(profileId: ProfileId, hotspotC: number, zeroRpm: boolean): number {
+  if (zeroRpm && hotspotC < 50) return 0;
+  return interpolateCurve(ADRENALIN_GPU_CURVE[profileId], hotspotC);
+}

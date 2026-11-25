@@ -11,6 +11,28 @@ This profile is built cleanly from [main.json](../../main.json) and updates [0.1
 - **Corsair Nautilus 360 RS** pump block with left-facing (`-X`) rotary fittings and vertically stacked S-fold hoses partially shadowing the rear **15 mm** top exhaust fan.
 - **Lian Li SP850 V2** SFX PSU (`63.5 × 100 × 125 mm` orientation) drawing from the front mesh, exhausting up through the perforated top steel deck, with Velcro-strapped ATX/EPS wiring on its left and two separate 8-pin PCIe leads below it.
 
+## Which profile fits your workload?
+
+These choices are for the documented B4-mATX build with Corsair RS120 radiator fans, B4 top slim exhaust, and ARCTIC P12 Pro Reverse bottom intake. Pick the row that matches your workload and your priority.
+
+| Scenario and priority | Pick | What the comparison shows |
+|---|---|---|
+| Warm idle or desktop, with lower fan speeds backed by a live run | [alpha.3](../0.1.0-alpha.3/fancontrol-b4-matx.json) | At warm idle, CPU averaged 55.0°C vs 54.6°C on the baseline. Radiator, top, and bottom fans ran 168, 288, and 84 RPM slower. [Live comparison](../../testing/0.1.0-alpha.3/comparison.md#warm-idle) |
+| Warm room or frequent short CPU bursts, with steadier fan speeds | [alpha.4](fancontrol-b4-matx.json) | At the modeled 58°C idle input, alpha.4 held the radiator and top at 24% each vs 24.7% and 26.7% on alpha.3. The native V286 audit also held idle PWM through a brief CPU spike. [Simulation and native audit](../../testing/0.1.0-alpha.4/simulation.md) |
+| GPU-heavy gaming, with lower case-fan speeds backed by a live run | [alpha.3](../0.1.0-alpha.3/fancontrol-b4-matx.json) | In the 130-second GPU workload, both profiles peaked at 77°C hotspot. Alpha.3 averaged 0.8°C warmer while the three case-fan groups ran 151, 279, and 345 RPM slower. Both runs used the same Adrenalin curve. [Live comparison](../../testing/0.1.0-alpha.3/comparison.md#gpu-only-load) |
+| CPU-heavy gaming or rendering, with stronger CPU cooling among the alpha profiles | [alpha.4](fancontrol-b4-matx.json) | At 130 W sustained CPU load, the model predicted 78.3°C CPU vs 78.8°C for alpha.3 and 76.8°C for the baseline. Alpha.4 increased radiator speed and reduced top and bottom fan speeds relative to alpha.3. [Thermal model](../../testing/0.1.0-alpha.4/simulation.md#coupled-thermal-airflow-sensitivity-sweep-simulated) |
+| Combined CPU and GPU load, with lower top and bottom fan speeds among the alpha profiles | [alpha.4](fancontrol-b4-matx.json) | At modeled 110 W CPU plus 220 W GPU, alpha.4 lowered CPU temperature by 0.3°C and raised GPU hotspot by 0.6°C relative to alpha.3. Top and bottom fans ran 78 and 58 RPM slower, while radiator speed rose 106 RPM. [Thermal model](../../testing/0.1.0-alpha.4/simulation.md#coupled-thermal-airflow-sensitivity-sweep-simulated) |
+| Sustained GPU or combined load, with the lowest modeled temperatures | [main.json](../../main.json) | The baseline had the lowest modeled CPU, hotspot, and VRAM temperatures in both scenarios, with higher case-fan speeds. It is also the rollback profile. [Thermal model](../../testing/0.1.0-alpha.4/simulation.md#coupled-thermal-airflow-sensitivity-sweep-simulated) |
+
+The paired GPU run used a synthetic workload. Fan RPM is a proxy for noise, and the alpha.4 live comparison is pending. In the web workbench, choose **Compare profiles**, select profiles A and B, then choose a workload. The models share a camera, and the **B vs A** column shows how much warmer, cooler, faster, or slower profile B is in the simulation. [Alpha.4 verification status](../../testing/0.1.0-alpha.4/results.md)
+
+### Other hardware and GPU-only tuning
+
+| Setup | Pick | Evidence |
+|---|---|---|
+| ARCTIC P12 Pro PST CO radiator and P12 Slim PWM PST top exhaust swap | [alpha.2](../0.1.0-alpha.2/fancontrol-arctic.json) | The curves target the swapped fans. Offline checks passed, with installed calibration and closed-case testing pending. [Fan swap results](../../testing/0.1.0-alpha.2/results.md) |
+| RX 9070 GRE onboard fan tuning in Adrenalin | [alpha.4 Adrenalin curve](rx-9070-gre-adrenalin.md) | The driver accepted all five points. Apply the curve separately from whichever motherboard and pump profile you choose. The earlier [alpha.1 Adrenalin curve](../0.1.0-alpha.1/rx-9070-gre-adrenalin.md) is also available. [Driver validation](../../testing/0.1.0-alpha.4/adrenalin-validation.txt) |
+
 ## Exact files to load
 
 1. **Motherboard & pump (Fan Control V286):** [alpha/0.1.0-alpha.4/fancontrol-b4-matx.json](fancontrol-b4-matx.json)
