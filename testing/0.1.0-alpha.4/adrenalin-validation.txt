@@ -1,0 +1,10 @@
+GPU: AMD Radeon RX 9070 GRE
+Edge telemetry range: 0–110 C
+Hotspot telemetry range: 0–110 C
+Curve PWM range: 20–100 step 1
+Curve temperature range: 25–100 step 1
+Current Zero RPM: enabled
+Current curve: 45 C / 20%, 65 C / 24%, 78 C / 32%, 88 C / 55%, 96 C / 100%
+Proposed curve: 45 C / 20%, 65 C / 24%, 77 C / 33%, 86 C / 56%, 95 C / 100%
+Validation result: 0, error index: -1
+Re-read active curve: identical.

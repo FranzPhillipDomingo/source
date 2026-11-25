@@ -1,0 +1,26 @@
+Warm idle: 24, 24, 18, 75
+Warm-room light idle: 24, 24, 18, 75
+CPU unavailable: 70, 65, 18, 100
+CPU returns zero: 70, 65, 18, 100
+CPU recovers: 24, 24, 18, 75
+GPU hotspot unavailable: 24, 50, 50, 75
+All GPU telemetry unavailable: 24, 50, 50, 75
+All telemetry unavailable: 70, 65, 50, 100
+CPU first sample at 90 C: 100, 100, 40, 100
+CPU rebound: 100, 100, 40, 100
+One CPU transient: 24, 24, 18, 75
+GPU edge at 83 C: 24, 100, 100, 75
+Full GPU airflow held through rebound: 24, 100, 100, 75
+Filtered DIMM graph in isolation at 71 C: 24
+Filtered DIMM graph in isolation at 71.5 C: 24
+Filtered DIMM graph in isolation at 120 C: 24
+hotspot at guard temperature: 24, 100, 100, 75
+vram at guard temperature: 24, 100, 100, 75
+ssd at guard temperature: 24, 100, 18, 75
+dimm1 at guard temperature: 24, 100, 18, 75
+dimm3 at guard temperature: 24, 100, 18, 75
+Pump protection on first 88 C sample: 24, 24, 18, 100
+Sustained CPU demand starts at idle duty: 24, 24, 18, 75
+Sustained CPU rise: 51.2, 38.5, 22.142857, 75
+CPU full duty at beginning of cooldown: 100, 100, 22.142857, 100
+CPU returns to warm-idle duty after cooldown: 24, 24, 18, 75

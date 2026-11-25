@@ -1,0 +1,18 @@
+﻿2026-11-25T15:34:48.2780831+08:00 Starting Compare run.
+2026-11-25T15:34:48.3377773+08:00 Measuring baseline-idle for 42 seconds.
+2026-11-25T15:35:30.4123731+08:00 Candidate SHA256 87F05BFF2D9226C29258AC13B80E8A57BA114468E1C63918B8D050B03B41D938.
+2026-11-25T15:35:32.4191195+08:00 Active profile fc-alpha3-a6d78c72-candidate.json.
+2026-11-25T15:35:37.5393891+08:00 Waiting for candidate-gpu starting temperatures.
+2026-11-25T15:35:37.5398893+08:00 Measuring candidate-gpu-cooldown for 5 seconds.
+2026-11-25T15:35:43.0289785+08:00 Measuring candidate-gpu-cooldown for 5 seconds.
+2026-11-25T15:35:48.4221657+08:00 Measuring candidate-gpu-cooldown for 5 seconds.
+2026-11-25T15:35:53.7659329+08:00 Measuring candidate-gpu-cooldown for 5 seconds.
+2026-11-25T15:35:59.1899064+08:00 Measuring candidate-gpu-cooldown for 5 seconds.
+2026-11-25T15:36:04.5169904+08:00 Measuring candidate-gpu-cooldown for 5 seconds.
+2026-11-25T15:36:09.9348039+08:00 Measuring candidate-gpu-cooldown for 5 seconds.
+2026-11-25T15:36:15.3912653+08:00 Measuring candidate-gpu-cooldown for 5 seconds.
+2026-11-25T15:36:20.7048945+08:00 candidate-gpu cooldown reached the starting temperature bands.
+2026-11-25T15:36:21.2191632+08:00 Running candidate-gpu for 130 seconds, CPU threads 0.
+2026-11-25T15:36:22.2084267+08:00 STOP candidate-gpu recorded 0 for rad_rpm.
+2026-11-25T15:36:23.6767335+08:00 Active profile main.json.
+2026-11-25T15:36:23.8291507+08:00 Confirmed main.json active and removed temporary profiles.

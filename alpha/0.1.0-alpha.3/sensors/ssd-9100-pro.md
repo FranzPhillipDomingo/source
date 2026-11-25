@@ -1,0 +1,5 @@
+# Samsung 9100 PRO SMART temperature
+
+`/nvme/0/temperature/0` is the drive's primary NVMe temperature channel. Windows identified a Samsung SSD 9100 PRO 1 TB. The M2A_CPU location comes from the reference. The initial warm idle sample was about 49–50°C. Samsung rates this drive for 0–70°C using its SMART temperature. The channel represents the drive's primary reading and may differ from a controller or NAND sensor. [Samsung 9100 PRO datasheet](https://download.semiconductor.samsung.com/resources/data-sheet/Samsung_NVMe_SSD_9100_PRO_Datasheet_Rev.2.0_10149814992944.pdf) · [Layout](../case.md)
+
+The exhaust starts increasing above 51°C and reaches 100% at 65°C. The side and bottom fans provide narrower assists. The top hold releases at or below 59°C for 20 seconds; the main graph also has a 32-second normal fall delay. The storage poll interval is set to 5 seconds in the candidate. Missing or zero readings request at least 47% top and 28% bottom. A short SSD burst can occur between polls.

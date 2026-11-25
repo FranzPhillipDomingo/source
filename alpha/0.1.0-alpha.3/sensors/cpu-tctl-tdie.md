@@ -1,0 +1,5 @@
+# Ryzen 7 9800X3D temperature
+
+`/amdcpu/0/temperature/2` is the LibreHardwareMonitor `Core (Tctl/Tdie)` channel. It is the CPU cooling input already used by `main.json`. A warm live idle reading was approximately 55°C. AMD specifies 95°C maximum operating temperature for this CPU. [LibreHardwareMonitor sensor implementation](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/master/LibreHardwareMonitorLib/Hardware/Cpu/Amd17Cpu.cs) · [AMD 9800X3D product specifications](https://www.amd.com/en/products/processors/desktops/ryzen/9000-series/amd-ryzen-7-9800x3d.html)
+
+The radiator carries the main sustained CPU response. Top exhaust and bottom intake support case airflow, and the pump boosts above the normal temperature band. A 5-second, 1°C normal rise filter for radiator and top suppresses brief CPU boost excursions. The 90°C high threshold commands full radiator, top, and pump duty. The 85°C and 22-second release condition limits cycling. An unavailable or zero CPU reading asks for 70% radiator, 65% top, and 100% pump. [Control logic](../control-logic.md)

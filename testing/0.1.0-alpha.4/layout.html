@@ -1,0 +1,1244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>B4-mATX airflow viewport &amp; simulator · 0.1.0-alpha.4</title>
+<style>
+:root {color-scheme:dark;font:14px/1.45 system-ui,sans-serif;background:#11161b;color:#e9eef2;--line:#33414b;--mute:#a8b8c5;--card:#151d25}
+* {box-sizing:border-box}
+body {margin:0}
+main {min-height:100dvh;display:grid;grid-template-rows:auto auto minmax(485px,1fr) auto}
+header {background:#191f26;border-bottom:1px solid var(--line);padding:14px 20px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.references {display:flex;gap:12px;flex-wrap:wrap}
+h1 {margin:0;font-size:clamp(1.25rem,2.6vw,1.72rem);letter-spacing:-.035em}
+p {margin:0;color:var(--mute);font-size:.83rem}
+a {color:#bddfff;text-underline-offset:4px}
+nav,footer {display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 14px;background:#202830}
+nav {border-bottom:1px solid var(--line)}
+button,select {font:inherit;color:inherit;cursor:pointer;background:#25313c;border:1px solid #405260;border-radius:5px;padding:5px 9px;font-size:.81rem}
+button:hover,button[aria-pressed=true] {background:#36516a;border-color:#6a90ae}
+button:focus-visible,select:focus-visible,a:focus-visible,input:focus-visible,canvas:focus-visible {outline:2px solid #bde1ff;outline-offset:2px}
+.workspace {display:grid;grid-template-columns:minmax(0,1fr) 348px;min-height:0}
+.viewport {isolation:isolate;position:relative;overflow:hidden;min-height:480px;background:radial-gradient(ellipse at 49% 40%,#2b3b4a,#18222c 65%,#141c24)}
+.viewport>canvas {position:absolute;inset:0;width:100%;height:100%}
+#scene {touch-action:none;cursor:grab}
+#scene:active {cursor:grabbing}
+#overlay {pointer-events:none}
+#mode,.note,#hud {position:absolute;background:#111b25dd;border:1px solid #2b3a46;border-radius:5px;padding:4px 8px;font-size:.77rem;pointer-events:none}
+#mode {left:13px;top:12px}
+#hud {left:13px;top:42px;color:#d6e4f0;max-width:340px;line-height:1.38}
+.note {left:13px;bottom:10px;color:#b9c9d6}
+#gizmo {position:absolute;right:10px;top:10px;width:98px;height:98px}
+#gizmo canvas {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#gizmo button {position:absolute;width:25px;height:25px;border-radius:100%;padding:0;transform:translate(-50%,-50%);font-weight:700;font-size:.68rem;color:var(--axis);border-color:currentColor}
+aside {border-left:1px solid var(--line);background:#1b232b;display:grid;align-content:start}
+aside section {border-bottom:1px solid var(--line);padding:11px 12px}
+h2 {font-size:.84rem;margin:0 0 8px;color:#d4e2ed;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.badge {font-size:.7rem;font-weight:600;padding:1px 6px;border-radius:10px;background:#263746;color:#9ed0f5;border:1px solid #3f5a70}
+.sim-grid {display:grid;gap:7px}
+.field {display:grid;grid-template-columns:108px minmax(0,1fr);align-items:center;gap:6px;font-size:.79rem;color:#c7d5e0}
+.field select {width:100%;padding:4px 6px;font-size:.78rem}
+.slider-row {display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:.77rem;color:#c2d0dc}
+.slider-row input[type=range] {grid-column:1/-1;width:100%;height:16px;accent-color:#74b9e6}
+.readout {background:var(--card);border:1px solid #2b3a47;border-radius:6px;padding:8px 9px;font-size:.76rem;display:grid;gap:5px}
+.kv {display:flex;justify-content:space-between;gap:8px}
+.kv strong {color:#eaf3fa}
+.diag {color:#c7e2f7;border-top:1px solid #273541;padding-top:5px;line-height:1.38}
+.reason-list {display:grid;gap:7px}
+.reason-card {background:var(--card);border:1px solid #2c3b48;border-radius:6px;padding:7px 9px;text-align:left;display:grid;gap:3px;width:100%}
+.reason-card:hover,.reason-card[aria-pressed=true] {background:#243545;border-color:#6895b8}
+.reason-card .r-title {font-weight:600;font-size:.8rem;color:#e6f1fa;display:flex;align-items:center;gap:6px}
+.reason-card .r-flow {font-size:.75rem;color:#b8c7d4;line-height:1.34}
+.reason-card .r-fix {font-size:.75rem;color:#99dfc1;line-height:1.34}
+.row {display:grid;grid-template-columns:20px minmax(0,1fr);align-items:center;gap:4px;margin:1px 0}
+.row button {border:1px solid transparent;text-align:left;padding:4px 7px;background:transparent}
+.row button:hover,.row button[aria-pressed=true] {background:#2d4358;border-color:#4e7594}
+input[type=checkbox] {width:15px;height:15px;margin:0;accent-color:#8bb7d6;cursor:pointer}
+.flow {display:flex;align-items:center;gap:7px;min-height:24px;font-size:.81rem;cursor:pointer}
+#flows + p {margin-top:6px;font-size:.75rem}
+.swatch {display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:var(--color);flex:none}
+footer {gap:8px 16px;font-size:.77rem;color:#b9c8d5;border-top:1px solid var(--line)}
+kbd {font:inherit;padding:1px 4px;border:1px solid #536573;border-radius:3px;color:#eef5fb;white-space:nowrap}
+@media(min-width:761px) and (min-height:620px) {main{height:100dvh;grid-template-rows:auto auto minmax(0,1fr) auto}.viewport{min-height:0}aside{min-height:0;overflow:auto}}
+@media(max-width:760px) {.workspace{grid-template-columns:1fr}.viewport{min-height:460px}aside{border-left:0;border-top:1px solid var(--line);grid-template-columns:1fr}}
+@media(max-width:460px) {.viewport{min-height:375px}nav{padding:7px}nav button{padding-inline:7px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>B4-mATX Mesh airflow &amp; case air simulator · 0.1.0-alpha.4</h1>
+    <p>Lian Li B4-mATX Mesh · 420 × 191 × 288 mm (official outer spec incl. feet) · 9800X3D + Nautilus 360 RS + RX 9070 GRE GAMING OC</p>
+  </div>
+  <div class="references">
+    <a href="../../accuratepc3dview.png" target="_blank" rel="noopener">Partial build reference ↗</a>
+    <a href="../../alpha/0.1.0-alpha.4/README.md" target="_blank" rel="noopener">0.1.0-alpha.4 profile ↗</a>
+    <a href="simulation.md" target="_blank" rel="noopener">Simulation notes ↗</a>
+    <a href="https://lian-li.com/product/b4-matx/" target="_blank" rel="noopener">Case ↗</a>
+    <a href="https://lian-li.com/product/sp-v2/" target="_blank" rel="noopener">PSU ↗</a>
+    <a href="https://www.gigabyte.com/uk/Graphics-Card/GV-R907GREGAMING-OC-12GD" target="_blank" rel="noopener">GPU ↗</a>
+  </div>
+</header>
+<nav aria-label="Viewport controls">
+  <select id="inspect" aria-label="Inspection preset">
+    <option value="">Inspect a layer…</option>
+    <option value="assembled">Assembled</option>
+    <option value="fixes">Airflow bottlenecks &amp; fixes</option>
+    <option value="interior">Hoses and block (-X left exit)</option>
+    <option value="wiring">PSU and wiring</option>
+    <option value="structure">Chassis skeleton</option>
+    <option value="tray">Top deck and tray</option>
+    <option value="screen">GPU outlets</option>
+    <option value="overhang">Bottom touching + 15 mm overhang</option>
+    <option value="sideIntake">Side filter + radiator</option>
+  </select>
+  <button id="reset" title="Reset orbit and frame the case">Isometric</button>
+  <button data-view="side">Side</button><button data-view="front">Front</button><button data-view="rear">Rear</button><button data-view="top">Top</button><button data-view="bottom">Bottom</button>
+  <button id="inside" aria-pressed="false" title="Hide or show the external side filter, side mesh, and radiator">Cutaway</button>
+  <button id="panels" aria-pressed="true" title="Show or hide the vented shell, side filter, and floor filter">Panels</button>
+  <button id="frame" aria-pressed="true" title="Show or hide the internal rails and top fan bracket">Inner frame</button>
+  <button id="projection" aria-pressed="false">Perspective</button>
+  <button id="xray" aria-pressed="false">X-ray</button>
+  <button id="motion" aria-pressed="true">Animate arrows</button>
+  <button id="simAir" aria-pressed="true" title="Toggle 3D volumetric air particles inside the case">Simulate air</button>
+</nav>
+<div class="workspace">
+<section class="viewport" aria-label="Interactive 3D viewport">
+  <canvas id="scene" tabindex="0" aria-label="3D case model" aria-describedby="shortcuts"></canvas>
+  <canvas id="overlay" aria-hidden="true"></canvas>
+  <span id="mode"></span>
+  <div id="hud"></div>
+  <div id="gizmo" aria-label="View orientation"><canvas aria-hidden="true" width="98" height="98"></canvas></div>
+  <span class="note">Verified geometry · schematic arrows + reduced-order 3D air particles (cyan/mint cool → amber/coral warm)</span>
+</section>
+<aside>
+  <section id="simPanel">
+    <h2>Case Air Simulator <span class="badge">Reduced-order model</span></h2>
+    <div class="sim-grid">
+      <label class="field">Profile
+        <select id="simProfile">
+          <option value="alpha4" selected>0.1.0-alpha.4 (new)</option>
+          <option value="alpha3">0.1.0-alpha.3</option>
+          <option value="main">main.json (baseline)</option>
+        </select>
+      </label>
+      <label class="field">Workload
+        <select id="simScenario">
+          <option value="warmIdle">Warm idle (55°C CPU / 49°C hs)</option>
+          <option value="warmRoom">Warm-room idle (+3°C)</option>
+          <option value="desktop">Desktop &amp; burst spike</option>
+          <option value="cpuGaming">CPU-heavy gaming</option>
+          <option value="gpuGaming" selected>GPU-heavy gaming</option>
+          <option value="cpuRender">Sustained CPU (130W)</option>
+          <option value="gpuStress">Sustained GPU (220W)</option>
+          <option value="combined">Combined heavy (110W + 220W)</option>
+        </select>
+      </label>
+      <div class="slider-row"><span>Hose obstruction under rear top</span><span id="valHose">30%</span><input id="slHose" type="range" min="10" max="55" value="30"></div>
+      <div class="slider-row"><span>External 360×120 filter + rad drag</span><span id="valRad">1.00×</span><input id="slRad" type="range" min="90" max="140" value="100"></div>
+      <div class="slider-row"><span>GPU shroud recirculation</span><span id="valRecirc">18%</span><input id="slRecirc" type="range" min="5" max="38" value="18"></div>
+      <div class="slider-row"><span>Passive empty-mount leakage</span><span id="valLeak">22%</span><input id="slLeak" type="range" min="10" max="42" value="22"></div>
+      <div class="readout" id="simReadout"></div>
+    </div>
+  </section>
+  <section>
+    <h2>Airflow Reasoning &amp; Fixes <span class="badge">Click to focus</span></h2>
+    <div id="reasoning" class="reason-list"></div>
+  </section>
+  <section><h2>Components</h2><div id="objects"></div></section>
+  <section><h2>Schematic Arrows</h2><div id="flows"></div><p>Dashed GPU side arrows show inferred fin-edge discharge. Double arrows mark passive vents, including the GPU rear I/O bracket.</p></section>
+  <section id="detail" aria-live="polite"><h2>Select a component</h2><p>Click a component in the viewport, in the list, or a reasoning card above to inspect geometry and tuning fixes.</p></section>
+</aside>
+</div>
+<footer id="shortcuts">
+  <span><kbd>MMB</kbd> orbit</span><span><kbd>Shift + MMB</kbd> pan</span><span><kbd>Wheel</kbd> / <kbd>Ctrl + MMB</kbd> zoom</span><span><kbd>Num 1/3/7</kbd> views · <kbd>Ctrl</kbd> opposite</span><span><kbd>Num 5</kbd> projection</span><span><kbd>Home</kbd> frame all · <kbd>Num .</kbd> frame selected</span><span><kbd>Z</kbd> X-ray</span><span>Head-on flow: • toward you, × away</span>
+</footer>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const scene=$('scene'), overlay=$('overlay'), ink=overlay.getContext('2d');
+const add=(a,b)=>a.map((v,i)=>v+b[i]);
+const sub=(a,b)=>a.map((v,i)=>v-b[i]);
+const mul=(a,k)=>a.map(v=>v*k);
+const dot=(a,b)=>a.reduce((sum,v,i)=>sum+v*b[i],0);
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const unit=a=>mul(a,1/(Math.hypot(...a)||1));
+const mix=(a,b,t)=>add(a,mul(sub(b,a),t));
+const clamp=(v,a,b)=>Math.max(a,Math.min(v,b));
+const rgb=hex=>hex.slice(1).match(/../g).map(v=>parseInt(v,16)/255);
+const center=[210,144,95.5];
+
+const groups=[
+ ['case','Case rails','#a7b6c1','Lian Li lists 420 × 191 × 288 mm outer dimensions (including feet). This model uses 420 × 191 × 288 mm for the main frame with feet below y = 0 so internal mATX clearances stay exact. Rear and front chassis fan mounts remain open passive vents.'],
+ ['frame','Inner frame and top fan tray','#a4a9be','Perforated inner steel deck (y = 280..283) surrounds the dropped two-fan top tray (y = 260..281) beneath the roof mesh. Includes slotted floor rails, side radiator bracket, empty front/rear fan carriers, 4 expansion slots, SFX PSU cage, GPU support arm, and motherboard tray cutouts.'],
+ ['shell','Front, top, far-side and rear vents','#8b9bab','Perforated steel Mesh panels on front, top, motherboard side, and rear. Front top bezel carries the I/O strip (x = 389..416). Rear 120 mm fan grille is open with no chassis fan installed.'],
+ ['sideMesh','Radiator-side mesh','#829aaf','Stamped outer side mesh behind the aftermarket 360 × 120 mm filter and Corsair RS120 intake bank.'],
+ ['sideFilter','External 360×120 side filter','#5e859c','User-installed 360 × 120 mm external dust filter over the radiator side intake (x = 30..390, y = 127..247). Fix in alpha.4: shifted sustained CPU load onto RS120 static pressure (46–88% across 74–87°C) so air overcomes filter + mesh + 20-FPI core without prematurely revving slim top fans.'],
+ ['floor','Floor vent and magnetic filter','#a2afbc','Factory magnetic floor dust filter installed across the bottom intake (x = 8..412). The rear-most P12 Pro Reverse fan extends 15 mm past both the rear frame edge (x = 0) and the filter edge.'],
+ ['side','360 mm radiator + 3 RS120s','#62d9f7','Corsair Nautilus 360 RS (396 × 120 × 27 mm, 20 FPI) + three 25 mm RS120s pushing outside air inward through filter → mesh → fans → radiator (52 mm stack, ITE 0). Fix: silent 24% (~507 RPM) up to 59°C CPU; leads sustained CPU cooling and gives quiet 30–47% cool upper-chamber air during gaming.'],
+ ['top','2 stock top exhaust fans','#ffb16c','Two stock Lian Li 120 × 120 × 15 mm slim exhaust fans in the dropped top tray beneath the steel deck and roof mesh (ITE 1). Fix: restrained below 79°C CPU (24–44%) to cut deck/mesh noise, then leads ahead of bottom intake during hot GPU/combined heat (47% vs 39% at 81°C hotspot) to clear Screen Cooling + radiator plumes.'],
+ ['bottom','3 ARCTIC P12 Pro Reverse','#8aeac3','Three 120 × 120 × 27 mm ARCTIC P12 Pro Reverse bottom intakes pushed together touching (x = -15..105, 105..225, 225..345, ITE 2). Rear-most fan overhangs 15 mm past rear edge; ~15 mm clearance below GPU; front fan clears GPU tip (x = 299..345) for upward bypass. Fix: silent 18% (~812 RPM) idle, restrained 30–39% across 75–81°C hotspot to prevent shroud turbulence & side-fin recirculation.'],
+ ['gpu','Gigabyte RX 9070 GRE GAMING OC','#a8b9df','GV-R907GREGAMING OC-12GD (288 × 132 × 50 mm, dual 8-pin). Documented Screen Cooling cutout at tip (x = 237..286) blasts straight toward center top exhaust; exposed transverse fins discharge laterally (±Z); 4 slanted rear I/O vents exchange passively. Separate Adrenalin curve steps slightly earlier (77→33%, 86→56%, 95→100%, Zero RPM on).'],
+ ['pump','9800X3D + Nautilus block & hoses','#c5abf7','Corsair Nautilus 360 RS block (~68.5 mm above IHS, ITE 4) with left-facing (-X) rotary swivel fittings. Vertically stacked S-fold tubes shadow the rear top fan, forcing warm CPU/VRM/M2A_CPU air forward toward center top. Fix: hold quiet 75% (~2,744 RPM) to 76°C CPU before climbing to 100% at 88°C.'],
+ ['board','X870M AORUS ELITE WIFI7','#80b8a4','244 × 244 mm mATX motherboard against the far side. PCIEX16 sits below M2A_CPU in the 2nd chassis slot alignment; 6 hybrid 2A fan headers.'],
+ ['ram','DDR5 · A2 and B2','#91c4f5','Two Micron DDR5-6000 modules in A2/B2 directly in the center RS120 stream toward the center top exhaust. Fix: 50°C idle cushion prevents nuisance ramp while keeping 71°C full-duty protection.'],
+ ['ssd','9100 PRO · M2A_CPU','#c3d59b','Samsung 9100 PRO 1 TB NVMe SSD between CPU block and GPU backplate. Fix: extended idle cushion from 51°C to 53°C so passive GPU heat does not spin up top exhaust at light load; preserves 65°C hold (5°C below 70°C SMART ceiling).'],
+ ['psu','LIAN LI SP850 V2 (SFX)','#efcf88','125 × 100 × 63.5 mm SFX PSU oriented 63.5 (X) × 100 (Y) × 125 (Z) in the front cage (x = 344.5..408, y = 166..266, z = 5..130): 92 mm FDB fan draws from front mesh (+X, Zero RPM <40% load), exhausts upward (+Y) through perforated steel deck, cables exit down (-Y).'],
+ ['cables','ATX, EPS, 2 PCIe leads & AC','#98a6b6','24-pin ATX and 8-pin EPS harnesses route via a Velcro-strapped bundle on the PSU left (x ≈ 312..328) to the board. Two separate 8-pin PCIe leads loop below the PSU to the GPU. AC extension runs along the upper far rail.']
+].map(([id,name,color,detail],i)=>({id,name,color,detail,index:i+1,on:true,vertices:[],min:[Infinity,Infinity,Infinity],max:[-Infinity,-Infinity,-Infinity]}));
+const obj=Object.fromEntries(groups.map(g=>[g.id,g]));
+
+const flows=[
+ ['side','Side intake through filter & radiator','#62d9f7'],
+ ['bottom','Bottom intake toward GPU & front bypass','#8aeac3'],
+ ['gpu','GPU Screen Cooling tip outlet','#ff8879'],
+ ['gpuSide','GPU fin-edge discharge (inferred)','#f7ad91'],
+ ['gpuRear','GPU rear I/O slot exchange (passive)','#e0a7e7'],
+ ['top','Top chassis exhaust','#ffb16c'],
+ ['warm','Hose-deflected & upward warm paths','#f2a1ab'],
+ ['vents','Passive empty-mount vent exchange','#c5a7fa'],
+ ['psu','Independent SP850 V2 airflow','#efcf88']
+].map(([id,name,color])=>({id,name,color,on:true,paths:[]}));
+const air=Object.fromEntries(flows.map(f=>[f.id,f]));
+
+const reasoningItems=[
+ {
+  id:'r-side', color:'#62d9f7', title:'Side intake vs. triple resistance & PSU',
+  focus:'sideFilter', preset:'sideIntake', flows:['side','warm'],
+  flow:'External 360×120 filter + side mesh + 20-FPI radiator restrict low-RPM flow; front RS120 also hits SP850 V2 and deflects down/inward.',
+  fix:'Fix (alpha.4): Hold silent 24% (~507 RPM) up to 59°C CPU; ramp RS120 strongly (46–88% across 74–87°C) so static pressure beats filter drag while keeping 30–47% cool gaming assist.'
+ },
+ {
+  id:'r-hoses', color:'#c5abf7', title:'Left-exit S-fold hoses shadow rear top fan',
+  focus:'pump', preset:'interior', flows:['top','warm'],
+  flow:'Vertically stacked -X hoses sit directly under the rear 15 mm top fan, forcing warm CPU/VRM/M2A_CPU plumes forward toward center top.',
+  fix:'Fix (alpha.4): Keep 15 mm top slim fans quiet (<44% to 79°C CPU), hold pump at 75% to 76°C, then climb top exhaust cleanly (60–100% at 83–90°C) as hose pocket warms.'
+ },
+ {
+  id:'r-bottom', color:'#8aeac3', title:'Bottom 27 mm touching + 15 mm rear overhang',
+  focus:'bottom', preset:'overhang', flows:['bottom','gpuSide'],
+  flow:'3× P12 Pro Reverse sit 15 mm below the GPU over the floor filter; rear overhangs 15 mm at GPU I/O; front bypasses GPU tip (x = 299..345). Excess bottom RPM creates shroud noise & warm lateral eddies.',
+  fix:'Fix (alpha.4): Restrain 3,000-RPM floor fans (18% idle, 30–39% across 75–81°C hotspot) so flow matches WINDFORCE demand; use gentle 21–40% CPU front-bypass assist above 66°C.'
+ },
+ {
+  id:'r-gpu', color:'#ff8879', title:'GPU Screen Cooling tip, side fins & rear slots',
+  focus:'gpu', preset:'screen', flows:['gpu','gpuSide','gpuRear','top'],
+  flow:'Front GPU fan exhausts upward through the backplate cutout toward center top; transverse fins discharge laterally (±Z) inside case; rear I/O vents exchange passively.',
+  fix:'Fix (alpha.4): Top exhaust leads bottom intake (47% vs 39% at 81°C hs; 61% vs 51% at 87°C hs) to pull the Screen Cooling jet out before warm side-fin air recirculates; GPU curve nudges 77→33%, 86→56%.'
+ },
+ {
+  id:'r-ssd', color:'#c3d59b', title:'M2A_CPU SSD & A2/B2 RAM passive warming',
+  focus:'ssd', preset:'assembled', flows:['side','top'],
+  flow:'M2A_CPU sits right above the GPU backplate, warming passively from 49°C idle during gaming; A2/B2 DIMMs sit in the center RS120 stream.',
+  fix:'Fix (alpha.4): Raised idle knees to 53°C SSD and 50°C DIMM so passive GPU warmth does not trigger nuisance fan ramp while retaining 65°C SSD / 71°C DIMM full-duty triggers.'
+ },
+ {
+  id:'r-psu', color:'#efcf88', title:'SP850 V2 front-to-top & empty passive vents',
+  focus:'psu', preset:'wiring', flows:['psu','vents'],
+  flow:'PSU draws front mesh air and exhausts up through the top perforated deck above Zero-RPM threshold; empty rear/front grilles leak excess positive pressure or admit make-up air.',
+  fix:'Fix (alpha.4): Balancing top exhaust slightly above bottom + radiator excess keeps positive bleed gentle and stops hot GPU air from escaping toward CPU/VRM.'
+ }
+];
+
+const camera={yaw:.53,pitch:.34,target:center.slice(),span:490,name:'Isometric'};
+const poses={side:[0,0,'Radiator side'],other:[Math.PI,0,'Motherboard side'],front:[Math.PI/2,0,'Front'],rear:[-Math.PI/2,0,'Rear'],top:[0,Math.PI/2,'Top'],bottom:[0,-Math.PI/2,'Bottom']};
+let w=1,h=1,dpr=1,selected=null,perspective=false,xray=false;
+let animated=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+let simAirOn=animated;
+
+function basis(){
+ const {yaw,pitch}=camera, right=[Math.cos(yaw),0,-Math.sin(yaw)];
+ const toward=[Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)];
+ return {right,toward,up:cross(toward,right),distance:camera.span*1.65};
+}
+let axes=basis();
+function project(p){
+ const local=sub(p,camera.target), depth=axes.distance-dot(local,axes.toward);
+ if(depth<=5)return null;
+ const scale=h/camera.span*(perspective?axes.distance/depth:1);
+ return [w/2+dot(local,axes.right)*scale,h/2-dot(local,axes.up)*scale,depth];
+}
+function path(ctx,points){
+ ctx.beginPath(); points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+}
+const light=unit([.4,1,.75]);
+function poly(id,points,hex){
+ const g=obj[id], normal=unit(cross(sub(points[1],points[0]),sub(points[2],points[0])));
+ const shade=.63+Math.max(0,dot(normal,light))*.34;
+ const color=mul(rgb(hex),shade);
+ for(const p of points)for(let i=0;i<3;i++){g.min[i]=Math.min(g.min[i],p[i]);g.max[i]=Math.max(g.max[i],p[i]);}
+ for(let i=1;i<points.length-1;i++)for(const p of [points[0],points[i],points[i+1]])g.vertices.push(...p,...color);
+}
+function box(id,[x,y,z],[a,b,c],hex){
+ const p=[[x,y,z],[x+a,y,z],[x+a,y+b,z],[x,y+b,z],[x,y,z+c],[x+a,y,z+c],[x+a,y+b,z+c],[x,y+b,z+c]];
+ for(const face of [[3,2,1,0],[4,5,6,7],[0,1,5,4],[7,6,2,3],[4,7,3,0],[1,2,6,5]])poly(id,face.map(i=>p[i]),hex);
+}
+function meshPanel(id, origin, u, v, width, height, pitch, bar, rimColor='#667782', barColor='#576874', rim=4){
+ const at=(x,y)=>add(origin,add(mul(u,x),mul(v,y)));
+ const strip=(x,y,a,b,color)=>poly(id,[at(x,y),at(x+a,y),at(x+a,y+b),at(x,y+b)],color);
+ for(const y of [0,height-rim])strip(0,y,width,rim,rimColor);
+ for(const x of [0,width-rim])strip(x,rim,rim,height-rim*2,rimColor);
+ for(let x=rim;x<width-rim;x+=pitch)strip(x,rim,Math.min(bar,width-rim-x),height-rim*2,barColor);
+ for(let y=rim+pitch;y<height-rim;y+=pitch)strip(rim,y,width-rim*2,Math.min(bar,height-rim-y),barColor);
+}
+function fan(id,c,size,axis,depth,color,square=true){
+ const r=size/2, n=32, place=(x,y,d)=>add(c,axis==='z'?[x,y,d]:axis==='x'?[d,y,x]:[x,d,y]);
+ const ring=(a,s,d)=>place(Math.cos(a)*r*s,Math.sin(a)*r*s,d);
+ const border=(a,d)=>ring(a,square?1/Math.max(Math.abs(Math.cos(a)),Math.abs(Math.sin(a))):1,d);
+ const d=depth/2;
+ for(let i=0;i<n;i++){
+   const a=i*2*Math.PI/n,b=(i+1)*2*Math.PI/n;
+   for(const q of [d,-d])poly(id,[border(a,q),border(b,q),ring(b,.89,q),ring(a,.89,q)],'#4d606e');
+   poly(id,[border(a,d),border(a,-d),border(b,-d),border(b,d)],'#34444f');
+   poly(id,[ring(a,.89,d),ring(b,.89,d),ring(b,.89,-d),ring(a,.89,-d)],'#394c58');
+ }
+ for(let i=0;i<7;i++){
+  const a=i*2*Math.PI/7;
+  poly(id,[[.2,.12],[.42,-.04],[.83,.11],[.82,.34],[.61,.58],[.38,.49]].map(([r,b])=>ring(a+b,r,0)),'#829cac');
+ }
+ for(const q of [Math.min(d,2),-Math.min(d,2)]) poly(id,Array.from({length:20},(_,i)=>ring(i*Math.PI/10,.22,q)),color);
+}
+function smooth(points){
+ const result=[];
+ for(let i=0;i<points.length-1;i++){
+  const a=points[Math.max(0,i-1)],b=points[i],c=points[i+1],d=points[Math.min(i+2,points.length-1)];
+  for(let j=0;j<6;j++){
+   const t=j/6;
+   result.push(b.map((v,k)=>(2*v+(-a[k]+c[k])*t+(2*a[k]-5*v+4*c[k]-d[k])*t*t+(-a[k]+3*v-3*c[k]+d[k])*t*t*t)/2));
+  }
+ }
+ return [...result,points.at(-1)];
+}
+function tube(id,points,r,color){
+ const p=smooth(points);
+ const rings=p.map((point,i)=>{
+  const normal=unit(sub(p[Math.min(i+1,p.length-1)],p[Math.max(0,i-1)]));
+  const a=unit(cross(normal,Math.abs(normal[1])>.95?[1,0,0]:[0,1,0])),b=cross(normal,a);
+  return Array.from({length:8},(_,j)=>add(point,add(mul(a,r*Math.cos(j*Math.PI/4)),mul(b,r*Math.sin(j*Math.PI/4)))));
+ });
+ for(let i=1;i<rings.length;i++)for(let j=0;j<8;j++){const k=(j+1)%8;poly(id,[rings[i-1][j],rings[i-1][k],rings[i][k],rings[i][j]],color);}
+}
+function airflow(id,points){
+ const p=points.length>2?smooth(points):points;
+ let total=0;
+ const segments=p.slice(1).map((end,i)=>{
+  const start=p[i],length=Math.hypot(...sub(end,start)),offset=total;
+  total+=length;return {start,end,length,offset};
+ });
+ air[id].paths.push({p,segments,total});
+}
+
+function buildStructure(){
+ for(const y of [0,284])for(const z of [0,187])box('case',[0,y,z],[420,4,4],'#8a9da9');
+ for(const x of [0,416])for(const y of [0,284])box('case',[x,y,0],[4,4,191],'#8a9da9');
+ for(const x of [0,416])for(const z of [0,187])box('case',[x,0,z],[4,288,4],'#718491');
+ for(const x of [28,369])for(const z of [16,153])box('case',[x,-8,z],[23,8,20],'#3f4b52');
+ box('case',[2,30,13],[5,68,12],'#647682');
+ for(const y of [34,51,92])box('case',[2,y,25],[3,4,125],'#647682');
+
+ for(const z of [5,179])box('frame',[8,280,z],[382,3,8],'#596773');
+ box('frame',[8,280,13],[16,3,166],'#53616b');
+ box('frame',[387,280,13],[8,3,166],'#53616b');
+ meshPanel('frame',[24,281,13],[1,0,0],[0,0,1],266,18,7,2.4);
+ meshPanel('frame',[24,281,156],[1,0,0],[0,0,1],363,23,7,2.4);
+ meshPanel('frame',[24,281,31],[1,0,0],[0,0,1],14,125,7,2.4);
+ meshPanel('frame',[290,281,13],[1,0,0],[0,0,1],97,143,7,2.4);
+ for(const z of [27,157]){
+  box('frame',[32,260,z],[256,21,4],'#475461');
+  box('frame',[32,280,z],[256,3,8],'#71808b');
+  for(const x of [38,151,171,282])box('frame',[x,283,z+3],[4,1,4],'#82929f');
+ }
+ box('frame',[32,280,32],[8,3,125],'#53616b');
+ box('frame',[281,280,32],[8,3,125],'#667582');
+ box('frame',[158,281,35],[5,2.4,120],'#697783');
+
+ for(const y of [110,249]){
+  for(const edge of [y,y+7,y+14])box('frame',[16,edge,182],[388,2.4,2],'#627683');
+  for(const x of [17,48,112,205,298,381,400])box('frame',[x,y,182],[4,16,2],'#728895');
+ }
+ for(const x of [12,398]){
+  box('frame',[x,110,182],[8,155,2],'#657884');
+  for(const y of [124,248])box('frame',[x,y,182],[12,4,2],'#657884');
+ }
+ for(const z of [19,166])box('frame',[8,4,z],[404,4,4],'#536773');
+
+ for(const z of [25,145]){
+  for(const edge of [z,z+18])box('frame',[8,3,edge],[402,2,3],'#687987');
+  for(let x=9;x<405;x+=25)box('frame',[x,3,z+3],[5,2,15],'#687987');
+ }
+ for(const x of [11,105,225,345,397])box('frame',[x,3,42],[4,1,102],'#485762');
+
+ for(const z of [32,152])box('frame',[411,16,z],[3,128,6],'#607282');
+ for(const y of [16,138])box('frame',[411,y,32],[3,6,126],'#607282');
+ for(const y of [22,133])for(const z of [38,146])box('frame',[413,y,z],[1,4,4],'#7e909b');
+ meshPanel('frame',[414,149,27],[0,0,1],[0,1,0],132,114,8,2.2);
+ for(const z of [22,167])box('frame',[406,13,z],[5,249,6],'#4a6170');
+
+ for(const y of [120,251])box('frame',[3,y,47],[6,5,135],'#627482');
+ for(const y of [93,114])box('frame',[3,y,28],[6,4,148],'#475762');
+ meshPanel('frame',[2.8,96,31],[0,0,1],[0,1,0],140,18,7,2);
+ for(const y of [29,48,87,96])box('frame',[4,y,27],[6,2,145],'#758694');
+ box('frame',[6,27,170],[6,93,6],'#778a96');
+ box('frame',[259,25,9],[10,232,4],'#425b62');
+
+ for(const z of [4,126]){
+  for(const y of [162,266])box('frame',[341,y,z],[70,4,4],'#6a7986');
+  box('frame',[341,166,z],[3.5,100,4],'#556c7d');
+ }
+ for(const y of [162,266])box('frame',[408,y,4],[3.5,4,126],'#5c7182');
+ for(const y of [175,208,240]){
+  box('frame',[333,y,95],[7,3,13],'#758794');
+  box('frame',[333,y+3,95],[3,6,3],'#758794');
+ }
+
+ box('frame',[272,34,12],[8,68,5],'#6a7e8d');
+ box('frame',[273,41,17],[12,6,36],'#687e91');
+ box('frame',[274,47,45],[10,2,8],'#263440');
+
+ box('frame',[12,29,5],[313,25,2],'#455862');
+ box('frame',[12,54,5],[313,92,2],'#455862');
+ box('frame',[12,240,5],[313,30,2],'#455862');
+ for(const [x,width] of [[12,45],[186,81],[300,25]])box('frame',[x,146,5],[width,94,2],'#455862');
+ box('frame',[267,146,5],[33,51,2],'#455862');
+ for(const x of [57,186,267,300])box('frame',[x-1,146,7],[2,94,1],'#52646e');
+ for(const x of [44,97,219,274]){
+  box('frame',[x,42,7],[13,3,3],'#6e808b');
+  box('frame',[x,42,7],[3,9,3],'#6e808b');
+ }
+ for(const y of [48,90,128,251])for(const x of [25,148,241])box('frame',[x,y,7],[4,4,2],'#81919b');
+ for(const z of [46,177])box('frame',[2,124,z],[3,133,4],'#647582');
+}
+
+function buildMeshShell(){
+ meshPanel('shell',[419,8,5],[0,0,1],[0,1,0],181,271,4.8,.8);
+ meshPanel('shell',[8,287,5],[1,0,0],[0,0,1],381,181,4.8,.8);
+ meshPanel('shell',[6,7,1],[1,0,0],[0,1,0],408,274,4.8,.8);
+ meshPanel('sideMesh',[6,7,190],[1,0,0],[0,1,0],408,274,4.8,.8);
+ meshPanel('sideFilter',[30,127,192],[1,0,0],[0,1,0],360,120,4.2,1.15,'#648ca4','#476a7f',3.2);
+ meshPanel('shell',[1,124,50],[0,0,1],[0,1,0],130,133,8.5,1.6);
+ meshPanel('floor',[8,1,24],[1,0,0],[0,0,1],404,142,4.5,.65);
+ box('shell',[389,284,5],[27,4,181],'#54636e');
+ for(const [z,width] of [[78,9],[96,5],[122,13],[141,13]])box('shell',[399,287.6,z],[5,.6,width],'#111a24');
+ box('shell',[398,287.7,108],[7,.5,7],'#9cacb8');
+ box('shell',[1,145,9],[4,119,34],'#8494a1');
+ for(const y of [153,169,193,208,234,250])box('shell',[.7,y,16],[1,7,18],'#19242e');
+ box('shell',[1,263,125],[5,17,36],'#697d8a');
+ box('shell',[.7,266,131],[1,11,25],'#17212b');
+}
+
+function buildBoard(){
+ box('board',[14,27,7],[244,244,4],'#4d7666');
+ box('board',[17,160,11],[29,101,20],'#819ca8');
+ box('board',[58,235,11],[76,17,17],'#7f9aa8');
+ box('board',[219,102,11],[26,25,13],'#627b89');
+ box('board',[29,90,11],[169,5,13],'#9bacb8');
+ for(let i=0;i<4;i++)box('board',[165+i*11,143,11],[4,98,6],'#354254');
+ for(const x of [176,198]){
+  box('ram',[x,146,15],[5,93,25],'#739aca'); box('ram',[x-.2,154,35],[5.4,78,5.5],'#a5cfff');
+ }
+ box('ssd',[121,111,13],[70,20,8],'#869f83');
+ for(let x=127;x<187;x+=8)box('ssd',[x,114,21],[3,14,1.5],'#bdd0a6');
+}
+
+const hosePath=[
+ [101,208,49],[81,208,58],[53,203,72],[48,195,86],[106,193,93],
+ [158,189,101],[148,179,109],[84,177,115],[38,174,121],[21,172,126],[19,172,128]
+];
+function buildLiquidCooling(){
+ box('pump',[102,184,12],[52,50,58],'#6c5789');
+ box('pump',[104,188,70],[48,42,9],'#9a7bc0');
+ box('pump',[117,199,79],[22,5,1],'#d5baf4');
+ for(const [height,color] of [[9.5,'#899ba8'],[-9.5,'#617482']]){
+  box('pump',[96,204+height,44],[7,9,10],'#aab9c4');
+  const route=hosePath.map(([x,y,z])=>[x,y+height,z]);
+  tube('pump',route,7.2,color);
+  box('pump',[14,167+height,125],[11,10,6],'#a6b4be');
+ }
+ box('side',[12,127,130],[396,120,27],'#536874');
+ for(let x=20;x<401;x+=8)box('side',[x,133,129],[2,108,1.4],'#8496a5');
+ for(const x of [90,210,330]){
+  fan('side',[x,187,169.5],118,'z',25,'#62d9f7');
+  airflow('side',[[x,187,228],[x,187,122]]);
+ }
+ airflow('warm',[[158,176,118],[174,191,106],[174,218,97],[148,243,95],[104,250,94]]);
+}
+
+const gpuPowerX=[179,200];
+function buildGraphicsCard(){
+ for(const z of [12,131])box('gpu',[12,47,z],[288,7,13],'#526581');
+ for(const x of [12,106,197,292])box('gpu',[x,47,25],[8,7,106],'#526581');
+ box('gpu',[13,88,16],[213,4,125],'#425463');
+ for(let x=20;x<287;x+=4.6)box('gpu',[x,54,14],[1.65,33,129],'#9baebc');
+ for(const x of [13,106,236,291])for(const z of [12,139])box('gpu',[x,51,z],[7,38,5],'#526581');
+ box('gpu',[290,51,25],[10,41,106],'#697e96');
+ for(const z of [12,141])box('gpu',[15,86,z],[277,3,3],'#6d8191');
+ const plate='#77879c';
+ box('gpu',[13,92,13],[224,4,102],plate);
+ box('gpu',[13,92,115],[155,4,28],plate);
+ box('gpu',[208,92,115],[29,4,28],plate);
+ box('gpu',[237,92,13],[49,4,25],plate);
+ box('gpu',[237,92,121],[49,4,22],plate);
+ box('gpu',[286,92,13],[14,4,130],plate);
+ for(const [x,z,sx,sz] of [[237,38,1,1],[286,38,-1,1],[237,121,1,-1],[286,121,-1,-1]]){
+  poly('gpu',[[x,96,z],[x,96,z+sz*7],[x+sx*7,96,z]],plate);
+ }
+ const bracket='#9badbc';
+ box('gpu',[0,51,24],[2,4,119],bracket);
+ box('gpu',[0,73,24],[2,15,119],bracket);
+ for(const z of [24,53,82,111,140])box('gpu',[0,55,z],[2,18,3],bracket);
+ for(const z of [27,56,85,114])for(const offset of [2,10]){
+  const at=z+offset;
+  poly('gpu',[[0,55,at],[0,73,at+12],[0,73,at+15],[0,55,at+3]],bracket);
+ }
+ for(const z of [34,62,91,119])box('gpu',[-.35,77,z],[.65,6,13],'#16232d');
+ for(const [x,d] of [[60,90],[153,85],[246,90]])fan('gpu',[x,46,78],d,'y',3,'#b4c5e4',false);
+ for(const x of gpuPowerX)box('gpu',[x-7.5,91,128],[15,8,13],'#343f4e');
+ airflow('gpu',[[253,44,80],[253,85,80],[253,108,80],[253,145,80]]);
+ for(const x of [70,161])airflow('gpuSide',[[x,72,126],[x,72,148],[x,85,170],[x+4,110,175]]);
+ for(const x of [69,157])airflow('gpuSide',[[x,71,28],[x,71,13],[x+9,76,13],[x+15,82,13]]);
+ airflow('gpuRear',[[9,65,91],[-32,65,91]]);
+ airflow('warm',[[253,147,80],[246,176,81],[233,210,87],[222,248,94]]);
+}
+
+function cableRibbon(path,strands,spacing,direction,color){
+ for(let wire=0;wire<strands;wire++){
+  const offset=mul(direction,(wire-(strands-1)/2)*spacing);
+  tube('cables',path.map(point=>add(point,offset)),1.15,color);
+ }
+}
+function buildPowerSupply(){
+ box('psu',[344.5,166,5],[63.5,100,125],'#687985');
+ fan('psu',[408.8,216,67.5],86,'x',1.5,'#efcf88',false);
+ for(let i=0;i<8;i++)box('psu',[350+i*6,266,34],[2,1.3,88],'#a8aea5');
+ for(const [x,z,w,d] of [[349,88,15,28],[368,94,11,19],[362,56,8,12],[379,78,10,12],[391,100,10,12]]){
+  box('psu',[x,162,z],[w,4,d],'#26343f');
+ }
+ box('board',[240,173,12],[16,40,8],'#263642');
+ box('cables',[241,175,20],[14,36,8],'#455667');
+ const mainLoom=[[357,162,102],[344,146,105],[331,158,103],[318,176,97],
+  [306,193,85],[286,200,63],[262,194,41],[247,193,27]];
+ cableRibbon(mainLoom,10,2.05,[0,1,0],'#5d6b7c');
+ cableRibbon([[374,162,103],[362,148,107],[342,149,107],[331,158,103]],4,1.9,[0,0,1],'#4c5c6e');
+ box('board',[53,255,12],[19,10,8],'#283942');
+ box('cables',[55,255,20],[15,10,7],'#435566');
+ cableRibbon([[366,162,62],[350,147,76],[330,162,92],[315,182,91],[302,208,76],
+  [272,243,43],[238,259,19],[131,261,18],[73,261,19],[62,260,26]],5,1.65,[0,0,1],'#7a8898');
+ for(const x of [309,326])box('cables',[x,171,84],[2,10,26],'#8e8472');
+ for(const z of [84,108])box('cables',[309,171,z],[19,10,2],'#8e8472');
+ box('cables',[309,172,110],[13,8,1.5],'#bbb09c');
+ for(const [i,x] of gpuPowerX.entries()){
+  box('cables',[x-6,99,132],[12,7,11],'#344658');
+  const socketX=384+i*12,socketZ=84+i*22,drop=i*9;
+  cableRibbon([[x,104,135],[x+14,114,147],[263+i*8,109-drop,152],[309+i*9,86-drop,137],
+   [340+i*8,72-drop,116],[365+i*8,112,102],[socketX,150,socketZ],[socketX,162,socketZ]],5,1.7,[0,0,1],i?'#8798aa':'#566b83');
+ }
+ box('cables',[4,266,128],[10,12,24],'#2e3c46');
+ tube('cables',[[13,272,138],[29,272,129],[31,266,70],[46,266,30],[130,267,21],
+  [263,266,21],[326,270,22],[346,274,23],[356,273,25]],3.2,'#4e5c68');
+ box('cables',[350,266,18],[13,8,14],'#435566');
+ box('psu',[348,264.5,16],[17,2,18],'#25333f');
+ airflow('psu',[[451,216,67.5],[409,216,67.5]]);
+ airflow('psu',[[376,267,67.5],[376,325,67.5]]);
+}
+
+function buildChassisCooling(){
+ for(const x of [99,222]){
+  fan('top',[x,275.5,94],118,'y',15,'#ffb16c');
+  airflow('top',[[x,248,94],[x,337,94]]);
+ }
+ const bottomFanWidth=120, bottomHeight=27;
+ const rearBottomFanX=bottomFanWidth*(.5-1/8);
+ for(const x of [rearBottomFanX, rearBottomFanX+bottomFanWidth, rearBottomFanX+2*bottomFanWidth]){
+  fan('bottom',[x,4+bottomHeight/2,95],bottomFanWidth,'y',bottomHeight,'#8aeac3');
+  airflow('bottom',[[x,-39,95],[x,42,95]]);
+ }
+ airflow('bottom',[[322,33,95],[322,122,95]]);
+ airflow('vents',[[211,99,167],[211,99,221]]);
+ airflow('vents',[[23,181,123],[-33,181,123]]);
+ airflow('vents',[[391,93,82],[451,93,82]]);
+ airflow('vents',[[333,68,26],[333,68,-28]]);
+}
+
+buildStructure();
+buildMeshShell();
+buildBoard();
+buildLiquidCooling();
+buildGraphicsCard();
+buildPowerSupply();
+buildChassisCooling();
+
+// ---------- Exact Curve Profiles & Reduced-Order Case Air Simulator ----------
+const rpmCal={
+ rad:[[0,0],[20,425],[24,507],[28,581],[30,627],[40,841],[60,1255],[80,1671],[100,2096]],
+ top:[[0,0],[20,584],[24,689],[27,771],[28,791],[40,1077],[60,1452],[80,1758],[100,2015]],
+ bot:[[0,0],[15,712],[18,812],[21,891],[35,1316],[50,1709],[70,2250],[100,2860]],
+ pump:[[0,1554],[75,2744],[80,2824],[85,2922],[90,3027],[95,3125],[100,3169]],
+ gpu:[[0,0],[1,1062],[20,1062],[30,1489],[40,1919],[50,2240],[60,2621],[70,2935],[80,3176],[90,3448],[100,3843]]
+};
+const profiles={
+ main:{
+  floors:{rad:30,top:27,bot:21,pump:75},
+  rad:{cpu:[[25,30],[50,30],[58,34],[65,44],[72,57],[78,71],[84,90],[88,100]],edge:[[25,30],[47,30],[55,32],[63,34],[70,37],[78,40],[83,41]],hs:[[25,30],[57,30],[65,32],[75,34],[84,38],[91,41],[97,43]],vram:[[25,30],[52,30],[62,31],[71,34],[79,38],[86,41],[92,43]],ssd:[[25,30],[49,30],[54,32],[59,35],[65,38]],dimm:[[0,30]]},
+  top:{cpu:[[25,27],[54,27],[65,40],[74,60],[82,84],[88,94],[91,100]],edge:[[25,27],[47,27],[55,35],[63,50],[70,66],[76,82],[82,100]],hs:[[25,27],[57,27],[65,35],[75,48],[84,69],[91,85],[96,100]],vram:[[25,27],[52,27],[62,40],[71,55],[79,72],[86,87],[91,100]],ssd:[[25,27],[43,27],[48,33],[53,47],[58,66],[63,90],[65,100]],dimm:[[25,27],[46,27],[51,37],[56,51],[61,68],[66,85],[71,100]]},
+  bot:{cpu:[[25,21],[62,21],[72,23],[80,27],[86,31],[91,36]],edge:[[25,21],[45,21],[54,28],[62,41],[69,55],[76,75],[82,100]],hs:[[25,21],[55,21],[65,32],[74,45],[82,60],[90,75],[94,88],[96,100]],vram:[[25,21],[52,21],[60,30],[68,43],[76,56],[83,69],[90,84],[93,100]],ssd:[[25,21],[49,21],[54,27],[59,34],[65,42]],dimm:[[0,21]]},
+  pump:{cpu:[[25,75],[68,75],[76,80],[82,90],[86,100]]}
+ },
+ alpha3:{
+  floors:{rad:24,top:24,bot:18,pump:75},
+  rad:{cpu:[[25,24],[56,24],[62,26],[68,31],[74,40],[79,52],[83,65],[87,83],[90,100]],edge:[[25,24],[55,24],[66,28],[73,35],[79,44],[83,52]],hs:[[25,24],[67,24],[80,29],[87,36],[92,45],[97,53]],vram:[[25,24],[61,24],[72,29],[82,36],[88,45],[92,54]],ssd:[[25,24],[53,24],[57,31],[61,42],[65,56]],dimm:[[25,24],[51,24],[56,27],[61,35],[66,45],[71,57]]},
+  top:{cpu:[[25,24],[57,24],[65,28],[72,35],[78,43],[83,57],[87,78],[90,100]],edge:[[25,24],[49,24],[56,27],[63,35],[68,42],[74,56],[79,77],[83,100]],hs:[[25,24],[59,24],[67,28],[75,36],[82,46],[88,58],[92,74],[97,100]],vram:[[25,24],[57,24],[65,28],[72,35],[79,45],[85,58],[89,76],[92,100]],ssd:[[25,24],[51,24],[54,32],[57,44],[60,60],[63,80],[65,100]],dimm:[[25,24],[48,24],[52,28],[56,36],[60,50],[64,67],[68,88],[71,100]]},
+  bot:{cpu:[[25,18],[65,18],[74,21],[81,25],[87,33],[90,39]],edge:[[25,18],[49,18],[56,22],[62,29],[68,39],[74,53],[79,73],[83,100]],hs:[[25,18],[58,18],[66,23],[74,32],[81,42],[87,55],[92,73],[97,100]],vram:[[25,18],[57,18],[64,22],[71,29],[78,41],[84,55],[89,70],[92,100]],ssd:[[25,18],[53,18],[57,25],[61,35],[65,50]],dimm:[[0,18]]},
+  pump:{cpu:[[25,75],[74,75],[80,79],[85,90],[88,100]]}
+ },
+ alpha4:{
+  floors:{rad:24,top:24,bot:18,pump:75},
+  rad:{cpu:[[25,24],[59,24],[64,28],[69,35],[74,46],[79,59],[83,73],[87,88],[90,100]],edge:[[25,24],[54,24],[62,29],[69,37],[76,46],[83,56]],hs:[[25,24],[65,24],[75,30],[82,38],[89,47],[97,56]],vram:[[25,24],[61,24],[71,30],[80,38],[87,47],[92,56]],ssd:[[25,24],[54,24],[58,32],[62,44],[65,58]],dimm:[[25,24],[51,24],[56,28],[61,36],[66,47],[71,60]]},
+  top:{cpu:[[25,24],[60,24],[66,27],[73,33],[79,44],[83,60],[87,82],[90,100]],edge:[[25,24],[50,24],[57,27],[63,34],[68,43],[74,58],[79,78],[83,100]],hs:[[25,24],[61,24],[68,28],[75,36],[81,47],[87,61],[92,78],[97,100]],vram:[[25,24],[58,24],[65,28],[72,35],[79,46],[85,60],[89,78],[92,100]],ssd:[[25,24],[53,24],[56,32],[59,47],[62,67],[64,85],[65,100]],dimm:[[25,24],[50,24],[54,29],[58,39],[62,54],[66,73],[69,90],[71,100]]},
+  bot:{cpu:[[25,18],[66,18],[74,21],[81,25],[86,32],[90,40]],edge:[[25,18],[50,18],[57,22],[63,28],[69,36],[75,48],[80,70],[83,100]],hs:[[25,18],[61,18],[68,23],[75,30],[81,39],[87,51],[92,72],[97,100]],vram:[[25,18],[58,18],[65,22],[72,29],[78,39],[84,51],[89,70],[92,100]],ssd:[[25,18],[54,18],[58,25],[62,36],[65,50]],dimm:[[0,18]]},
+  pump:{cpu:[[25,75],[76,75],[81,82],[85,91],[88,100]]}
+ }
+};
+const scenarios={
+ warmIdle:{label:'Warm idle',fixed:{cpu:55,edge:46,hs:49,vram:50,ssd:49,dimm:44.5},cpuW:22,gpuW:18},
+ warmRoom:{label:'Warm-room idle (+3°C)',fixed:{cpu:58,edge:49,hs:52,vram:53,ssd:52,dimm:47.5},cpuW:24,gpuW:20},
+ desktop:{label:'Desktop & burst',fixed:{cpu:60,edge:51,hs:58,vram:56,ssd:51,dimm:46},cpuW:42,gpuW:38},
+ cpuGaming:{label:'CPU-heavy gaming',fixed:{cpu:75,edge:59,hs:71,vram:65,ssd:52,dimm:50},cpuW:88,gpuW:135},
+ gpuGaming:{label:'GPU-heavy gaming',fixed:{cpu:68,edge:65,hs:82,vram:76,ssd:53,dimm:53},cpuW:62,gpuW:215},
+ cpuRender:{label:'Sustained CPU (130W)',cpuW:130,gpuW:14},
+ gpuStress:{label:'Sustained GPU (220W)',cpuW:36,gpuW:220},
+ combined:{label:'Combined (110W + 220W)',cpuW:110,gpuW:220}
+};
+const gpuCurve=[[45,20],[65,24],[77,33],[86,56],[95,100]];
+function interp(pts,x){
+ const i=pts.findIndex(p=>p[0]>=x);
+ if(i===-1)return pts.at(-1)[1];
+ if(i===0)return pts[0][1];
+ const [x0,y0]=pts[i-1],[x1,y1]=pts[i];
+ return y0+(y1-y0)*(x-x0)/(x1-x0);
+}
+function evalProfile(p,t){
+ const maxGroup=g=>Math.max(p.floors[g],interp(p[g].cpu,t.cpu),interp(p[g].edge,t.edge),interp(p[g].hs,t.hs),interp(p[g].vram,t.vram),interp(p[g].ssd,t.ssd),interp(p[g].dimm,t.dimm));
+ return {rad:maxGroup('rad'),top:maxGroup('top'),bot:maxGroup('bot'),pump:Math.max(p.floors.pump,interp(p.pump.cpu,t.cpu))};
+}
+
+let simState={};
+function computeSim(){
+ const profKey=$('simProfile').value, scenKey=$('simScenario').value, scen=scenarios[scenKey], prof=profiles[profKey];
+ const hoseObs=+$('slHose').value/100, radImp=+$('slRad').value/100, gpuRecirc=+$('slRecirc').value/100, meshLeak=+$('slLeak').value/100;
+ $('valHose').textContent=Math.round(hoseObs*100)+'%';
+ $('valRad').textContent=radImp.toFixed(2)+'×';
+ $('valRecirc').textContent=Math.round(gpuRecirc*100)+'%';
+ $('valLeak').textContent=Math.round(meshLeak*100)+'%';
+
+ let t={cpu:55,edge:46,hs:49,vram:50,ssd:49,dimm:45};
+ let duty=evalProfile(prof,t), rpm={};
+ const ambient=scenKey==='warmRoom'?27:24;
+ const steps=scen.fixed?1:28;
+ for(let step=0;step<steps;step++){
+  if(scen.fixed)t={...scen.fixed};
+  duty=evalProfile(prof,t);
+  rpm={
+   rad:interp(rpmCal.rad,duty.rad), top:interp(rpmCal.top,duty.top),
+   bot:interp(rpmCal.bot,duty.bot), pump:interp(rpmCal.pump,duty.pump)
+  };
+  const qRad=3*Math.pow(rpm.rad/2096,.92)/radImp;
+  const qTop=2*Math.pow(rpm.top/2015,.95)*(1-.38*hoseObs);
+  const qBot=3*Math.pow(rpm.bot/2860,.90)*.88;
+  const pumpFlow=.85+.15*(rpm.pump-2744)/(3169-2744);
+  const intake=qRad+qBot;
+  const pressureRatio=intake/Math.max(.15,qTop+meshLeak*.8);
+  const recirc=gpuRecirc*Math.max(0,pressureRatio-1.05)+.08*Math.max(0,1-qTop/Math.max(.2,qBot*.6+.15));
+  if(!scen.fixed){
+   const caseRise=(scen.cpuW*.35+scen.gpuW*(.72+recirc))/Math.max(.35,qTop*26+qRad*11+meshLeak*12);
+   const tCool=ambient+scen.cpuW/Math.max(.5,4.2+9.5*qRad)+caseRise*.18;
+   const cpu=tCool+scen.cpuW/(4.1*pumpFlow)+(scen.cpuW>20?11.5:4.5);
+   const gpuCool=Math.max(.45,.72*qBot+.55*qTop+.22*qRad-recirc*.5);
+   const edge=ambient+16+scen.gpuW/(10.5*gpuCool+2.8);
+   const hs=edge+4+scen.gpuW/(10.2+3.2*gpuCool);
+   const vram=ambient+20+scen.gpuW/(9.4*gpuCool+3.2);
+   const ssd=ambient+22+caseRise*.85+scen.gpuW*.015-qTop*1.4;
+   const dimm=ambient+18+caseRise*.75-qRad*1.2;
+   t={cpu,edge,hs,vram,ssd,dimm};
+  }
+ }
+ duty=evalProfile(prof,t);
+ rpm={rad:Math.round(interp(rpmCal.rad,duty.rad)),top:Math.round(interp(rpmCal.top,duty.top)),bot:Math.round(interp(rpmCal.bot,duty.bot)),pump:Math.round(interp(rpmCal.pump,duty.pump))};
+ const gpuPwm=t.hs<48?0:interp(gpuCurve,t.hs);
+ const gpuRpm=gpuPwm===0?0:Math.round(interp(rpmCal.gpu,gpuPwm));
+ const qRad=3*Math.pow(rpm.rad/2096,.92)/radImp;
+ const qTop=2*Math.pow(rpm.top/2015,.95)*(1-.38*hoseObs);
+ const qBot=3*Math.pow(rpm.bot/2860,.90)*.88;
+ const intake=qRad+qBot, balance=intake-qTop, psuActive=(scen.cpuW+scen.gpuW)>=180;
+ const pressureText=balance>.25?'Positive bleed (+'+balance.toFixed(2)+' out vents)':balance<-.12?'Negative draw ('+balance.toFixed(2)+' in vents)':'Near-balanced ('+(balance>=0?'+':'')+balance.toFixed(2)+')';
+
+ let note='';
+ if(scenKey==='warmIdle'||scenKey==='warmRoom'){
+  note=profKey==='alpha4'?'All 3 case groups hold silent continuous floors (507 / 689 / 812 RPM) even at +3°C ambient; Zero RPM keeps GPU at 0 RPM.':profKey==='alpha3'?'Warm idle holds 24/24/18%, while +3°C warm room nudges alpha.3 slightly off floor (24.7/26.7%).':'main.json spins noticeably faster at idle (32.5/35.8/21.8%).';
+ }else if(scenKey==='cpuRender'||scenKey==='cpuGaming'){
+  note=profKey==='alpha4'?'RS120 radiator carries CPU load ('+duty.rad.toFixed(1)+'% / '+rpm.rad+' RPM) through the external filter & 20-FPI core while 15 mm top fans stay quieter ('+duty.top.toFixed(1)+'%).':'alpha.3 drives radiator slower ('+rpm.rad+' RPM) and relies more on top slim fans relative to alpha.4.';
+ }else if(scenKey==='combined'){
+  note='Simultaneous CPU + GPU load: radiator rejects '+scen.cpuW+'W through the external filter ('+rpm.rad+' RPM) while top exhaust ('+duty.top.toFixed(1)+'% / '+rpm.top+' RPM) leads bottom intake ('+duty.bot.toFixed(1)+'% / '+rpm.bot+' RPM) to clear Screen Cooling + side-fin heat.';
+ }else{
+  note=profKey==='alpha4'?'Top exhaust leads bottom PWM ('+duty.top.toFixed(1)+'% vs '+duty.bot.toFixed(1)+'%) so Screen Cooling exhaust exits the roof while restraining 3,000-RPM floor turbulence ('+rpm.bot+' RPM).':'Bottom P12 Pro Reverse runs higher relative to top exhaust, increasing floor shroud turbulence & lateral bleed.';
+ }
+
+ simState={profKey,scenKey,scen,t,duty,rpm,gpuPwm,gpuRpm,hoseObs,radImp,gpuRecirc,meshLeak,qRad,qTop,qBot,intake,balance,psuActive};
+ $('simReadout').innerHTML=
+  '<div class="kv"><span>Rad / Top / Bot / Pump</span><strong>'+[duty.rad,duty.top,duty.bot,duty.pump].map(v=>v.toFixed(0)+'%').join(' / ')+'</strong></div>'+
+  '<div class="kv"><span>Calibrated RPM</span><strong>'+[rpm.rad,rpm.top,rpm.bot,rpm.pump].join(' / ')+'</strong></div>'+
+  '<div class="kv"><span>GPU (Adrenalin curve)</span><strong>'+(gpuRpm?gpuPwm.toFixed(0)+'% · '+gpuRpm+' RPM':'Zero RPM · 0')+'</strong></div>'+
+  '<div class="kv"><span>'+(scen.fixed?'Input Temps':'Model Temps')+'</span><strong>CPU '+t.cpu.toFixed(1)+'° · HS '+t.hs.toFixed(1)+'° · VRAM '+t.vram.toFixed(0)+'°</strong></div>'+
+  '<div class="kv"><span>Case Pressure</span><strong>'+pressureText+'</strong></div>'+
+  '<div class="diag">'+note+'</div>';
+ $('hud').innerHTML='<b>'+profKey+' · '+scen.label+'</b><br>Rad '+rpm.rad+' · Top '+rpm.top+' · Bot '+rpm.bot+' RPM | CPU '+t.cpu.toFixed(1)+'°C · GPU HS '+t.hs.toFixed(1)+'°C';
+}
+
+// ---------- 3D Case Air Particle Engine ----------
+const particles=[];
+function spawnParticle(p){
+ const s=simState, r=Math.random();
+ p.age=0; p.life=1.2+Math.random()*1.8; p.warm=0; p.trail=[];
+ // Choose source weighted by physical volumetric streams
+ const wSide=Math.max(.18,s.qRad), wBot=Math.max(.22,s.qBot), wPsu=s.psuActive?.22:0, wVent=s.balance<-.1?.15:.05;
+ const pick=r*(wSide+wBot+wPsu+wVent);
+ if(pick<wSide){
+  p.kind='side';
+  const lane=Math.floor(Math.random()*3);
+  p.pos=[90+(lane-1)*120+(Math.random()-.5)*85, 138+Math.random()*98, 212+Math.random()*12];
+  p.lane=lane; p.warm=(s.scen.cpuW/140)*.48;
+ }else if(pick<wSide+wBot){
+  p.kind='bot';
+  const bx=-5+Math.random()*342;
+  p.pos=[bx, -16-Math.random()*14, 46+Math.random()*98];
+  p.bypass=bx>296;
+  p.screen=!p.bypass&&bx>234&&bx<288&&Math.random()<.68;
+  p.sideExit=!p.bypass&&!p.screen;
+  p.warm=0;
+ }else if(pick<wSide+wBot+wPsu){
+  p.kind='psu';
+  p.pos=[438+Math.random()*12, 180+Math.random()*72, 22+Math.random()*92];
+  p.warm=.1;
+ }else{
+  p.kind='vent';
+  p.pos=[Math.random()<.5?-4:424, 135+Math.random()*110, 58+Math.random()*110];
+  p.warm=.15;
+ }
+ p.pos0=p.pos.slice();
+}
+for(let i=0;i<165;i++){const p={}; if(!simState.qRad)simState={qRad:.6,qBot:.6,qTop:.6,balance:0,psuActive:false,hoseObs:.3,radImp:1,gpuRecirc:.18,meshLeak:.22,scen:{cpuW:60,gpuW:200}}; spawnParticle(p); p.age=Math.random()*p.life; particles.push(p);}
+
+function stepParticles(dt){
+ const s=simState;
+ const radV=32+62*Math.min(1.8,s.qRad), botV=34+65*Math.min(1.8,s.qBot), topV=35+75*Math.min(1.8,s.qTop);
+ for(const p of particles){
+  p.age+=dt;
+  const [x,y,z]=p.pos;
+  let vx=0,vy=0,vz=0;
+  if(p.kind==='side'){
+   if(z>128){
+    vz=-radV; vx=0; vy=0;
+   }else{
+    // Inside chamber: front lane hits PSU (x=344..408) & deflects inward/down; rear hits -X hoses & detours forward
+    const inFrontPsu=x>336&&y>160;
+    if(inFrontPsu){vx=-radV*.95; vy=-radV*.28; vz=-radV*.18;}
+    else if(x<168&&y<235){
+     // Hose obstruction pushes stream forward (+X) toward center top fan
+     vx=radV*(.45+.95*s.hoseObs); vy=topV*(.55-.35*s.hoseObs); vz=-radV*.28;
+    }else{
+     const targetX=x<135?99:222;
+     vx=(targetX-x)*.9; vy=topV*(y>255?1.35:.82); vz=(94-z)*.35;
+    }
+    p.warm=Math.min(1,p.warm+dt*.22*(s.scen.cpuW/120));
+   }
+  }else if(p.kind==='bot'){
+   if(y<42){
+    vy=botV; vx=0; vz=0;
+   }else if(p.bypass){
+    vy=botV*.82; vx=-botV*.25; vz=(94-z)*.18;
+    if(y>235){vx=(222-x)*.9; vy=topV*1.25;}
+   }else if(p.screen){
+    vy=topV*(y<105?1.15:1.05); vx=(230-x)*.45; vz=(90-z)*.25;
+    p.warm=Math.min(1,p.warm+dt*.55*(s.scen.gpuW/220));
+   }else{
+    // GPU shroud & lateral exposed fin discharge ±Z
+    if(y<86&&z>18&&z<144){
+     const signZ=z>78?1:-1;
+     vz=signZ*botV*.95; vy=botV*.22; vx=12;
+     p.warm=Math.min(1,p.warm+dt*.6*(s.scen.gpuW/220));
+    }else{
+     // Outside card sides: either rises to top exhaust or recirculates/bleeds based on pressure & gpuRecirc
+     const recircPush=s.gpuRecirc*(s.balance>0?1.35:.75);
+     if(y<128&&Math.random()<recircPush*.08){
+      vy=-botV*.55; vz=(78-z)*.6;
+     }else{
+      const targetX=x<135&&s.hoseObs<.38?99:222;
+      vx=(targetX-x)*.65; vy=topV*.85; vz=(94-z)*.45;
+     }
+    }
+   }
+  }else if(p.kind==='psu'){
+   if(x>365&&y<264){vx=-68; vy=38; vz=(67-z)*.4;}
+   else{vx=0; vy=88; vz=0; p.warm=.48;}
+  }else{
+   // Passive vent exchange
+   const bleed=s.balance*70*s.meshLeak;
+   if(x<20){vx=bleed<0?40:-Math.max(18,-bleed); vy=15;}
+   else{vx=bleed<0?-40:Math.max(18,bleed); vy=15;}
+  }
+  p.pos=[x+vx*dt, y+vy*dt, z+vz*dt];
+  p.trail.push(p.pos.slice());
+  if(p.trail.length>7)p.trail.shift();
+  const [nx,ny,nz]=p.pos;
+  if(p.age>=p.life||ny>332||ny<-35||nx<-45||nx>465||nz<-40||nz>235)spawnParticle(p);
+ }
+}
+function tempColor(w){
+ // 0 = cool cyan/mint (#72e4f8), 0.5 = warm amber (#ffbe6b), 1 = hot coral (#ff6f61)
+ const r=w<.5?114+(255-114)*(w*2):255;
+ const g=w<.5?228+(190-228)*(w*2):190+(111-190)*((w-.5)*2);
+ const b=w<.5?248+(107-248)*(w*2):107+(97-107)*((w-.5)*2);
+ return `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
+}
+function drawParticles(){
+ if(!simAirOn)return;
+ for(const p of particles){
+  if(p.trail.length<2)continue;
+  const pts=p.trail.map(project);
+  if(pts.some(q=>!q))continue;
+  const fade=Math.sin(Math.min(1,p.age/p.life)*Math.PI);
+  ink.globalAlpha=.25+.62*fade;
+  ink.strokeStyle=tempColor(p.warm);
+  ink.lineWidth=1.7;
+  path(ink,pts);ink.stroke();
+  const head=pts.at(-1);
+  ink.beginPath();ink.arc(head[0],head[1],2.1,0,Math.PI*2);ink.fillStyle=ink.strokeStyle;ink.fill();
+ }
+ ink.globalAlpha=1;
+}
+
+const grid=[];
+for(let x=-100;x<=525;x+=25)grid.push([[x,-42,-130],[x,-42,320]]);
+for(let z=-130;z<=320;z+=25)grid.push([[-100,-42,z],[525,-42,z]]);
+const midpoint=g=>mix(g.min,g.max,.5);
+
+function webgl(){
+ const gpuCanvas=document.createElement('canvas');
+ const gl=gpuCanvas.getContext('webgl',{alpha:true,preserveDrawingBuffer:true});
+ if(!gl)return null;
+ gpuCanvas.addEventListener('webglcontextlost',()=>{renderer=raster();redraw();});
+ const program=gl.createProgram();
+ function shader(type,source){
+  const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+  gl.attachShader(program,s);
+ }
+ shader(gl.VERTEX_SHADER,[
+  'attribute vec3 point, color; varying vec3 shade;',
+  'uniform vec3 target, right, up, toward; uniform float distance, span, aspect, perspective;',
+  'void main(){vec3 delta=point-target; float d=distance-dot(delta,toward);',
+  'float x=2.0*dot(delta,right)/span/aspect, y=2.0*dot(delta,up)/span;',
+  'gl_Position=perspective>0.5 ? vec4(x*distance,y*distance,d*1.0025-10.013,d) : vec4(x,y,d/2000.0-1.0,1.0); shade=color;}'
+ ].join(' '));
+ shader(gl.FRAGMENT_SHADER,'precision mediump float; varying vec3 shade; uniform vec3 tint; uniform float picking, alpha; void main(){gl_FragColor=picking>0.5?vec4(tint,1.0):vec4(mix(shade,vec3(.65,.85,1.0),tint.r),alpha);}');
+ gl.linkProgram(program);
+ if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+ const u=Object.fromEntries('target right up toward distance span aspect perspective tint picking alpha'.split(' ').map(key=>[key,gl.getUniformLocation(program,key)]));
+ const p=gl.getAttribLocation(program,'point'), c=gl.getAttribLocation(program,'color');
+ function buffer(data){
+  const handle=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,handle);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);
+  return {handle,count:data.length/6};
+ }
+ const gridBuffer=buffer(grid.flatMap(line=>line.flatMap(v=>[...v,.39,.49,.58])));
+ const display=scene.getContext('2d');
+ let framePixels, frameImage;
+ groups.forEach(g=>{g.buffer=buffer(g.vertices);});
+ function drawBuffer(part,style,tint,alpha){
+  gl.bindBuffer(gl.ARRAY_BUFFER,part.handle);
+  gl.vertexAttribPointer(p,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(c,3,gl.FLOAT,false,24,12);
+  gl.uniform3fv(u.tint,tint);gl.uniform1f(u.alpha,alpha);gl.drawArrays(style,0,part.count);
+ }
+ function draw(pick=false){
+  if(gpuCanvas.width!==scene.width)gpuCanvas.width=scene.width;
+  if(gpuCanvas.height!==scene.height)gpuCanvas.height=scene.height;
+  gl.viewport(0,0,gpuCanvas.width,gpuCanvas.height);gl.clearColor(0,0,0,0);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(program);
+  gl.enableVertexAttribArray(p);gl.enableVertexAttribArray(c);gl.enable(gl.DEPTH_TEST);
+  for(const key of ['right','up','toward'])gl.uniform3fv(u[key],axes[key]);
+  gl.uniform3fv(u.target,camera.target);
+  for(const [key,value] of Object.entries({distance:axes.distance,span:camera.span,aspect:w/h,perspective:+perspective,picking:+pick}))gl.uniform1f(u[key],value);
+  if(pick){gl.disable(gl.BLEND);gl.disable(gl.DITHER);}
+  else{
+   gl.enable(gl.DITHER);gl.enable(gl.BLEND);
+   gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+   gl.depthMask(false);drawBuffer(gridBuffer,gl.LINES,[0,0,0],.22);gl.depthMask(true);
+  }
+  const visible=groups.filter(g=>g.on);
+  if(xray&&!pick){
+   visible.sort((a,b)=>dot(sub(midpoint(a),midpoint(b)),axes.toward));
+   gl.depthMask(false);
+  }
+  for(const g of visible)drawBuffer(g.buffer,gl.TRIANGLES,pick?[g.index/255,0,0]:[g.id===selected ? .32 : 0,0,0],xray&&!pick&&g.id!==selected ? .29 : 1);
+  gl.depthMask(true);
+  if(!pick){
+   const {width,height}=gpuCanvas;
+   if(frameImage?.width!==width||frameImage?.height!==height){
+    frameImage=display.createImageData(width,height);
+    framePixels=new Uint8Array(width*height*4);
+   }
+   gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,framePixels);
+   const rowBytes=width*4;
+   for(let y=0;y<height;y++)frameImage.data.set(framePixels.subarray(y*rowBytes,(y+1)*rowBytes),(height-1-y)*rowBytes);
+   const rgba=frameImage.data;
+   for(let i=0;i<rgba.length;i+=4){
+    const alpha=rgba[i+3];
+    if(alpha>0&&alpha<255)for(let channel=0;channel<3;channel++)rgba[i+channel]*=255/alpha;
+   }
+   display.putImageData(frameImage,0,0);
+  }
+ }
+ return {draw,pick(x,y){
+  if(x<0||y<0||x>=w||y>=h)return null;
+  draw(true);const pixel=new Uint8Array(4);
+  gl.readPixels(Math.floor(x*dpr),scene.height-1-Math.floor(y*dpr),1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+  return groups.find(g=>g.index===pixel[0])?.id;
+ }};
+}
+function raster(){
+ const pen=scene.getContext('2d');
+ let triangles=[];
+ function draw(){
+  pen.setTransform(dpr,0,0,dpr,0,0);pen.clearRect(0,0,w,h);
+  pen.strokeStyle='#91adc32d';pen.lineWidth=1;
+  for(const line of grid){const p=line.map(project);if(p.every(Boolean)){path(pen,p);pen.stroke();}}
+  triangles=[];
+  for(const g of groups.filter(g=>g.on)){
+   for(let i=0;i<g.vertices.length;i+=18){
+    const p=[0,6,12].map(k=>project(g.vertices.slice(i+k,i+k+3)));
+    if(p.some(v=>!v))continue;
+    const color=g.vertices.slice(i+3,i+6).map(n=>Math.round((g.id===selected?n*.68+.25:n)*255));
+    triangles.push({p,id:g.id,fill:'rgb('+color.join(',')+')',depth:p.reduce((sum,v)=>sum+v[2],0)/3});
+   }
+  }
+  triangles.sort((a,b)=>b.depth-a.depth);
+  for(const face of triangles){
+   pen.globalAlpha=xray&&face.id!==selected ? .29 : 1;
+   path(pen,face.p);pen.closePath();pen.fillStyle=face.fill;pen.fill();
+  }
+  pen.globalAlpha=1;
+ }
+ return {draw,pick(x,y){
+  const side=(a,b)=>(b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0]);
+  return triangles.findLast(({p})=>{
+   const d=[side(p[0],p[1]),side(p[1],p[2]),side(p[2],p[0])];
+   return Math.abs(d[0]+d[1]+d[2])>.1&&(d.every(v=>v>=0)||d.every(v=>v<=0));
+  })?.id;
+ }};
+}
+let renderer;
+try{renderer=webgl();}catch(error){console.warn('Using Canvas 2D fallback.',error);}
+renderer ||= raster();
+
+function atDistance(route,d){
+ const s=route.segments.find(segment=>d<=segment.offset+segment.length)||route.segments.at(-1);
+ return mix(s.start,s.end,clamp((d-s.offset)/s.length,0,1));
+}
+function arrow(a,b,color){
+ if(!a||!b)return;
+ const phi=Math.atan2(b[1]-a[1],b[0]-a[0]);
+ path(ink,[b,...[-.55,.55].map(k=>[b[0]-10*Math.cos(phi+k),b[1]-10*Math.sin(phi+k)])]);
+ ink.closePath();ink.fillStyle=color;ink.fill();
+}
+function drawFlow(time){
+ ink.clearRect(0,0,w,h);ink.lineJoin='round';ink.lineCap='round';
+ drawParticles();
+ for(const flow of flows.filter(f=>f.on)) for(const route of flow.paths){
+  const passive=flow.id==='vents'||flow.id==='gpuRear',dashed=passive||flow.id==='warm'||flow.id==='gpuSide';
+  const points=route.p.map(project);
+  if(points.some(p=>!p))continue;
+  const first=points[0],last=points.at(-1);
+  const length=points.slice(1).reduce((n,p,i)=>n+Math.hypot(p[0]-points[i][0],p[1]-points[i][1]),0);
+  ink.setLineDash([]);
+  if(length<4){
+   ink.beginPath();ink.arc(last[0],last[1],7,0,Math.PI*2);ink.fillStyle='#15202c';ink.fill();
+   ink.strokeStyle=flow.color;ink.lineWidth=1.7;ink.stroke();
+   ink.fillStyle=flow.color;ink.font='bold 12px system-ui';ink.textAlign='center';ink.textBaseline='middle';
+   ink.fillText(passive?'±':last[2]<first[2]?'•':'×',last[0],last[1]);ink.textAlign='left';
+   continue;
+  }
+  path(ink,points);ink.strokeStyle='#121c27cd';ink.lineWidth=5;ink.stroke();
+  ink.strokeStyle=flow.color;ink.lineWidth=dashed?1.8:2.5;
+  if(dashed)ink.setLineDash([5,6]);ink.stroke();ink.setLineDash([]);
+  arrow(project(atDistance(route,Math.max(0,route.total-16))),last,flow.color);
+  if(passive)arrow(project(atDistance(route,Math.min(route.total,16))),first,flow.color);
+  if(animated&&!passive)for(let travel=time*.044%34;travel<route.total-8;travel+=34){
+   const p=project(atDistance(route,travel));if(!p)continue;
+   ink.beginPath();ink.arc(p[0],p[1],2,0,Math.PI*2);ink.fillStyle='#f2f8ff';ink.fill();
+  }
+ }
+ if(selected){
+  const group=obj[selected], p=project(midpoint(group));
+  if(p&&p[0]>0&&p[0]<w&&p[1]>0&&p[1]<h){
+   ink.font='600 12px system-ui';ink.textBaseline='middle';ink.textAlign='left';
+   const width=ink.measureText(group.name).width+16;
+   const x=clamp(p[0]+12,4,Math.max(4,w-width-4)),y=clamp(p[1]-32,6,h-28);
+   path(ink,[p,[x+7,y+18]]);ink.strokeStyle=group.color;ink.lineWidth=1.2;ink.stroke();
+   ink.fillStyle='#121e2a';ink.fillRect(x,y,width,23);
+   ink.strokeStyle=group.color;ink.strokeRect(x+.5,y+.5,width-1,22);
+   ink.fillStyle='#f1f7fb';ink.fillText(group.name,x+8,y+11);
+  }
+ }
+}
+const gizmo=$('gizmo'),gpen=gizmo.querySelector('canvas').getContext('2d');
+const axisButtons=[
+ ['X','side',[0,0,1],'#ffa09a'],['−X','other',[0,0,-1],'#ffa09a'],
+ ['Y','front',[1,0,0],'#a8e297'],['−Y','rear',[-1,0,0],'#a8e297'],
+ ['Z','top',[0,1,0],'#9ecaff'],['−Z','bottom',[0,-1,0],'#9ecaff']
+].map(([letter,view,vector,color])=>{
+ const button=document.createElement('button');button.textContent=letter;
+ button.title=poses[view][2];button.setAttribute('aria-label',poses[view][2]+' view');
+ button.style.setProperty('--axis',color);button.addEventListener('click',()=>setView(view));gizmo.append(button);
+ return {button,vector,color};
+});
+function drawAxes(){
+ gpen.clearRect(0,0,98,98);
+ for(const {button,vector,color} of axisButtons){
+  const x=49+dot(vector,axes.right)*32,y=49-dot(vector,axes.up)*32,d=dot(vector,axes.toward);
+  path(gpen,[[49,49],[x,y]]);gpen.strokeStyle=color+'99';gpen.stroke();
+  button.style.left=x+'px';button.style.top=y+'px';button.style.zIndex=String(4+Math.round(d*3));
+  button.style.opacity=d<-.1?'.58':'1';button.style.visibility=d<-.87?'hidden':'visible';
+ }
+}
+let redrawPending=false, animationFrame=0, lastTick=performance.now();
+function render(time){
+ axes=basis();renderer.draw();drawFlow(time);drawAxes();
+ $('mode').textContent=camera.name+' · '+(perspective?'Perspective':'Orthographic');
+ $('projection').setAttribute('aria-pressed',String(perspective));
+}
+function redraw(){
+ if(redrawPending)return;
+ redrawPending=true;
+ requestAnimationFrame(time=>{redrawPending=false;render(time);});
+}
+function animation(time){
+ const dt=Math.min(.05,Math.max(.005,(time-lastTick)/1000));
+ lastTick=time;
+ if(simAirOn)stepParticles(dt);
+ drawFlow(time);
+ if(animated||simAirOn)animationFrame=requestAnimationFrame(animation);
+ else animationFrame=0;
+}
+function ensureAnim(){
+ if((animated||simAirOn)&&!animationFrame){lastTick=performance.now();animationFrame=requestAnimationFrame(animation);}
+ else if(!animated&&!simAirOn&&animationFrame){cancelAnimationFrame(animationFrame);animationFrame=0;redraw();}
+}
+function resize(){
+ const r=scene.getBoundingClientRect();w=Math.max(1,r.width);h=Math.max(1,r.height);dpr=Math.min(devicePixelRatio||1,2);
+ const width=Math.round(w*dpr),height=Math.round(h*dpr);
+ for(const c of [scene,overlay]){if(c.width!==width)c.width=width;if(c.height!==height)c.height=height;}
+ ink.setTransform(dpr,0,0,dpr,0,0);redraw();
+}
+function setView(view){[camera.yaw,camera.pitch,camera.name]=poses[view];perspective=false;redraw();}
+function frame(group){
+ camera.target=group?midpoint(group):center.slice();
+ const span=group?Math.hypot(...sub(group.max,group.min))*1.35:490;
+ camera.span=clamp(span*Math.max(1,1.27*h/w),90,1650);redraw();
+}
+function reset(){Object.assign(camera,{yaw:.53,pitch:.34,name:'Isometric'});perspective=false;frame();}
+function toggleProjection(){perspective=!perspective;redraw();}
+function toggleXray(){xray=!xray;$('xray').setAttribute('aria-pressed',String(xray));redraw();}
+function select(id){
+ selected=id||null;
+ for(const g of groups)g.button.setAttribute('aria-pressed',String(g.id===selected));
+ $('detail').querySelector('h2').textContent=selected?obj[selected].name:'Select a component';
+ $('detail').querySelector('p').textContent=selected?obj[selected].detail:'Click a component in the viewport, in the list, or a reasoning card above to inspect geometry and tuning fixes.';
+ redraw();
+}
+function show(group,on){
+ group.on=on;group.checkbox.checked=on;
+ $('inside').setAttribute('aria-pressed',String(!obj.side.on&&!obj.sideMesh.on&&!obj.sideFilter.on));
+ $('panels').setAttribute('aria-pressed',String([obj.shell,obj.sideMesh,obj.sideFilter,obj.floor].some(panel=>panel.on)));
+ $('frame').setAttribute('aria-pressed',String(obj.frame.on));
+ if(!on&&selected===group.id)select(null);
+ redraw();
+}
+function checkbox(label,on){
+ const input=document.createElement('input');input.type='checkbox';input.checked=on;
+ input.setAttribute('aria-label',label);return input;
+}
+function swatch(color){
+ const dot=document.createElement('span');dot.className='swatch';dot.style.setProperty('--color',color);
+ dot.setAttribute('aria-hidden','true');return dot;
+}
+for(const group of groups){
+ const row=document.createElement('div');row.className='row';
+ const input=checkbox('Show '+group.name,true);input.addEventListener('change',()=>show(group,input.checked));
+ const button=document.createElement('button');button.setAttribute('aria-pressed','false');button.append(swatch(group.color),group.name);
+ button.addEventListener('click',()=>{show(group,true);select(group.id);});
+ button.addEventListener('dblclick',()=>frame(group));
+ row.append(input,button);$('objects').append(row);
+ Object.assign(group,{button,checkbox:input});
+}
+for(const flow of flows){
+ const row=document.createElement('label');row.className='flow';
+ const input=checkbox(flow.name,flow.on),label=document.createElement('span');label.append(swatch(flow.color),flow.name);
+ input.addEventListener('change',()=>{flow.on=input.checked;redraw();});
+ row.append(input,label);$('flows').append(row);
+ flow.input=input;
+}
+for(const item of reasoningItems){
+ const btn=document.createElement('button');btn.className='reason-card';btn.setAttribute('aria-pressed','false');
+ btn.innerHTML='<span class="r-title"></span><span class="r-flow"></span><span class="r-fix"></span>';
+ btn.querySelector('.r-title').append(swatch(item.color),item.title);
+ btn.querySelector('.r-flow').textContent=item.flow;
+ btn.querySelector('.r-fix').textContent=item.fix;
+ btn.addEventListener('click',()=>{
+  for(const b of $('reasoning').querySelectorAll('.reason-card'))b.setAttribute('aria-pressed','false');
+  btn.setAttribute('aria-pressed','true');
+  applyPreset(item.preset);
+  for(const f of flows){f.input.checked=f.on=item.flows.includes(f.id);}
+  show(obj[item.focus],true);select(item.focus);
+ });
+ $('reasoning').append(btn);
+}
+
+for(const button of document.querySelectorAll('[data-view]'))button.addEventListener('click',()=>setView(button.dataset.view));
+$('reset').addEventListener('click',reset);
+$('inside').addEventListener('click',()=>{
+ const on=!obj.side.on&&!obj.sideMesh.on&&!obj.sideFilter.on;
+ show(obj.side,on);show(obj.sideMesh,on);show(obj.sideFilter,on);
+});
+$('panels').addEventListener('click',()=>{
+ const panels=[obj.shell,obj.sideMesh,obj.sideFilter,obj.floor];
+ const on=panels.every(panel=>!panel.on);
+ for(const panel of panels)show(panel,on);
+});
+$('frame').addEventListener('click',()=>show(obj.frame,!obj.frame.on));
+
+const inspectionFlows={structure:[],wiring:[],screen:['gpu','gpuSide','gpuRear'],sideIntake:['side','psu'],fixes:['side','bottom','gpu','gpuSide','top','warm']};
+let previousFlowVisibility;
+function applyPreset(preset){
+ if(!preset)return;
+ if(previousFlowVisibility){
+  flows.forEach((flow,index)=>{flow.input.checked=flow.on=previousFlowVisibility[index];});
+  previousFlowVisibility=null;
+ }
+ if(inspectionFlows[preset]){
+  previousFlowVisibility=flows.map(flow=>flow.on);
+  for(const flow of flows)flow.input.checked=flow.on=inspectionFlows[preset].includes(flow.id);
+ }
+ for(const part of groups)show(part,true);
+ select(null);reset();
+ if(preset==='structure'){
+  for(const part of groups)show(part,part.id==='case'||part.id==='frame');
+  select('frame');
+ }else if(preset==='wiring'){
+  for(const part of [obj.shell,obj.sideMesh,obj.sideFilter,obj.side,obj.frame])show(part,false);
+  Object.assign(camera,{yaw:-.24,pitch:.26,name:'PSU wiring'});
+  select('cables');
+ }else if(preset==='interior'||preset==='screen'){
+  show(obj.side,false);show(obj.sideMesh,false);show(obj.sideFilter,false);
+  if(preset==='interior')setView('side');
+  else{
+   show(obj.shell,false);
+   Object.assign(camera,{yaw:-.54,pitch:.53,name:'GPU outlets'});
+   select('gpu');frame(obj.gpu);
+  }
+ }else if(preset==='tray'){
+  show(obj.shell,false);show(obj.sideMesh,false);show(obj.sideFilter,false);
+  setView('top');show(obj.top,false);
+  select('frame');
+ }else if(preset==='overhang'){
+  show(obj.floor,false);
+  setView('bottom');select('bottom');
+ }else if(preset==='sideIntake'){
+  setView('side');select('sideFilter');
+ }else if(preset==='fixes'){
+  show(obj.shell,false);show(obj.sideMesh,false);show(obj.sideFilter,false);
+  Object.assign(camera,{yaw:.48,pitch:.32,name:'Bottlenecks & fixes'});
+  if(!xray)toggleXray();
+ }
+}
+$('inspect').addEventListener('change',event=>{applyPreset(event.currentTarget.value);event.currentTarget.value='';});
+$('projection').addEventListener('click',toggleProjection);
+$('xray').addEventListener('click',toggleXray);
+$('motion').setAttribute('aria-pressed',String(animated));
+$('motion').addEventListener('click',()=>{animated=!animated;$('motion').setAttribute('aria-pressed',String(animated));ensureAnim();});
+$('simAir').setAttribute('aria-pressed',String(simAirOn));
+$('simAir').addEventListener('click',()=>{simAirOn=!simAirOn;$('simAir').setAttribute('aria-pressed',String(simAirOn));ensureAnim();});
+
+for(const id of ['simProfile','simScenario','slHose','slRad','slRecirc','slLeak']){
+ $(id).addEventListener('input',computeSim);
+ $(id).addEventListener('change',computeSim);
+}
+
+function rotate(dx,dy){camera.yaw-=dx*.008;camera.pitch=clamp(camera.pitch+dy*.008,-Math.PI/2,Math.PI/2);camera.name='User view';redraw();}
+function pan(dx,dy){const a=basis(), s=camera.span/h;camera.target=add(camera.target,add(mul(a.right,-dx*s),mul(a.up,dy*s)));redraw();}
+function zoom(scale){camera.span=clamp(camera.span*scale,85,1650);redraw();}
+let gesture=null;
+const points=new Map();
+scene.addEventListener('contextmenu',e=>e.preventDefault());
+scene.addEventListener('auxclick',e=>e.preventDefault());
+scene.addEventListener('pointerdown',e=>{
+ if(e.button!==0&&e.button!==1)return;
+ e.preventDefault();scene.focus({preventScroll:true});scene.setPointerCapture(e.pointerId);
+ const point=[e.clientX,e.clientY];points.set(e.pointerId,point);
+ if(points.size===1)gesture={start:point,button:e.button,moved:false};
+ else if(gesture)gesture.moved=true;
+});
+scene.addEventListener('pointermove',e=>{
+ if(!points.has(e.pointerId)||!gesture)return;
+ const first=points.get(e.pointerId),last=[e.clientX,e.clientY];
+ const other=[...points.entries()].find(([id])=>id!==e.pointerId)?.[1];
+ points.set(e.pointerId,last);
+ const [dx,dy]=sub(last,first);
+ if(other){
+  const d1=Math.hypot(...sub(first,other)),d2=Math.hypot(...sub(last,other));
+  if(d1>3&&d2>3)zoom(d1/d2);
+  pan(dx/2,dy/2);return;
+ }
+ if(!gesture.moved){if(Math.hypot(...sub(last,gesture.start))<=4)return;gesture.moved=true;}
+ if(e.shiftKey)pan(dx,dy);
+ else if(e.ctrlKey)zoom(Math.exp(dy*.009));
+ else rotate(dx,dy);
+});
+function end(e){
+ if(!points.delete(e.pointerId)||!gesture||points.size)return;
+ if(e.type==='pointerup'&&!gesture.moved&&gesture.button===0){
+  const r=scene.getBoundingClientRect();
+  axes=basis();select(renderer.pick(e.clientX-r.left,e.clientY-r.top));
+ }
+ gesture=null;
+}
+for(const event of ['pointerup','pointercancel','lostpointercapture'])scene.addEventListener(event,end);
+scene.addEventListener('wheel',e=>{
+ e.preventDefault();
+ const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?h:1);
+ zoom(Math.exp(clamp(delta,-300,300)*.00145));
+},{passive:false});
+document.addEventListener('keydown',e=>{
+ if(e.altKey||e.metaKey||e.target.matches('input, textarea, select, [contenteditable]'))return;
+ const views={Numpad1:['front','rear'],Numpad3:['side','other'],Numpad7:['top','bottom']};
+ const direction={Numpad4:[32,0],Numpad6:[-32,0],Numpad8:[0,32],Numpad2:[0,-32],ArrowLeft:[32,0],ArrowRight:[-32,0],ArrowUp:[0,32],ArrowDown:[0,-32]};
+ if(views[e.code])setView(views[e.code][+e.ctrlKey]);
+ else if(e.code==='Numpad5')toggleProjection();
+ else if(e.code==='Numpad9'){camera.yaw+=Math.PI;camera.pitch=-camera.pitch;camera.name='Opposite view';redraw();}
+ else if(e.code==='Home')frame();
+ else if(e.code==='NumpadDecimal'||(e.code==='KeyF'&&!e.ctrlKey))frame(obj[selected]);
+ else if(e.code==='KeyZ'&&!e.ctrlKey)toggleXray();
+ else if(e.code==='NumpadAdd'||e.key==='+')zoom(.88);
+ else if(e.code==='NumpadSubtract'||e.key==='-')zoom(1.14);
+ else if(direction[e.code])(e.shiftKey?pan:rotate)(...direction[e.code]);
+ else return;
+ e.preventDefault();
+});
+
+computeSim();
+resize();reset();render(performance.now());new ResizeObserver(resize).observe(scene);
+ensureAnim();
+</script>
+</body>
+</html>

@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>B4-mATX airflow viewport</title>
+<style>
+:root {color-scheme:dark;font:14px/1.45 system-ui,sans-serif;background:#11161b;color:#e9eef2;--line:#33414b;--mute:#a8b8c5}
+* {box-sizing:border-box}
+body {margin:0}
+main {min-height:100dvh;display:grid;grid-template-rows:auto auto minmax(485px,1fr) auto}
+header {background:#191f26;border-bottom:1px solid var(--line);padding:16px 22px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.references {display:flex;gap:13px;flex-wrap:wrap}
+h1 {margin:0;font-size:clamp(1.35rem,3vw,1.85rem);letter-spacing:-.035em}
+p {margin:0;color:var(--mute);font-size:.85rem}
+a {color:#bddfff;text-underline-offset:4px}
+nav,footer {display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 14px;background:#202830}
+nav {border-bottom:1px solid var(--line)}
+button,select {font:inherit;color:inherit;cursor:pointer;background:#25313c;border:1px solid #405260;border-radius:5px;padding:6px 10px;font-size:.82rem}
+button:hover,button[aria-pressed=true] {background:#36516a;border-color:#6a90ae}
+button:focus-visible,select:focus-visible,a:focus-visible,input:focus-visible,canvas:focus-visible {outline:2px solid #bde1ff;outline-offset:2px}
+.workspace {display:grid;grid-template-columns:minmax(0,1fr) 287px;min-height:0}
+.viewport {isolation:isolate;position:relative;overflow:hidden;min-height:460px;background:radial-gradient(ellipse at 49% 40%,#2b3b4a,#18222c 65%,#141c24)}
+.viewport>canvas {position:absolute;inset:0;width:100%;height:100%}
+#scene {touch-action:none;cursor:grab}
+#scene:active {cursor:grabbing}
+#overlay {pointer-events:none}
+#mode,.note {position:absolute;left:13px;background:#111b25dd;border-radius:4px;padding:4px 8px;font-size:.78rem;pointer-events:none}
+#mode {top:12px}
+.note {bottom:10px;color:#b9c9d6}
+#gizmo {position:absolute;right:10px;top:10px;width:98px;height:98px}
+#gizmo canvas {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#gizmo button {position:absolute;width:25px;height:25px;border-radius:100%;padding:0;transform:translate(-50%,-50%);font-weight:700;font-size:.68rem;color:var(--axis);border-color:currentColor}
+aside {border-left:1px solid var(--line);background:#1b232b;display:grid;align-content:start}
+aside section {border-bottom:1px solid var(--line);padding:11px 12px}
+h2 {font-size:.83rem;margin:0 0 7px;color:#c6d3dd}
+.row {display:grid;grid-template-columns:20px minmax(0,1fr);align-items:center;gap:4px;margin:1px 0}
+.row button {border:1px solid transparent;text-align:left;padding:4px 7px;background:transparent}
+.row button:hover,.row button[aria-pressed=true] {background:#2d4358;border-color:#4e7594}
+input {width:15px;height:15px;margin:0;accent-color:#8bb7d6;cursor:pointer}
+.flow {display:flex;align-items:center;gap:7px;min-height:24px;font-size:.82rem;cursor:pointer}
+#flows + p {margin-top:6px;font-size:.75rem}
+.swatch {display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:7px;background:var(--color)}
+footer {gap:8px 16px;font-size:.78rem;color:#b9c8d5;border-top:1px solid var(--line)}
+kbd {font:inherit;padding:1px 4px;border:1px solid #536573;border-radius:3px;color:#eef5fb;white-space:nowrap}
+@media(min-width:761px) and (min-height:620px) {main{height:100dvh;grid-template-rows:auto auto minmax(0,1fr) auto}.viewport{min-height:0}aside{min-height:0;overflow:auto}}
+@media(max-width:760px) {.workspace{grid-template-columns:1fr}.viewport{min-height:460px}aside{border-left:0;border-top:1px solid var(--line);grid-template-columns:repeat(2,minmax(0,1fr))}#detail{grid-column:1/-1}}
+@media(max-width:460px) {.viewport{min-height:375px}nav{padding:7px}nav button{padding-inline:7px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>B4-mATX Mesh airflow</h1><p>Lian Li B4-mATX · 420 × 191 × 288 mm (depth × width × height)</p></div><div class="references"><a href="../../accuratepc3dview.png" target="_blank" rel="noopener">Partial build reference ↗</a><a href="https://lian-li.com/product/b4-matx/" target="_blank" rel="noopener">Case reference ↗</a><a href="https://lian-li.com/product/sp-v2/" target="_blank" rel="noopener">PSU reference ↗</a><a href="https://www.gigabyte.com/uk/Graphics-Card/GV-R907GREGAMING-OC-12GD" target="_blank" rel="noopener">GPU cooler reference ↗</a></div></header>
+<nav aria-label="Viewport controls">
+<select id="inspect" aria-label="Inspection preset"><option value="">Inspect a layer…</option><option value="assembled">Assembled</option><option value="interior">Hoses and cables</option><option value="wiring">PSU wiring</option><option value="structure">Chassis skeleton</option><option value="tray">Top bracket</option><option value="screen">GPU outlets</option><option value="overhang">Rear intake overhang</option></select>
+<button id="reset" title="Reset orbit and frame the case">Isometric</button><button data-view="side">Side</button><button data-view="front">Front</button><button data-view="rear">Rear</button><button data-view="top">Top</button><button data-view="bottom">Bottom</button>
+<button id="inside" aria-pressed="false" title="Hide or show the radiator-side mesh and radiator">Cutaway</button><button id="panels" aria-pressed="true" title="Show or hide the vented shell and the floor filter">Panels</button><button id="frame" aria-pressed="true" title="Show or hide the internal rails and top fan bracket">Inner frame</button><button id="projection" aria-pressed="false">Perspective</button><button id="xray" aria-pressed="false">X-ray</button><button id="motion" aria-pressed="true">Animate flow</button>
+</nav>
+<div class="workspace">
+<section class="viewport" aria-label="Interactive 3D viewport">
+<canvas id="scene" tabindex="0" aria-label="3D case model" aria-describedby="shortcuts"></canvas><canvas id="overlay" aria-hidden="true"></canvas>
+<span id="mode"></span><div id="gizmo" aria-label="View orientation"><canvas aria-hidden="true" width="98" height="98"></canvas></div>
+<span class="note">Reconstructed build · estimated clearances · schematic airflow</span>
+</section>
+<aside>
+<section><h2>Components</h2><div id="objects"></div></section>
+<section><h2>Airflow layers</h2><div id="flows"></div><p>Dashed GPU side arrows show inferred discharge inside the case. Double arrows mark passive vents, including the GPU’s rear bracket.</p></section>
+<section id="detail" aria-live="polite"><h2>Select a component</h2><p>Click a component in the viewport or in the list to inspect it.</p></section>
+</aside>
+</div>
+<footer id="shortcuts">
+<span><kbd>MMB</kbd> orbit</span><span><kbd>Shift + MMB</kbd> pan</span><span><kbd>Wheel</kbd> / <kbd>Ctrl + MMB</kbd> zoom</span><span><kbd>Num 1/3/7</kbd> views · <kbd>Ctrl</kbd> opposite</span><span><kbd>Num 5</kbd> projection</span><span><kbd>Home</kbd> frame all · <kbd>Num .</kbd> frame selected</span><span><kbd>Z</kbd> X-ray</span><span>Touch: drag to orbit, pinch to pan and zoom</span><span>Head-on flow: • toward you, × away</span>
+</footer>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const scene=$('scene'), overlay=$('overlay'), ink=overlay.getContext('2d');
+const add=(a,b)=>a.map((v,i)=>v+b[i]);
+const sub=(a,b)=>a.map((v,i)=>v-b[i]);
+const mul=(a,k)=>a.map(v=>v*k);
+const dot=(a,b)=>a.reduce((sum,v,i)=>sum+v*b[i],0);
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const unit=a=>mul(a,1/(Math.hypot(...a)||1));
+const mix=(a,b,t)=>add(a,mul(sub(b,a),t));
+const clamp=(v,a,b)=>Math.max(a,Math.min(v,b));
+const rgb=hex=>hex.slice(1).match(/../g).map(v=>parseInt(v,16)/255);
+const center=[210,144,95.5];
+const groups=[
+ ['case','Case rails','#a7b6c1','Rear I/O is on the left in the reference. The front and rear chassis fan mounts are modeled as empty.'],
+ ['frame','Inner frame and top fan bracket','#a4a9be','The perforated steel deck surrounds the opening for the dropped top fan tray. The frame also shows the slotted floor rails and radiator mount, front and rear fan carriers, expansion slots, PSU cage, GPU support and motherboard tray cutouts. Hardware positions follow the reconstructed build.'],
+ ['shell','Front, top, far-side and rear vents','#8b9bab','The Mesh case has perforated covers. The rear grille is drawn over the empty fan opening next to the motherboard ports. Mesh spacing is enlarged so individual openings are visible.'],
+ ['sideMesh','Radiator-side mesh','#829aaf','The fan bank draws through the upper mesh. The mesh below and around the radiator remains open to passive air exchange.'],
+ ['floor','Floor vent and factory filter','#a2afbc','The floor vent and stock magnetic filter are shown in their factory positions. Actual filter installation is unconfirmed. The rear fan overhang extends past the filter edge.'],
+ ['side','360 mm radiator + 3 RS120s','#62d9f7','Outside air crosses the Corsair fan bank first, then the Nautilus 360 RS radiator. Side intake shares ITE control 0.'],
+ ['top','2 stock top exhaust fans','#ffb16c','The Lian Li slim fans pull case air upward. ITE control 1.'],
+ ['bottom','3 ARCTIC bottom intakes','#8aeac3','The rear-most fan extends one-eighth of its width past the rear edge by the GPU ports. The other two remain inside. All three blow upward. ITE control 2.'],
+ ['gpu','Gigabyte RX 9070 GRE','#a8b9df','GIGABYTE documents Screen Cooling at the tip opposite the display ports. The exposed fin edges suggest lateral discharge into the case. The slotted rear I/O bracket is a passive opening whose flow can vary with case pressure.'],
+ ['pump','9800X3D + stacked AIO hoses','#c5abf7','Two thick hoses run one above the other in a compact S from the CPU block to the radiator’s rear fittings. The stack occupies much of the direct route to the rear top fan. Diameter and clearances are estimated. ITE control 4.'],
+ ['board','X870M AORUS motherboard','#80b8a4','The board sits against the far side. ITE channel numbers refer to the saved software controls.'],
+ ['ram','DDR5 · A2 and B2','#91c4f5','The two modules sit beside the pump. The side radiator intake crosses this area.'],
+ ['ssd','9100 PRO · M2A_CPU','#c3d59b','Approximate position of the SSD and its heatsink between the CPU and GPU.'],
+ ['psu','LIAN LI SP850 V2','#efcf88','The case-front PSU has its own fan. Its front intake and upward vent follow the reference arrows.'],
+ ['cables','ATX, EPS, 2 PCIe leads and AC','#98a6b6','The 24-pin ATX and 8-pin EPS harnesses run through the strapped bundle left of the PSU. Two separate PCIe leads run below it to the GPU. The chassis AC extension is drawn along the far upper edge. Installed cable bends and accessory wiring are unverified.']
+].map(([id,name,color,detail],i)=>({id,name,color,detail,index:i+1,on:true,vertices:[],min:[Infinity,Infinity,Infinity],max:[-Infinity,-Infinity,-Infinity]}));
+const obj=Object.fromEntries(groups.map(g=>[g.id,g]));
+const flows=[
+ ['side','Side intake through radiator','#62d9f7'],
+ ['bottom','Bottom intake toward GPU','#8aeac3'],
+ ['gpu','GPU flow-through at card tip','#ff8879'],
+ ['gpuSide','GPU fin-edge discharge','#f7ad91'],
+ ['gpuRear','GPU rear I/O vent','#e0a7e7'],
+ ['top','Top chassis exhaust','#ffb16c'],
+ ['warm','Possible warm-air paths','#f2a1ab'],
+ ['vents','Passive vent exchange','#c5a7fa'],
+ ['psu','Independent PSU airflow','#efcf88']
+].map(([id,name,color])=>({id,name,color,on:true,paths:[]}));
+const air=Object.fromEntries(flows.map(f=>[f.id,f]));
+const camera={yaw:.53,pitch:.34,target:center.slice(),span:490,name:'Isometric'};
+const poses={side:[0,0,'Radiator side'],other:[Math.PI,0,'Motherboard side'],front:[Math.PI/2,0,'Front'],rear:[-Math.PI/2,0,'Rear'],top:[0,Math.PI/2,'Top'],bottom:[0,-Math.PI/2,'Bottom']};
+let w=1,h=1,dpr=1,selected=null,perspective=false,xray=false;
+let animated=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+function basis(){
+ const {yaw,pitch}=camera, right=[Math.cos(yaw),0,-Math.sin(yaw)];
+ const toward=[Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)];
+ return {right,toward,up:cross(toward,right),distance:camera.span*1.65};
+}
+let axes=basis();
+function project(p){
+ const local=sub(p,camera.target), depth=axes.distance-dot(local,axes.toward);
+ if(depth<=5)return null;
+ const scale=h/camera.span*(perspective?axes.distance/depth:1);
+ return [w/2+dot(local,axes.right)*scale,h/2-dot(local,axes.up)*scale,depth];
+}
+function path(ctx,points){
+ ctx.beginPath(); points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+}
+const light=unit([.4,1,.75]);
+function poly(id,points,hex){
+ const g=obj[id], normal=unit(cross(sub(points[1],points[0]),sub(points[2],points[0])));
+ const shade=.63+Math.max(0,dot(normal,light))*.34;
+ const color=mul(rgb(hex),shade);
+ for(const p of points)for(let i=0;i<3;i++){g.min[i]=Math.min(g.min[i],p[i]);g.max[i]=Math.max(g.max[i],p[i]);}
+ for(let i=1;i<points.length-1;i++)for(const p of [points[0],points[i],points[i+1]])g.vertices.push(...p,...color);
+}
+function box(id,[x,y,z],[a,b,c],hex){
+ const p=[[x,y,z],[x+a,y,z],[x+a,y+b,z],[x,y+b,z],[x,y,z+c],[x+a,y,z+c],[x+a,y+b,z+c],[x,y+b,z+c]];
+ for(const face of [[3,2,1,0],[4,5,6,7],[0,1,5,4],[7,6,2,3],[4,7,3,0],[1,2,6,5]])poly(id,face.map(i=>p[i]),hex);
+}
+// Collapsed perforation pattern for viewport readability. Only the strips have geometry.
+function meshPanel(id, origin, u, v, width, height, pitch, bar){
+ const at=(x,y)=>add(origin,add(mul(u,x),mul(v,y)));
+ const strip=(x,y,a,b,color)=>poly(id,[at(x,y),at(x+a,y),at(x+a,y+b),at(x,y+b)],color);
+ const rim=4;
+ for(const y of [0,height-rim])strip(0,y,width,rim,'#667782');
+ for(const x of [0,width-rim])strip(x,rim,rim,height-rim*2,'#667782');
+ for(let x=rim;x<width-rim;x+=pitch)strip(x,rim,Math.min(bar,width-rim-x),height-rim*2,'#576874');
+ for(let y=rim+pitch;y<height-rim;y+=pitch)strip(rim,y,width-rim*2,Math.min(bar,height-rim-y),'#576874');
+}
+function fan(id,c,size,axis,depth,color,square=true){
+ const r=size/2, n=32, place=(x,y,d)=>add(c,axis==='z'?[x,y,d]:axis==='x'?[d,y,x]:[x,d,y]);
+ const ring=(a,s,d)=>place(Math.cos(a)*r*s,Math.sin(a)*r*s,d);
+ const border=(a,d)=>ring(a,square?1/Math.max(Math.abs(Math.cos(a)),Math.abs(Math.sin(a))):1,d);
+ const d=depth/2;
+ for(let i=0;i<n;i++){
+   const a=i*2*Math.PI/n,b=(i+1)*2*Math.PI/n;
+   for(const q of [d,-d])poly(id,[border(a,q),border(b,q),ring(b,.89,q),ring(a,.89,q)],'#4d606e');
+   poly(id,[border(a,d),border(a,-d),border(b,-d),border(b,d)],'#34444f');
+   poly(id,[ring(a,.89,d),ring(b,.89,d),ring(b,.89,-d),ring(a,.89,-d)],'#394c58');
+ }
+ for(let i=0;i<7;i++){
+  const a=i*2*Math.PI/7;
+  poly(id,[[.2,.12],[.42,-.04],[.83,.11],[.82,.34],[.61,.58],[.38,.49]].map(([r,b])=>ring(a+b,r,0)),'#829cac');
+ }
+ for(const q of [Math.min(d,2),-Math.min(d,2)]) poly(id,Array.from({length:20},(_,i)=>ring(i*Math.PI/10,.22,q)),color);
+}
+function smooth(points){
+ const result=[];
+ for(let i=0;i<points.length-1;i++){
+  const a=points[Math.max(0,i-1)],b=points[i],c=points[i+1],d=points[Math.min(i+2,points.length-1)];
+  for(let j=0;j<6;j++){
+   const t=j/6;
+   result.push(b.map((v,k)=>(2*v+(-a[k]+c[k])*t+(2*a[k]-5*v+4*c[k]-d[k])*t*t+(-a[k]+3*v-3*c[k]+d[k])*t*t*t)/2));
+  }
+ }
+ return [...result,points.at(-1)];
+}
+function tube(id,points,r,color){
+ const p=smooth(points);
+ const rings=p.map((point,i)=>{
+  const normal=unit(sub(p[Math.min(i+1,p.length-1)],p[Math.max(0,i-1)]));
+  const a=unit(cross(normal,Math.abs(normal[1])>.95?[1,0,0]:[0,1,0])),b=cross(normal,a);
+  return Array.from({length:8},(_,j)=>add(point,add(mul(a,r*Math.cos(j*Math.PI/4)),mul(b,r*Math.sin(j*Math.PI/4)))));
+ });
+ for(let i=1;i<rings.length;i++)for(let j=0;j<8;j++){const k=(j+1)%8;poly(id,[rings[i-1][j],rings[i-1][k],rings[i][k],rings[i][j]],color);}
+}
+function airflow(id,points){
+ const p=points.length>2?smooth(points):points;
+ let total=0;
+ const segments=p.slice(1).map((end,i)=>{
+  const start=p[i],length=Math.hypot(...sub(end,start)),offset=total;
+  total+=length;return {start,end,length,offset};
+ });
+ air[id].paths.push({p,segments,total});
+}
+// The reconstructed assemblies share this coordinate system. X runs rear to
+// front, Y is up, and Z runs from the motherboard to the radiator side.
+function buildStructure(){
+ for(const y of [0,284])for(const z of [0,187])box('case',[0,y,z],[420,4,4],'#8a9da9');
+ for(const x of [0,416])for(const y of [0,284])box('case',[x,y,0],[4,4,191],'#8a9da9');
+ for(const x of [0,416])for(const z of [0,187])box('case',[x,0,z],[4,288,4],'#718491');
+ for(const x of [28,369])for(const z of [16,153])box('case',[x,-8,z],[23,8,20],'#3f4b52');
+ box('case',[2,30,13],[5,68,12],'#647682');
+ for(const y of [34,51,92])box('case',[2,y,25],[3,4,125],'#647682');
+
+ // The stamped deck surrounds the two-fan opening beneath the roof mesh.
+ for(const z of [5,179])box('frame',[8,280,z],[382,3,8],'#596773');
+ box('frame',[8,280,13],[16,3,166],'#53616b');
+ box('frame',[387,280,13],[8,3,166],'#53616b');
+ meshPanel('frame',[24,281,13],[1,0,0],[0,0,1],266,18,7,2.4);
+ meshPanel('frame',[24,281,156],[1,0,0],[0,0,1],363,23,7,2.4);
+ meshPanel('frame',[24,281,31],[1,0,0],[0,0,1],14,125,7,2.4);
+ meshPanel('frame',[290,281,13],[1,0,0],[0,0,1],97,143,7,2.4);
+ // Removable tray with its two open fan bays and the dropped side lips.
+ for(const z of [27,157]){
+  box('frame',[32,260,z],[256,21,4],'#475461');
+  box('frame',[32,280,z],[256,3,8],'#71808b');
+  for(const x of [38,151,171,282])box('frame',[x,283,z+3],[4,1,4],'#82929f');
+ }
+ box('frame',[32,280,32],[8,3,125],'#53616b');
+ box('frame',[281,280,32],[8,3,125],'#667582');
+ box('frame',[158,281,35],[5,2.4,120],'#697783');
+ // Stamped side bracket with paired mounting slots above and below the radiator.
+ for(const y of [110,249]){
+  for(const edge of [y,y+7,y+14])box('frame',[16,edge,182],[388,2.4,2],'#627683');
+  for(const x of [17,48,112,205,298,381,400])box('frame',[x,y,182],[4,16,2],'#728895');
+ }
+ for(const x of [12,398]){
+  box('frame',[x,110,182],[8,155,2],'#657884');
+  for(const y of [124,248])box('frame',[x, y,182],[12,4,2],'#657884');
+ }
+ for(const z of [19,166])box('frame',[8,4,z],[404,4,4],'#536773');
+ // Slotted floor rails with the open area above the magnetic filter.
+ for(const z of [25,145]){
+  for(const edge of [z,z+18])box('frame',[8,3,edge],[402,2,3],'#687987');
+  for(let x=9;x<405;x+=25)box('frame',[x,3,z+3],[5,2,15],'#687987');
+ }
+ for(const x of [11,126,246,397])box('frame',[x,3,42],[5,1,102],'#485762');
+ // Front uprights and lower removable 120 mm slim-fan mount.
+ for(const z of [32,152])box('frame',[411,16,z],[3,128,6],'#607282');
+ for(const y of [16,138])box('frame',[411,y,32],[3,6,126],'#607282');
+ for(const y of [22,133])for(const z of [38,146])box('frame',[413,y,z],[1,4,4],'#7e909b');
+ meshPanel('frame',[414,149,27],[0,0,1],[0,1,0],132,114,8,2.2);
+ for(const z of [22,167])box('frame',[406,13,z],[5,249,6],'#4a6170');
+ // Rear mount carrier and bracing around the PCIe slot and I/O openings.
+ for(const y of [120,251])box('frame',[3,y,47],[6,5,135],'#627482');
+ for(const y of [93,114])box('frame',[3,y,28],[6,4,148],'#475762');
+ meshPanel('frame',[2.8,96,31],[0,0,1],[0,1,0],140,18,7,2);
+ for(const y of [29,48,87,96])box('frame',[4,y,27],[6,2,145],'#758694');
+ box('frame',[6,27,170],[6,93,6],'#778a96');
+ box('frame',[259,25,9],[10,232,4],'#425b62');
+ // SFX mounting cage and tie points on its rear-facing edge.
+ for(const z of [15,119]){
+  for(const y of [137,265])box('frame',[337,y,z],[73,4,4],'#6a7986');
+  box('frame',[337,141,z],[4,124,4],'#556c7d');
+ }
+ for(const y of [138,265])box('frame',[406,y,15],[4,4,108],'#5c7182');
+ for(const y of [157,193,222]){
+  box('frame',[328,y,103],[6,3,14],'#758794');
+  box('frame',[328,y+3,103],[3,6,3],'#758794');
+ }
+ // Stock adjustable GPU support, shown in an estimated position.
+ box('frame',[272,34,12],[8,68,5],'#6a7e8d');
+ box('frame',[273,41,17],[12,6,36],'#687e91');
+ box('frame',[274,47,45],[10,2,8],'#263440');
+ // Motherboard tray with separate CPU access and cable pass-through openings.
+ box('frame',[12,29,5],[313,25,2],'#455862');
+ box('frame',[12,54,5],[313,92,2],'#455862');
+ box('frame',[12,240,5],[313,30,2],'#455862');
+ for(const [x,width] of [[12,45],[186,81],[300,25]])box('frame',[x,146,5],[width,94,2],'#455862');
+ box('frame',[267,146,5],[33,51,2],'#455862');
+ for(const x of [57,186,267,300])box('frame',[x-1,146,7],[2,94,1],'#52646e');
+ for(const x of [44,97,219,274]){
+  box('frame',[x,42,7],[13,3,3],'#6e808b');
+  box('frame',[x,42,7],[3,9,3],'#6e808b');
+ }
+ for(const y of [48,90,128,251])for(const x of [25,148,241])box('frame',[x,y,7],[4,4,2],'#81919b');
+ for(const z of [46,177])box('frame',[2,124,z],[3,133,4],'#647582');
+}
+
+function buildMeshShell(){
+ meshPanel('shell',[419,8,5],[0,0,1],[0,1,0],181,271,4.8,.8);
+ meshPanel('shell',[8,287,5],[1,0,0],[0,0,1],381,181,4.8,.8);
+ meshPanel('shell',[6,7,1],[1,0,0],[0,1,0],408,274,4.8,.8);
+ meshPanel('sideMesh',[6,7,190],[1,0,0],[0,1,0],408,274,4.8,.8);
+ meshPanel('shell',[1,124,50],[0,0,1],[0,1,0],130,133,8.5,1.6);
+ meshPanel('floor',[8,1,24],[1,0,0],[0,0,1],404,142,4.5,.65);
+ box('shell',[389,284,5],[27,4,181],'#54636e');
+ for(const [z,width] of [[78,9],[96,5],[122,13],[141,13]])box('shell',[399,287.6,z],[5,.6,width],'#111a24');
+ box('shell',[398,287.7,108],[7,.5,7],'#9cacb8');
+ box('shell',[1,145,9],[4,119,34],'#8494a1');
+ for(const y of [153,169,193,208,234,250])box('shell',[.7,y,16],[1,7,18],'#19242e');
+ box('shell',[1,263,125],[5,17,36],'#697d8a');
+ box('shell',[.7,266,131],[1,11,25],'#17212b');
+}
+
+function buildBoard(){
+ box('board',[14,27,7],[244,244,4],'#4d7666');
+ box('board',[17,160,11],[29,101,20],'#819ca8');
+ box('board',[58,235,11],[76,17,17],'#7f9aa8');
+ box('board',[219,102,11],[26,25,13],'#627b89');
+ box('board',[29,90,11],[169,5,13],'#9bacb8');
+ for(let i=0;i<4;i++)box('board',[165+i*11,143,11],[4,98,6],'#354254');
+ for(const x of [176,198]){
+  box('ram',[x,146,15],[5,93,25],'#739aca'); box('ram',[x-.2,154,35],[5.4,78,5.5],'#a5cfff');
+ }
+ box('ssd',[121,111,13],[70,20,8],'#869f83');
+ for(let x=127;x<187;x+=8)box('ssd',[x,114,21],[3,14,1.5],'#bdd0a6');
+}
+
+const hosePath=[[127,207,57],[147,210,72],[165,204,85],[153,194,91],[97,195,93],
+ [58,194,96],[46,185,102],[64,177,108],[132,178,110],[160,173,113],
+ [151,161,116],[91,159,117],[44,165,119],[23,173,126],[22,174,132]];
+function buildLiquidCooling(){
+ box('pump',[99,183,12],[55,53,39],'#715c8e');
+ box('pump',[101,188,51],[51,43,6],'#9b7cc1');
+ box('pump',[116,199,57],[21,5,1],'#d5baf4');
+ for(const [height,color] of [[9.5,'#899ba8'],[-9.5,'#617482']]){
+  const route=hosePath.map(([x,y,z])=>[x,y+height,z]);
+  tube('pump',route,8.6,color);
+  box('pump',[17,169+height,125],[10,10,6],'#a6b4be');
+ }
+ box('side',[12,126,130],[396,122,26],'#536874');
+ for(let x=20;x<401;x+=8)box('side',[x,132,129],[2,109,1.4],'#8496a5');
+ for(const x of [90,210,330]){
+  fan('side',[x,187,168.5],118,'z',25,'#62d9f7');
+  airflow('side',[[x,187,223],[x,187,125]]);
+ }
+ // The direct rise over the hose stack is constrained. The dashed path bends
+ // around its front edge before continuing toward the top bracket.
+ airflow('warm',[[162,174,121],[181,185,111],[185,214,99],[157,243,95],[99,249,94]]);
+}
+
+const gpuPowerX=[179,200];
+function buildGraphicsCard(){
+ // The heatsink has open fin edges above the fan shroud on both long sides.
+ for(const z of [12,131])box('gpu',[12,47,z],[287,7,13],'#526581');
+ for(const x of [12,106,197,291])box('gpu',[x,47,25],[8,7,106],'#526581');
+ box('gpu',[13,88,16],[213,4,125],'#425463');
+ for(let x=20;x<286;x+=4.6)box('gpu',[x,54,14],[1.65,33,129],'#9baebc');
+ for(const x of [13,106,236,290])for(const z of [12,139])box('gpu',[x,51,z],[7,38,5],'#526581');
+ box('gpu',[289,51,25],[10,41,106],'#697e96');
+ for(const z of [12,141])box('gpu',[15,86,z],[276,3,3],'#6d8191');
+ // Power-connector recess and chamfered Screen Cooling opening in the backplate.
+ const plate='#77879c';
+ box('gpu',[13,92,13],[224,4,102],plate);
+ box('gpu',[13,92,115],[155,4,28],plate);
+ box('gpu',[208,92,115],[29,4,28],plate);
+ box('gpu',[237,92,13],[49,4,25],plate);
+ box('gpu',[237,92,121],[49,4,22],plate);
+ box('gpu',[286,92,13],[13,4,130],plate);
+ for(const [x,z,sx,sz] of [[237,38,1,1],[286,38,-1,1],[237,121,1,-1],[286,121,-1,-1]]){
+  poly('gpu',[[x,96,z],[x,96,z+sz*7],[x+sx*7,96,z]],plate);
+ }
+ // Four banks of slanted vents share the rear bracket with the display ports.
+ const bracket='#9badbc';
+ box('gpu',[0,51,24],[2,4,119],bracket);
+ box('gpu',[0,73,24],[2,15,119],bracket);
+ for(const z of [24,53,82,111,140])box('gpu',[0,55,z],[2,18,3],bracket);
+ for(const z of [27,56,85,114])for(const offset of [2,10]){
+  const at=z+offset;
+  poly('gpu',[[0,55,at],[0,73,at+12],[0,73,at+15],[0,55,at+3]],bracket);
+ }
+ for(const z of [34,62,91,119])box('gpu',[-.35,77,z],[.65,6,13],'#16232d');
+ for(const [x,d] of [[60,90],[153,85],[246,90]])fan('gpu',[x,46,78],d,'y',3,'#b4c5e4',false);
+ for(const x of gpuPowerX)box('gpu',[x-7.5,91,128],[15,8,13],'#343f4e');
+ airflow('gpu',[[253,44,80],[253,85,80],[253,108,80],[253,145,80]]);
+ for(const x of [70,161])airflow('gpuSide',[[x,72,126],[x,72,148],[x,85,170],[x+4,110,175]]);
+ for(const x of [69,157])airflow('gpuSide',[[x,71,28],[x,71,13],[x+9,76,13],[x+15,82,13]]);
+ airflow('gpuRear',[[9,65,91],[-32,65,91]]);
+ airflow('warm',[[253,147,80],[246,176,81],[233,210,87],[222,248,94]]);
+}
+
+function cableRibbon(path,strands,spacing,direction,color){
+ for(let wire=0;wire<strands;wire++){
+  const offset=mul(direction,(wire-(strands-1)/2)*spacing);
+  tube('cables',path.map(point=>add(point,offset)),1.15,color);
+ }
+}
+function buildPowerSupply(){
+ box('psu',[346,141,19],[62,125,100],'#687985');
+ fan('psu',[409,204,69],82,'x',1.5,'#efcf88',false);
+ for(let i=0;i<8;i++)box('psu',[352+i*6,266,29],[2,1.3,76],'#a8aea5');
+ for(const [x,z,w,d] of [[351,83,15,26],[369,88,11,19],[365,56,8,11],[381,77,10,11],[391,96,10,11]]){
+  box('psu',[x,137,z],[w,4,d],'#26343f');
+ }
+ // 24-pin ATX loom splits at the PSU, then reaches the board's front edge.
+ box('board',[240,173,12],[16,40,8],'#263642');
+ box('cables',[241,175,20],[14,36,8],'#455667');
+ const mainLoom=[[359,137,96],[346,122,102],[332,137,102],[320,171,100],
+  [311,193,87],[290,202,65],[263,195,42],[247,193,27]];
+ cableRibbon(mainLoom,10,2.05,[0,1,0],'#5d6b7c');
+ cableRibbon([[375,137,97],[365,125,104],[344,126,106],[332,137,104]],4,1.9,[0,0,1],'#4c5c6e');
+ // CPU EPS runs beside the upper tray and returns to the top-left header.
+ box('board',[53,255,12],[19,10,8],'#283942');
+ box('cables',[55,255,20],[15,10,7],'#435566');
+ cableRibbon([[369,137,62],[352,124,76],[331,142,94],[316,171,95],[304,204,80],
+  [273,242,44],[238,259,19],[131,261,18],[73,261,19],[62,260,26]],5,1.65,[0,0,1],'#7a8898');
+ // Velcro collar with a visible overlap on the side facing the radiator.
+ for(const x of [309,326])box('cables',[x,164,87],[2,10,26],'#8e8472');
+ for(const z of [87,111])box('cables',[309,164,z],[19,10,2],'#8e8472');
+ box('cables',[309,165,113],[13,8,1.5],'#bbb09c');
+ for(const [i,x] of gpuPowerX.entries()){
+  box('cables',[x-6,99,132],[12,7,11],'#344658');
+  const socketX=386+i*10,socketZ=82+i*20,drop=i*9;
+  cableRibbon([[x,104,135],[x+14,114,147],[263+i*8,111-drop,153],[307+i*9,88-drop,139],
+   [337+i*8,66-drop,118],[362+i*8,87,104],[socketX,124,socketZ],[socketX,137,socketZ]],5,1.7,[0,0,1],i?'#8798aa':'#566b83');
+ }
+ // Chassis AC inlet extension along the board-side upper rail.
+ box('cables',[4,266,128],[10,12,24],'#2e3c46');
+ tube('cables',[[13,272,138],[29,272,129],[31,266,70],[46,266,30],[130,267,21],
+  [263,266,21],[326,270,24],[347,274,29],[358,273,32]],3.2,'#4e5c68');
+ box('cables',[352,266,25],[13,8,14],'#435566');
+ box('psu',[350,264.5,23],[17,2,18],'#25333f');
+ airflow('psu',[[451,204,69],[409,204,69]]);
+ airflow('psu',[[380,267,62],[380,325,62]]);
+}
+
+function buildChassisCooling(){
+ for(const x of [99,222]){
+  fan('top',[x,275.5,94],118,'y',15,'#ffb16c');
+  airflow('top',[[x,248,94],[x,337,94]]);
+ }
+ const bottomFanWidth=120;
+ const rearBottomFanX=bottomFanWidth*(.5-1/8);
+ for(const x of [rearBottomFanX,191,311]){
+  fan('bottom',[x,16.5,95],bottomFanWidth,'y',25,'#8aeac3');
+  airflow('bottom',[[x,-39,95],[x,42,95]]);
+ }
+ airflow('vents',[[211,99,167],[211,99,221]]);
+ airflow('vents',[[23,181,123],[-33,181,123]]);
+ airflow('vents',[[391,93,82],[451,93,82]]);
+ airflow('vents',[[333,68,26],[333,68,-28]]);
+}
+
+buildStructure();
+buildMeshShell();
+buildBoard();
+buildLiquidCooling();
+buildGraphicsCard();
+buildPowerSupply();
+buildChassisCooling();
+
+const grid=[];
+for(let x=-100;x<=525;x+=25)grid.push([[x,-42,-130],[x,-42,320]]);
+for(let z=-130;z<=320;z+=25)grid.push([[-100,-42,z],[525,-42,z]]);
+const midpoint=g=>mix(g.min,g.max,.5);
+function webgl(){
+ const gpuCanvas=document.createElement('canvas');
+ const gl=gpuCanvas.getContext('webgl',{alpha:true,preserveDrawingBuffer:true});
+ if(!gl)return null;
+ gpuCanvas.addEventListener('webglcontextlost',()=>{renderer=raster();redraw();});
+ const program=gl.createProgram();
+ function shader(type,source){
+  const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+  gl.attachShader(program,s);
+ }
+ shader(gl.VERTEX_SHADER,[
+  'attribute vec3 point, color; varying vec3 shade;',
+  'uniform vec3 target, right, up, toward; uniform float distance, span, aspect, perspective;',
+  'void main(){vec3 delta=point-target; float d=distance-dot(delta,toward);',
+  'float x=2.0*dot(delta,right)/span/aspect, y=2.0*dot(delta,up)/span;',
+  'gl_Position=perspective>0.5 ? vec4(x*distance,y*distance,d*1.0025-10.013,d) : vec4(x,y,d/2000.0-1.0,1.0); shade=color;}'
+ ].join(' '));
+ shader(gl.FRAGMENT_SHADER,'precision mediump float; varying vec3 shade; uniform vec3 tint; uniform float picking, alpha; void main(){gl_FragColor=picking>0.5?vec4(tint,1.0):vec4(mix(shade,vec3(.65,.85,1.0),tint.r),alpha);}');
+ gl.linkProgram(program);
+ if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+ const u=Object.fromEntries('target right up toward distance span aspect perspective tint picking alpha'.split(' ').map(key=>[key,gl.getUniformLocation(program,key)]));
+ const p=gl.getAttribLocation(program,'point'), c=gl.getAttribLocation(program,'color');
+ function buffer(data){
+  const handle=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,handle);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);
+  return {handle,count:data.length/6};
+ }
+ const gridBuffer=buffer(grid.flatMap(line=>line.flatMap(v=>[...v,.39,.49,.58])));
+ const display=scene.getContext('2d');
+ let framePixels, frameImage;
+ groups.forEach(g=>{g.buffer=buffer(g.vertices);});
+ function drawBuffer(part,style,tint,alpha){
+  gl.bindBuffer(gl.ARRAY_BUFFER,part.handle);
+  gl.vertexAttribPointer(p,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(c,3,gl.FLOAT,false,24,12);
+  gl.uniform3fv(u.tint,tint);gl.uniform1f(u.alpha,alpha);gl.drawArrays(style,0,part.count);
+ }
+ function draw(pick=false){
+  if(gpuCanvas.width!==scene.width)gpuCanvas.width=scene.width;
+  if(gpuCanvas.height!==scene.height)gpuCanvas.height=scene.height;
+  gl.viewport(0,0,gpuCanvas.width,gpuCanvas.height);gl.clearColor(0,0,0,0);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(program);
+  gl.enableVertexAttribArray(p);gl.enableVertexAttribArray(c);gl.enable(gl.DEPTH_TEST);
+  for(const key of ['right','up','toward'])gl.uniform3fv(u[key],axes[key]);
+  gl.uniform3fv(u.target,camera.target);
+  for(const [key,value] of Object.entries({distance:axes.distance,span:camera.span,aspect:w/h,perspective:+perspective,picking:+pick}))gl.uniform1f(u[key],value);
+  if(pick){gl.disable(gl.BLEND);gl.disable(gl.DITHER);}
+  else{
+   gl.enable(gl.DITHER);gl.enable(gl.BLEND);
+   gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+   gl.depthMask(false);drawBuffer(gridBuffer,gl.LINES,[0,0,0],.22);gl.depthMask(true);
+  }
+  const visible=groups.filter(g=>g.on);
+  if(xray&&!pick){
+   visible.sort((a,b)=>dot(sub(midpoint(a),midpoint(b)),axes.toward));
+   gl.depthMask(false);
+  }
+  for(const g of visible)drawBuffer(g.buffer,gl.TRIANGLES,pick?[g.index/255,0,0]:[g.id===selected ? .32 : 0,0,0],xray&&!pick&&g.id!==selected ? .29 : 1);
+  gl.depthMask(true);
+  if(!pick){
+   const {width,height}=gpuCanvas;
+   if(frameImage?.width!==width||frameImage?.height!==height){
+    frameImage=display.createImageData(width,height);
+    framePixels=new Uint8Array(width*height*4);
+   }
+   gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,framePixels);
+   const rowBytes=width*4;
+   for(let y=0;y<height;y++){
+    frameImage.data.set(framePixels.subarray(y*rowBytes,(y+1)*rowBytes),(height-1-y)*rowBytes);
+   }
+   const rgba=frameImage.data;
+   for(let i=0;i<rgba.length;i+=4){
+    const alpha=rgba[i+3];
+    if(alpha>0&&alpha<255)for(let channel=0;channel<3;channel++)rgba[i+channel]*=255/alpha;
+   }
+   display.putImageData(frameImage,0,0);
+  }
+ }
+ return {draw,pick(x,y){
+  if(x<0||y<0||x>=w||y>=h)return null;
+  draw(true);const pixel=new Uint8Array(4);
+  gl.readPixels(Math.floor(x*dpr),scene.height-1-Math.floor(y*dpr),1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+  return groups.find(g=>g.index===pixel[0])?.id;
+ }};
+}
+function raster(){
+ const pen=scene.getContext('2d');
+ let triangles=[];
+ function draw(){
+  pen.setTransform(dpr,0,0,dpr,0,0);pen.clearRect(0,0,w,h);
+  pen.strokeStyle='#91adc32d';pen.lineWidth=1;
+  for(const line of grid){const p=line.map(project);if(p.every(Boolean)){path(pen,p);pen.stroke();}}
+  triangles=[];
+  for(const g of groups.filter(g=>g.on)){
+   for(let i=0;i<g.vertices.length;i+=18){
+    const p=[0,6,12].map(k=>project(g.vertices.slice(i+k,i+k+3)));
+    if(p.some(v=>!v))continue;
+    const color=g.vertices.slice(i+3,i+6).map(n=>Math.round((g.id===selected?n*.68+.25:n)*255));
+    triangles.push({p,id:g.id,fill:'rgb('+color.join(',')+')',depth:p.reduce((sum,v)=>sum+v[2],0)/3});
+   }
+  }
+  triangles.sort((a,b)=>b.depth-a.depth);
+  for(const face of triangles){
+   pen.globalAlpha=xray&&face.id!==selected ? .29 : 1;
+   path(pen,face.p);pen.closePath();pen.fillStyle=face.fill;pen.fill();
+  }
+  pen.globalAlpha=1;
+ }
+ return {draw,pick(x,y){
+  const side=(a,b)=>(b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0]);
+  return triangles.findLast(({p})=>{
+   const d=[side(p[0],p[1]),side(p[1],p[2]),side(p[2],p[0])];
+   return Math.abs(d[0]+d[1]+d[2])>.1&&(d.every(v=>v>=0)||d.every(v=>v<=0));
+  })?.id;
+ }};
+}
+let renderer;
+try{renderer=webgl();}catch(error){console.warn('Using the Canvas 2D renderer.',error);}
+renderer ||= raster();
+function atDistance(route,d){
+ const s=route.segments.find(segment=>d<=segment.offset+segment.length)||route.segments.at(-1);
+ return mix(s.start,s.end,clamp((d-s.offset)/s.length,0,1));
+}
+function arrow(a,b,color){
+ if(!a||!b)return;
+ const phi=Math.atan2(b[1]-a[1],b[0]-a[0]);
+ path(ink,[b,...[-.55,.55].map(k=>[b[0]-10*Math.cos(phi+k),b[1]-10*Math.sin(phi+k)])]);
+ ink.closePath();ink.fillStyle=color;ink.fill();
+}
+function drawFlow(time){
+ ink.clearRect(0,0,w,h);ink.lineJoin='round';ink.lineCap='round';
+ for(const flow of flows.filter(f=>f.on)) for(const route of flow.paths){
+  const passive=flow.id==='vents'||flow.id==='gpuRear',dashed=passive||flow.id==='warm'||flow.id==='gpuSide';
+  const points=route.p.map(project);
+  if(points.some(p=>!p))continue;
+  const first=points[0],last=points.at(-1);
+  const length=points.slice(1).reduce((n,p,i)=>n+Math.hypot(p[0]-points[i][0],p[1]-points[i][1]),0);
+  ink.setLineDash([]);
+  if(length<4){
+   ink.beginPath();ink.arc(last[0],last[1],7,0,Math.PI*2);ink.fillStyle='#15202c';ink.fill();
+   ink.strokeStyle=flow.color;ink.lineWidth=1.7;ink.stroke();
+   ink.fillStyle=flow.color;ink.font='bold 12px system-ui';ink.textAlign='center';ink.textBaseline='middle';
+   ink.fillText(passive?'±':last[2]<first[2]?'•':'×',last[0],last[1]);ink.textAlign='left';
+   continue;
+  }
+  path(ink,points);ink.strokeStyle='#121c27cd';ink.lineWidth=5;ink.stroke();
+  ink.strokeStyle=flow.color;ink.lineWidth=dashed?1.8:2.5;
+  if(dashed)ink.setLineDash([5,6]);ink.stroke();ink.setLineDash([]);
+  arrow(project(atDistance(route,Math.max(0,route.total-16))),last,flow.color);
+  if(passive)arrow(project(atDistance(route,Math.min(route.total,16))),first,flow.color);
+  if(animated&&!passive)for(let travel=time*.044%34;travel<route.total-8;travel+=34){
+   const p=project(atDistance(route,travel));if(!p)continue;
+   ink.beginPath();ink.arc(p[0],p[1],2,0,Math.PI*2);ink.fillStyle='#f2f8ff';ink.fill();
+  }
+ }
+ if(selected){
+  const group=obj[selected], p=project(midpoint(group));
+  if(p&&p[0]>0&&p[0]<w&&p[1]>0&&p[1]<h){
+   ink.font='600 12px system-ui';ink.textBaseline='middle';ink.textAlign='left';
+   const width=ink.measureText(group.name).width+16;
+   const x=clamp(p[0]+12,4,Math.max(4,w-width-4)),y=clamp(p[1]-32,6,h-28);
+   path(ink,[p,[x+7,y+18]]);ink.strokeStyle=group.color;ink.lineWidth=1.2;ink.stroke();
+   ink.fillStyle='#121e2a';ink.fillRect(x,y,width,23);
+   ink.strokeStyle=group.color;ink.strokeRect(x+.5,y+.5,width-1,22);
+   ink.fillStyle='#f1f7fb';ink.fillText(group.name,x+8,y+11);
+  }
+ }
+}
+const gizmo=$('gizmo'),gpen=gizmo.querySelector('canvas').getContext('2d');
+const axisButtons=[
+ ['X','side',[0,0,1],'#ffa09a'],['−X','other',[0,0,-1],'#ffa09a'],
+ ['Y','front',[1,0,0],'#a8e297'],['−Y','rear',[-1,0,0],'#a8e297'],
+ ['Z','top',[0,1,0],'#9ecaff'],['−Z','bottom',[0,-1,0],'#9ecaff']
+].map(([letter,view,vector,color])=>{
+ const button=document.createElement('button');button.textContent=letter;
+ button.title=poses[view][2];button.setAttribute('aria-label',poses[view][2]+' view');
+ button.style.setProperty('--axis',color);button.addEventListener('click',()=>setView(view));gizmo.append(button);
+ return {button,vector,color};
+});
+function drawAxes(){
+ gpen.clearRect(0,0,98,98);
+ for(const {button,vector,color} of axisButtons){
+  const x=49+dot(vector,axes.right)*32,y=49-dot(vector,axes.up)*32,d=dot(vector,axes.toward);
+  path(gpen,[[49,49],[x,y]]);gpen.strokeStyle=color+'99';gpen.stroke();
+  button.style.left=x+'px';button.style.top=y+'px';button.style.zIndex=String(4+Math.round(d*3));
+  button.style.opacity=d<-.1?'.58':'1';button.style.visibility=d<-.87?'hidden':'visible';
+ }
+}
+let redrawPending=false, animationFrame=0;
+function render(time){
+ axes=basis();renderer.draw();drawFlow(time);drawAxes();
+ $('mode').textContent=camera.name+' · '+(perspective?'Perspective':'Orthographic');
+ $('projection').setAttribute('aria-pressed',String(perspective));
+}
+function redraw(){
+ if(redrawPending)return;
+ redrawPending=true;
+ requestAnimationFrame(time=>{
+  redrawPending=false;render(time);
+ });
+}
+function animation(time){drawFlow(time);animationFrame=requestAnimationFrame(animation);}
+function resize(){
+ const r=scene.getBoundingClientRect();w=Math.max(1,r.width);h=Math.max(1,r.height);dpr=Math.min(devicePixelRatio||1,2);
+ const width=Math.round(w*dpr),height=Math.round(h*dpr);
+ for(const c of [scene,overlay]){
+  if(c.width!==width)c.width=width;
+  if(c.height!==height)c.height=height;
+ }
+ ink.setTransform(dpr,0,0,dpr,0,0);redraw();
+}
+function setView(view){
+ [camera.yaw,camera.pitch,camera.name]=poses[view];perspective=false;redraw();
+}
+function frame(group){
+ camera.target=group?midpoint(group):center.slice();
+ const span=group?Math.hypot(...sub(group.max,group.min))*1.35:490;
+ camera.span=clamp(span*Math.max(1,1.27*h/w),90,1650);redraw();
+}
+function reset(){
+ Object.assign(camera,{yaw:.53,pitch:.34,name:'Isometric'});perspective=false;frame();
+}
+function toggleProjection(){perspective=!perspective;redraw();}
+function toggleXray(){xray=!xray;$('xray').setAttribute('aria-pressed',String(xray));redraw();}
+function select(id){
+ selected=id||null;
+ for(const g of groups)g.button.setAttribute('aria-pressed',String(g.id===selected));
+ $('detail').querySelector('h2').textContent=selected?obj[selected].name:'Select a component';
+ $('detail').querySelector('p').textContent=selected?obj[selected].detail:'Click a component in the viewport or in the list to inspect it.';
+ redraw();
+}
+function show(group,on){
+ group.on=on;group.checkbox.checked=on;
+ $('inside').setAttribute('aria-pressed',String(!obj.side.on&&!obj.sideMesh.on));
+ $('panels').setAttribute('aria-pressed',String([obj.shell,obj.sideMesh,obj.floor].some(panel=>panel.on)));
+ $('frame').setAttribute('aria-pressed',String(obj.frame.on));
+ if(!on&&selected===group.id)select(null);
+ redraw();
+}
+function checkbox(label,on){
+ const input=document.createElement('input');input.type='checkbox';input.checked=on;
+ input.setAttribute('aria-label',label);return input;
+}
+function swatch(color){
+ const dot=document.createElement('span');dot.className='swatch';dot.style.setProperty('--color',color);
+ dot.setAttribute('aria-hidden','true');return dot;
+}
+for(const group of groups){
+ const row=document.createElement('div');row.className='row';
+ const input=checkbox('Show '+group.name,true);input.addEventListener('change',()=>show(group,input.checked));
+ const button=document.createElement('button');button.setAttribute('aria-pressed','false');button.append(swatch(group.color),group.name);
+ button.addEventListener('click',()=>{show(group,true);select(group.id);});
+ button.addEventListener('dblclick',()=>frame(group));
+ row.append(input,button);$('objects').append(row);
+ Object.assign(group,{button,checkbox:input});
+}
+for(const flow of flows){
+ const row=document.createElement('label');row.className='flow';
+ const input=checkbox(flow.name,flow.on),label=document.createElement('span');label.append(swatch(flow.color),flow.name);
+ input.addEventListener('change',()=>{flow.on=input.checked;redraw();});
+ row.append(input,label);$('flows').append(row);
+ flow.input=input;
+}
+for(const button of document.querySelectorAll('[data-view]'))button.addEventListener('click',()=>setView(button.dataset.view));
+$('reset').addEventListener('click',reset);
+$('inside').addEventListener('click',()=>{
+ const on=!obj.side.on&&!obj.sideMesh.on;
+ show(obj.side,on);show(obj.sideMesh,on);
+});
+$('panels').addEventListener('click',()=>{
+ const panels=[obj.shell,obj.sideMesh,obj.floor];
+ const on=panels.every(panel=>!panel.on);
+ for(const panel of panels)show(panel,on);
+});
+$('frame').addEventListener('click',()=>show(obj.frame,!obj.frame.on));
+const inspectionFlows={structure:[],wiring:[],screen:['gpu','gpuSide','gpuRear']};
+let previousFlowVisibility;
+$('inspect').addEventListener('change',event=>{
+ const preset=event.currentTarget.value;
+ if(!preset)return;
+ if(previousFlowVisibility){
+  flows.forEach((flow,index)=>{flow.input.checked=flow.on=previousFlowVisibility[index];});
+  previousFlowVisibility=null;
+ }
+ if(inspectionFlows[preset]){
+  previousFlowVisibility=flows.map(flow=>flow.on);
+  for(const flow of flows)flow.input.checked=flow.on=inspectionFlows[preset].includes(flow.id);
+ }
+ for(const part of groups)show(part,true);
+ select(null);reset();
+ if(preset==='structure'){
+  for(const part of groups)show(part,part.id==='case'||part.id==='frame');
+  select('frame');
+ }else if(preset==='wiring'){
+  for(const part of [obj.shell,obj.sideMesh,obj.side,obj.frame])show(part,false);
+  Object.assign(camera,{yaw:-.24,pitch:.26,name:'PSU wiring'});
+  select('cables');
+ }else if(preset==='interior'||preset==='screen'){
+  show(obj.side,false);show(obj.sideMesh,false);
+  if(preset==='interior')setView('side');
+  else{
+   show(obj.shell,false);
+   Object.assign(camera,{yaw:-.54,pitch:.53,name:'GPU outlets'});
+   select('gpu');frame(obj.gpu);
+  }
+ }else if(preset==='tray'){
+  show(obj.shell,false);show(obj.sideMesh,false);
+  setView('top');show(obj.top,false);
+  select('frame');
+ }else if(preset==='overhang'){
+  show(obj.floor,false);
+  setView('bottom');select('bottom');
+ }
+ event.currentTarget.value='';
+});
+$('projection').addEventListener('click',toggleProjection);
+$('xray').addEventListener('click',toggleXray);
+$('motion').setAttribute('aria-pressed',String(animated));
+$('motion').addEventListener('click',()=>{
+ animated=!animated;$('motion').setAttribute('aria-pressed',String(animated));
+ if(animated)animationFrame=requestAnimationFrame(animation);
+ else{cancelAnimationFrame(animationFrame);redraw();}
+});
+function rotate(dx,dy){
+ camera.yaw-=dx*.008;camera.pitch=clamp(camera.pitch+dy*.008,-Math.PI/2,Math.PI/2);
+ camera.name='User view';redraw();
+}
+function pan(dx,dy){
+ const a=basis(), s=camera.span/h;
+ camera.target=add(camera.target,add(mul(a.right,-dx*s),mul(a.up,dy*s)));redraw();
+}
+function zoom(scale){camera.span=clamp(camera.span*scale,85,1650);redraw();}
+let gesture=null;
+const points=new Map();
+scene.addEventListener('contextmenu',e=>e.preventDefault());
+scene.addEventListener('auxclick',e=>e.preventDefault());
+scene.addEventListener('pointerdown',e=>{
+ if(e.button!==0&&e.button!==1)return;
+ e.preventDefault();scene.focus({preventScroll:true});scene.setPointerCapture(e.pointerId);
+ const point=[e.clientX,e.clientY];points.set(e.pointerId,point);
+ if(points.size===1)gesture={start:point,button:e.button,moved:false};
+ else if(gesture)gesture.moved=true;
+});
+scene.addEventListener('pointermove',e=>{
+ if(!points.has(e.pointerId)||!gesture)return;
+ const first=points.get(e.pointerId),last=[e.clientX,e.clientY];
+ const other=[...points.entries()].find(([id])=>id!==e.pointerId)?.[1];
+ points.set(e.pointerId,last);
+ const [dx,dy]=sub(last,first);
+ if(other){
+  const d1=Math.hypot(...sub(first,other)),d2=Math.hypot(...sub(last,other));
+  if(d1>3&&d2>3)zoom(d1/d2);
+  pan(dx/2,dy/2);return;
+ }
+ if(!gesture.moved){
+  if(Math.hypot(...sub(last,gesture.start))<=4)return;
+  gesture.moved=true;
+ }
+ if(e.shiftKey)pan(dx,dy);
+ else if(e.ctrlKey)zoom(Math.exp(dy*.009));
+ else rotate(dx,dy);
+});
+function end(e){
+ if(!points.delete(e.pointerId)||!gesture||points.size)return;
+ if(e.type==='pointerup'&&!gesture.moved&&gesture.button===0){
+  const r=scene.getBoundingClientRect();
+  axes=basis();select(renderer.pick(e.clientX-r.left,e.clientY-r.top));
+ }
+ gesture=null;
+}
+for(const event of ['pointerup','pointercancel','lostpointercapture'])scene.addEventListener(event,end);
+scene.addEventListener('wheel',e=>{
+ e.preventDefault();
+ const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?h:1);
+ zoom(Math.exp(clamp(delta,-300,300)*.00145));
+},{passive:false});
+document.addEventListener('keydown',e=>{
+ if(e.altKey||e.metaKey||e.target.matches('input, textarea, select, [contenteditable]'))return;
+ const views={Numpad1:['front','rear'],Numpad3:['side','other'],Numpad7:['top','bottom']};
+ const direction={Numpad4:[32,0],Numpad6:[-32,0],Numpad8:[0,32],Numpad2:[0,-32],ArrowLeft:[32,0],ArrowRight:[-32,0],ArrowUp:[0,32],ArrowDown:[0,-32]};
+ if(views[e.code])setView(views[e.code][+e.ctrlKey]);
+ else if(e.code==='Numpad5')toggleProjection();
+ else if(e.code==='Numpad9'){camera.yaw+=Math.PI;camera.pitch=-camera.pitch;camera.name='Opposite view';redraw();}
+ else if(e.code==='Home')frame();
+ else if(e.code==='NumpadDecimal'||(e.code==='KeyF'&&!e.ctrlKey))frame(obj[selected]);
+ else if(e.code==='KeyZ'&&!e.ctrlKey)toggleXray();
+ else if(e.code==='NumpadAdd'||e.key==='+')zoom(.88);
+ else if(e.code==='NumpadSubtract'||e.key==='-')zoom(1.14);
+ else if(direction[e.code])(e.shiftKey?pan:rotate)(...direction[e.code]);
+ else return;
+ e.preventDefault();
+});
+resize();reset();render(performance.now());new ResizeObserver(resize).observe(scene);
+if(animated)animationFrame=requestAnimationFrame(animation);
+</script>
+</body>
+</html>

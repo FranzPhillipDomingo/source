@@ -1,0 +1,22 @@
+﻿2026-11-25T15:39:56.3921262+08:00 Starting Compare run.
+2026-11-25T15:39:56.4536686+08:00 Measuring baseline-idle for 42 seconds.
+2026-11-25T15:40:38.7745551+08:00 Candidate SHA256 228AE0540DA45D1378007E7DE42A28510C2BA28C7F32DB6CCBFC208396276A6B.
+2026-11-25T15:40:40.7307556+08:00 Active profile fc-alpha3-179c4b7c-candidate.json.
+2026-11-25T15:40:45.4485818+08:00 Waiting for candidate-gpu starting temperatures.
+2026-11-25T15:41:28.6117986+08:00 candidate-gpu cooldown reached the starting temperature bands.
+2026-11-25T15:41:29.2174771+08:00 Running candidate-gpu for 130 seconds, CPU threads 0.
+2026-11-25T15:43:39.3932415+08:00 Completed candidate-gpu D3D adapter: AMD Radeon RX 9070 GRE Mode=gpu CPU threads=0 D3D dispatches=276708 elapsed=130.00s process CPU time=18.38s
+2026-11-25T15:43:41.0518239+08:00 Active profile main.json.
+2026-11-25T15:43:46.1662761+08:00 Waiting for baseline-gpu starting temperatures.
+2026-11-25T15:44:28.4070089+08:00 baseline-gpu cooldown reached the starting temperature bands.
+2026-11-25T15:44:28.4115362+08:00 Running baseline-gpu for 130 seconds, CPU threads 0.
+2026-11-25T15:46:39.8763824+08:00 Completed baseline-gpu D3D adapter: AMD Radeon RX 9070 GRE Mode=gpu CPU threads=0 D3D dispatches=277422 elapsed=130.00s process CPU time=17.77s
+2026-11-25T15:46:40.7992395+08:00 Waiting for baseline-cpu starting temperatures.
+2026-11-25T15:47:23.0168847+08:00 baseline-cpu cooldown reached the starting temperature bands.
+2026-11-25T15:47:23.0229015+08:00 Running baseline-cpu for 112 seconds, CPU threads 16.
+2026-11-25T15:49:15.3483891+08:00 Completed baseline-cpu Mode=cpu CPU threads=16 D3D dispatches=0 elapsed=112.00s process CPU time=1628.08s
+2026-11-25T15:49:16.8218785+08:00 Active profile fc-alpha3-179c4b7c-candidate.json.
+2026-11-25T15:49:22.2225767+08:00 Waiting for candidate-cpu starting temperatures.
+2026-11-25T15:52:56.7204728+08:00 STOP candidate-cpu did not cool back into the starting temperature bands within 210 seconds.
+2026-11-25T15:52:58.3276668+08:00 Active profile main.json.
+2026-11-25T15:52:58.3616723+08:00 Confirmed main.json active and removed temporary profiles.

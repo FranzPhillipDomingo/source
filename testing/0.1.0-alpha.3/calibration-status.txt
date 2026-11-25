@@ -1,0 +1,45 @@
+﻿2026-11-25T15:05:46.7320859+08:00 Starting Calibrate run.
+2026-11-25T15:05:46.8241619+08:00 Measuring baseline-idle for 10 seconds.
+2026-11-25T15:06:00.3308803+08:00 Active profile fc-alpha3-6232df3b-p30-27-21-75.json.
+2026-11-25T15:06:06.2746985+08:00 Measuring p30-27-21-75 for 6 seconds.
+2026-11-25T15:06:14.9521617+08:00 Active profile fc-alpha3-6232df3b-p20-20-15-75.json.
+2026-11-25T15:06:17.5620599+08:00 Measuring p20-20-15-75 for 6 seconds.
+2026-11-25T15:06:26.6786281+08:00 Active profile fc-alpha3-6232df3b-p24-24-18-80.json.
+2026-11-25T15:06:29.3250027+08:00 Measuring p24-24-18-80 for 6 seconds.
+2026-11-25T15:06:38.4456886+08:00 Active profile fc-alpha3-6232df3b-p28-28-21-85.json.
+2026-11-25T15:06:41.2243256+08:00 Measuring p28-28-21-85 for 6 seconds.
+2026-11-25T15:06:50.4845567+08:00 Active profile fc-alpha3-6232df3b-p40-40-35-90.json.
+2026-11-25T15:06:53.2914395+08:00 Measuring p40-40-35-90 for 6 seconds.
+2026-11-25T15:07:03.3133206+08:00 Active profile fc-alpha3-6232df3b-p60-60-50-95.json.
+2026-11-25T15:07:06.0490921+08:00 Measuring p60-60-50-95 for 6 seconds.
+2026-11-25T15:07:14.5436642+08:00 Active profile fc-alpha3-6232df3b-p80-80-70-100.json.
+2026-11-25T15:07:17.1393810+08:00 Measuring p80-80-70-100 for 6 seconds.
+2026-11-25T15:07:25.7788375+08:00 Active profile fc-alpha3-6232df3b-p100-100-100-100.json.
+2026-11-25T15:07:28.6142330+08:00 Measuring p100-100-100-100 for 6 seconds.
+2026-11-25T15:07:38.6333947+08:00 Active profile fc-alpha3-6232df3b-rad-stop-1.json.
+2026-11-25T15:07:42.9662165+08:00 Measuring rad-stop-1 for 4 seconds.
+2026-11-25T15:07:49.8333275+08:00 Active profile fc-alpha3-6232df3b-rad-start-1.json.
+2026-11-25T15:07:52.2522135+08:00 Measuring rad-start-1 for 7 seconds.
+2026-11-25T15:08:01.3135308+08:00 Active profile fc-alpha3-6232df3b-top-stop-1.json.
+2026-11-25T15:08:03.4326445+08:00 Measuring top-stop-1 for 4 seconds.
+2026-11-25T15:08:10.1789771+08:00 Active profile fc-alpha3-6232df3b-top-start-1.json.
+2026-11-25T15:08:12.7372289+08:00 Measuring top-start-1 for 7 seconds.
+2026-11-25T15:08:21.4152822+08:00 Active profile fc-alpha3-6232df3b-bottom-stop-1.json.
+2026-11-25T15:08:23.8324268+08:00 Measuring bottom-stop-1 for 4 seconds.
+2026-11-25T15:08:31.0262409+08:00 Active profile fc-alpha3-6232df3b-bottom-start-1.json.
+2026-11-25T15:08:33.2158425+08:00 Measuring bottom-start-1 for 7 seconds.
+2026-11-25T15:08:42.3168126+08:00 Active profile fc-alpha3-6232df3b-rad-stop-2.json.
+2026-11-25T15:08:44.5156848+08:00 Measuring rad-stop-2 for 4 seconds.
+2026-11-25T15:08:51.7477346+08:00 Active profile fc-alpha3-6232df3b-rad-start-2.json.
+2026-11-25T15:08:54.0387835+08:00 Measuring rad-start-2 for 7 seconds.
+2026-11-25T15:09:02.8951650+08:00 Active profile fc-alpha3-6232df3b-top-stop-2.json.
+2026-11-25T15:09:05.0123002+08:00 Measuring top-stop-2 for 4 seconds.
+2026-11-25T15:09:11.8630797+08:00 Active profile fc-alpha3-6232df3b-top-start-2.json.
+2026-11-25T15:09:14.2337331+08:00 Measuring top-start-2 for 7 seconds.
+2026-11-25T15:09:22.9616134+08:00 Active profile fc-alpha3-6232df3b-bottom-stop-2.json.
+2026-11-25T15:09:25.4437547+08:00 Measuring bottom-stop-2 for 4 seconds.
+2026-11-25T15:09:32.5560693+08:00 Active profile fc-alpha3-6232df3b-bottom-start-2.json.
+2026-11-25T15:09:34.7567560+08:00 Measuring bottom-start-2 for 7 seconds.
+2026-11-25T15:09:41.8739049+08:00 Measurements finished.
+2026-11-25T15:09:43.5060818+08:00 Active profile main.json.
+2026-11-25T15:09:43.5201188+08:00 Restored main.json and removed temporary profiles.
