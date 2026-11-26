@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import {
   CASE_CENTER,
   PSU_X_SHIFT_MM,
@@ -178,6 +178,7 @@ export interface AirflowViewportProps {
   showSchematicArrows: boolean;
   showCfdParticles: boolean;
   paused?: boolean;
+  suspended?: boolean;
   selectedPart: string | null;
   onSelectPart: (partId: string | null) => void;
   onCameraFlagsChange?: (flags: { ortho: boolean; xray: boolean }) => void;
@@ -295,6 +296,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     showSchematicArrows,
     showCfdParticles,
     paused = false,
+    suspended = false,
     selectedPart,
     onSelectPart,
     onCameraFlagsChange,
@@ -311,6 +313,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
   const glCanvasRef = useRef<HTMLCanvasElement>(null);
   const ovCanvasRef = useRef<HTMLCanvasElement>(null);
   const gzCanvasRef = useRef<HTMLCanvasElement>(null);
+  const setRenderingRef = useRef<((active: boolean) => void) | null>(null);
 
   const [geom] = useState(() => buildCaseGeometry());
 
@@ -320,6 +323,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     showSchematicArrows,
     showCfdParticles,
     paused,
+    suspended,
     selectedPart,
     onSelectPart,
     onCameraFlagsChange,
@@ -336,6 +340,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     showSchematicArrows,
     showCfdParticles,
     paused,
+    suspended,
     selectedPart,
     onSelectPart,
     onCameraFlagsChange,
@@ -377,6 +382,10 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       camRef.current.pitch = clamp(pitch, -1.56, 1.56);
     },
   }));
+
+  useLayoutEffect(() => {
+    setRenderingRef.current?.(!suspended);
+  }, [suspended]);
 
   useEffect(() => {
     const glCanvas = glCanvasRef.current;
@@ -622,7 +631,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (e.altKey || e.metaKey) return;
+      if (propsRef.current.suspended || e.altKey || e.metaKey) return;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
       }
@@ -720,7 +729,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     gzCanvas.addEventListener('click', onGizmoClick);
     if (handleKeyboard) window.addEventListener('keydown', onKeyDown);
 
-    let rafId = 0;
+    let rafId: number | null = null;
     let lastTick = performance.now();
     let lastDraw = 0;
     let lastUploadedSlice: SliceTextureData | null = null;
@@ -1146,9 +1155,22 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
 
     };
 
-    rafId = requestAnimationFrame(frame);
+    const setRendering = (active: boolean) => {
+      if (!active) {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        rafId = null;
+      } else if (rafId === null) {
+        lastTick = performance.now();
+        viewportResized = true;
+        rafId = requestAnimationFrame(frame);
+      }
+    };
+    setRenderingRef.current = setRendering;
+    setRendering(!propsRef.current.suspended);
+
     return () => {
-      cancelAnimationFrame(rafId);
+      setRendering(false);
+      setRenderingRef.current = null;
       resizeObserver.disconnect();
       ovCanvas.removeEventListener('mousedown', onMouseDown);
       ovCanvas.removeEventListener('auxclick', onAuxClick);
@@ -1175,7 +1197,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
   }, [camRef, geom, handleKeyboard]);
 
   return (
-    <div ref={containerRef} style={{ position: 'relative', width: '100%', height: '100%' }}>
+    <div ref={containerRef} style={{ position: 'relative', width: '100%', height: '100%', visibility: suspended ? 'hidden' : undefined }}>
       <canvas ref={glCanvasRef} className="wb-gl" />
       <canvas
         ref={ovCanvasRef}

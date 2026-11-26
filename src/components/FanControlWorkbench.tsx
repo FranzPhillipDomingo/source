@@ -11,6 +11,7 @@ import { ProfileComparison } from '@/components/ProfileComparison';
 import { BenchmarkDialog } from '@/components/BenchmarkDialog';
 import { PROBE_LOCATIONS, TemperatureLegend, TemperatureProbe } from '@/components/TemperatureProbe';
 import { useCaseSimulation } from '@/components/useCaseSimulation';
+import { AIRFLOW_CONTROLS, DUST_PERCENT_RANGE, HARDWARE_FAULT_CONTROLS, ROOM_AMBIENT_RANGE, SENSOR_FAULT_CONTROLS } from '@/components/simulationControls';
 import {
   AlertTriangleIcon,
   CompareIcon,
@@ -116,7 +117,7 @@ export function FanControlWorkbench() {
   const [vsMode, setVsMode] = useState(false);
   const [profileIdB, setProfileIdB] = useState<ProfileId>('alpha4');
 
-  const [profileId, setProfileId] = useState<ProfileId>('profileAlpha');
+  const [profileId, setProfileId] = useState<ProfileId>('stable');
   const [presetId, setPresetId] = useState<WorkloadPresetId>('gaming');
   const [cpuWatts, setCpuWatts] = useState<number>(WORKLOAD_PRESETS.gaming.cpuWatts);
   const [gpuWatts, setGpuWatts] = useState<number>(WORKLOAD_PRESETS.gaming.gpuWatts);
@@ -168,7 +169,7 @@ export function FanControlWorkbench() {
   );
 
   const { frame, error, remainingSec, reset, singleStep, toggleFastForward } = useCaseSimulation(
-    inputs, vsMode ? profileIdB : null, paused || benchmarkOpen, detectedProfiles, profileVersion,
+    inputs, vsMode ? profileIdB : null, paused, detectedProfiles, profileVersion, benchmarkOpen,
   );
   const metrics = frame?.a.metrics ?? null;
   const metricsB = frame?.b?.metrics ?? null;
@@ -255,7 +256,8 @@ export function FanControlWorkbench() {
       visibleFlows={visibleFlows}
       showSchematicArrows={showSchematicArrows}
       showCfdParticles={showCfdParticles}
-      paused={paused || benchmarkOpen}
+      paused={paused}
+      suspended={benchmarkOpen}
       selectedPart={selectedPart}
       onSelectPart={setSelectedPart}
       onCameraFlagsChange={({ ortho: nextOrtho, xray: nextXray }) => {
@@ -309,7 +311,10 @@ export function FanControlWorkbench() {
             inputs={inputs}
             profiles={detectedProfiles}
             onOpenChange={setBenchmarkOpen}
-            onDustChange={(dust) => setUncertainties((u) => ({ ...u, dustBuildup: dust }))}
+            onAmbientChange={setAmbientC}
+            onGpuZeroRpmChange={setGpuZeroRpm}
+            onUncertaintiesChange={(changes) => setUncertainties((previous) => ({ ...previous, ...changes }))}
+            onFaultsChange={(changes) => setFaults((previous) => ({ ...previous, ...changes }))}
           />
           <button className="wb-btn" disabled={Boolean(error)} onClick={toggleFastForward}>
             {remainingSec > 0 ? 'Cancel run' : 'Run +60 s'}
@@ -552,9 +557,7 @@ export function FanControlWorkbench() {
               id="wb-ambient-slider"
               type="range"
               aria-label="Room temperature (°C)"
-              min={18}
-              max={35}
-              step={0.5}
+              {...ROOM_AMBIENT_RANGE}
               value={ambientC}
               onChange={(e) => setAmbientC(Number(e.target.value))}
             />
@@ -793,15 +796,7 @@ export function FanControlWorkbench() {
           </div>
           <div className="wb-fault-section-label">Fail Sensors</div>
           <div className="wb-fault-grid">
-            {(
-              [
-                ['loseCpuSensor', 'CPU Lost'],
-                ['loseGpuSensor', 'GPU All Lost'],
-                ['loseGpuHotspotOnly', 'GPU Hotspot Lost'],
-                ['loseSsdSensor', 'SSD Lost'],
-                ['loseDimmSensor', 'DIMM Lost'],
-              ] as Array<[keyof SimulationFaults, string]>
-            ).map(([k, label]) => (
+            {SENSOR_FAULT_CONTROLS.map(([k, label]) => (
               <button
                 key={k}
                 className={`wb-btn danger ${faults[k] ? 'active' : ''}`}
@@ -830,15 +825,7 @@ export function FanControlWorkbench() {
           </div>
           <div className="wb-fault-section-label">Hardware Stalls &amp; Transients</div>
           <div className="wb-fault-grid">
-            {(
-              [
-                ['stallTopFans', 'Stall Top Slims'],
-                ['stallBottomFans', 'Stall Bottoms'],
-                ['stallRadiatorFans', 'Stall Radiator'],
-                ['stallPump', 'Stall Pump'],
-                ['burstActive', 'CPU Burst (+42W)'],
-              ] as Array<[keyof SimulationFaults, string]>
-            ).map(([k, label]) => (
+            {HARDWARE_FAULT_CONTROLS.map(([k, label]) => (
               <button
                 key={k}
                 className={`wb-btn danger ${faults[k] ? 'active' : ''}`}
@@ -863,9 +850,7 @@ export function FanControlWorkbench() {
             <input
               id="wb-dust-slider"
               type="range"
-              min={0}
-              max={100}
-              step={5}
+              {...DUST_PERCENT_RANGE}
               value={dustPct}
               onChange={(e) => setUncertainties((u) => ({ ...u, dustBuildup: Number(e.target.value) / 100 }))}
             />
@@ -895,58 +880,19 @@ export function FanControlWorkbench() {
               onChange={(e) => setSliceFraction(Number(e.target.value))}
             />
           </div>
-          <div className="wb-slider-row">
-            <label htmlFor="wb-hose-slider">S-Fold Hose Obstruction</label>
-            <span>{uncertainties.hoseObstruction.toFixed(2)}×</span>
-            <input
-              id="wb-hose-slider"
-              type="range"
-              min={0.3}
-              max={2.0}
-              step={0.05}
-              value={uncertainties.hoseObstruction}
-              onChange={(e) => setUncertainties((u) => ({ ...u, hoseObstruction: Number(e.target.value) }))}
-            />
-          </div>
-          <div className="wb-slider-row">
-            <label htmlFor="wb-filter-slider">External Filter Drag</label>
-            <span>{uncertainties.filterDrag.toFixed(2)}×</span>
-            <input
-              id="wb-filter-slider"
-              type="range"
-              min={0.3}
-              max={2.2}
-              step={0.05}
-              value={uncertainties.filterDrag}
-              onChange={(e) => setUncertainties((u) => ({ ...u, filterDrag: Number(e.target.value) }))}
-            />
-          </div>
-          <div className="wb-slider-row">
-            <label htmlFor="wb-gpu-res-slider">GPU Fin Outlet Resistance</label>
-            <span>{uncertainties.gpuRecirculation.toFixed(2)}×</span>
-            <input
-              id="wb-gpu-res-slider"
-              type="range"
-              min={0.2}
-              max={2.0}
-              step={0.05}
-              value={uncertainties.gpuRecirculation}
-              onChange={(e) => setUncertainties((u) => ({ ...u, gpuRecirculation: Number(e.target.value) }))}
-            />
-          </div>
-          <div className="wb-slider-row">
-            <label htmlFor="wb-mesh-slider">Passive Mesh Porosity</label>
-            <span>{uncertainties.meshPorosity.toFixed(2)}×</span>
-            <input
-              id="wb-mesh-slider"
-              type="range"
-              min={0.3}
-              max={1.8}
-              step={0.05}
-              value={uncertainties.meshPorosity}
-              onChange={(e) => setUncertainties((u) => ({ ...u, meshPorosity: Number(e.target.value) }))}
-            />
-          </div>
+          {AIRFLOW_CONTROLS.map(({ key, id, label, ...range }) => (
+            <div className="wb-slider-row" key={key}>
+              <label htmlFor={`wb-${id}-slider`}>{label}</label>
+              <span>{uncertainties[key].toFixed(2)}×</span>
+              <input
+                id={`wb-${id}-slider`}
+                type="range"
+                {...range}
+                value={uncertainties[key]}
+                onChange={(e) => setUncertainties((u) => ({ ...u, [key]: Number(e.target.value) }))}
+              />
+            </div>
+          ))}
         </div>
 
         <div className="wb-card">

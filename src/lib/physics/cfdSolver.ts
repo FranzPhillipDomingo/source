@@ -1045,8 +1045,9 @@ export class B4CFDSolver {
           const tCell = this.temp[idx];
           tSum += tCell;
           if (tCell > maxAirTempC) maxAirTempC = tCell;
-          const speedC = Math.hypot(0.5 * (uL + uR), 0.5 * (vB + vT), 0.5 * (wBk + wFr));
-          if (tCell - ambientC >= 10 && speedC < 0.15) stagnantHotCount++;
+          if (tCell - ambientC >= 10 && (uL + uR) ** 2 + (vB + vT) ** 2 + (wBk + wFr) ** 2 < 0.30 ** 2) {
+            stagnantHotCount++;
+          }
 
           if (y >= 15 && y <= 48 && x >= 15 && x <= 295 && z >= 25 && z <= 145) {
             pGpuSum += this.p[idx];
@@ -1196,7 +1197,10 @@ export class B4CFDSolver {
   }
 
   private refreshFanCommands(inputs: SimulationInputs, dt: number, steady: boolean) {
-    this.commands = this.runtime.step(getProfile(inputs.profileId), this.getReportedReadings(inputs.faults), dt, steady);
+    this.commands = this.runtime.step(getProfile(inputs.profileId), this.getReportedReadings(inputs.faults), dt, steady, {
+      ambientC: inputs.ambientC,
+      dustBuildup: inputs.uncertainties.dustBuildup,
+    });
   }
 
   private getFaultKey(faults: SimulationFaults): string {
@@ -1244,7 +1248,7 @@ export class B4CFDSolver {
   step(
     inputs: SimulationInputs,
     dtSeconds = 0.25,
-    options?: { steadyFan?: boolean; fluidSubsteps?: number; skipFlow?: boolean; quasiSteadyAir?: boolean },
+    options?: { steadyFan?: boolean; fluidSubsteps?: number; skipFlow?: boolean },
   ): CFDMetrics {
     if (!(dtSeconds > 0) || !Number.isFinite(dtSeconds)) return this.lastMetrics;
     this.field.ambientC = inputs.ambientC;
@@ -1277,7 +1281,6 @@ export class B4CFDSolver {
       this.heatBalance = this.thermal.advance(
         dt, this.field, this.cells, [this.ambX, this.ambY, this.ambZ], density,
         this.effectiveCpuWatts(inputs), inputs.gpuWatts, this.rpms.pump, this.rpms.psu, dust,
-        Boolean(options?.quasiSteadyAir),
       );
       this.controllerElapsed += dt;
       this.simTime += dt;

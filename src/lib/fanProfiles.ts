@@ -1,12 +1,31 @@
 import { FanControl as mainConfig } from '../../main.json';
 import { FanControl as alpha3Config } from '../../alpha/0.1.0-alpha.3/fancontrol-b4-matx.json';
 import { FanControl as alpha4Config } from '../../alpha/0.1.0-alpha.4/fancontrol-b4-matx.json';
+import { FanControl as stableConfig } from '../../stable/1.0.0/fancontrol-b4-matx.json';
+import { stableCurveShift } from '../../stable/1.0.0/environment.mjs';
+import { FanControl as stableLiteConfig } from '../../stable/1.0.0-lite/fancontrol-b4-matx.json';
+import { stableLiteCurveShift } from '../../stable/1.0.0-lite/environment.mjs';
+import { FanControl as beta3Config } from '../../beta/0.1.0-beta.3/fancontrol-b4-matx.json';
+import { beta3CurveShift } from '../../beta/0.1.0-beta.3/environment.mjs';
+import { FanControl as beta2Config } from '../../beta/0.1.0-beta.2/fancontrol-b4-matx.json';
+import { beta2CurveShift } from '../../beta/0.1.0-beta.2/environment.mjs';
 import { FanControl as profileAlphaConfig } from '../../beta/0.1.0-beta.1/fancontrol-b4-matx.json';
 import { FanControl as basicConfig } from '../../profile-basic.json';
 import { FanControl as averageConfig } from '../../profile-average.json';
 import { FanControl as amateurConfig } from '../../profile-amateur.json';
 
-export type BuiltinProfileId = 'profileAlpha' | 'alpha4' | 'alpha3' | 'main' | 'average' | 'basic' | 'amateur';
+export type BuiltinProfileId =
+  | 'stable'
+  | 'stableLite'
+  | 'beta3'
+  | 'beta2'
+  | 'profileAlpha'
+  | 'alpha4'
+  | 'alpha3'
+  | 'main'
+  | 'average'
+  | 'basic'
+  | 'amateur';
 export type ProfileId = string;
 export type SensorKey = 'cpu' | 'edge' | 'hotspot' | 'vram' | 'ssd' | 'dimm1' | 'dimm3';
 export type ControlKey = 'radiator' | 'top' | 'bottom' | 'pump';
@@ -191,18 +210,33 @@ export const ADRENALIN_GPU_CURVE: Record<BuiltinProfileId, CurvePoint[]> = {
   main: [[45, 20], [65, 24], [78, 32], [88, 55], [96, 100]],
   alpha3: [[45, 20], [65, 24], [78, 32], [87, 55], [96, 100]],
   alpha4: installedGpuCurve,
+  stable: installedGpuCurve,
+  stableLite: installedGpuCurve,
+  beta3: installedGpuCurve,
+  beta2: installedGpuCurve,
   profileAlpha: installedGpuCurve,
   average: [[45, 20], [60, 25], [75, 45], [85, 70], [92, 100]],
   basic: [[40, 20], [60, 45], [75, 70], [88, 100]],
   amateur: [[50, 0], [65, 50], [75, 85], [85, 100]],
 };
 
+const ENVIRONMENT_CURVE_SHIFTS: Partial<Record<BuiltinProfileId, (curveName: string, env: CoolingEnvironment) => number>> = {
+  stable: stableCurveShift,
+  stableLite: stableLiteCurveShift,
+  beta3: beta3CurveShift,
+  beta2: beta2CurveShift,
+};
+
 export const PROFILES: Record<BuiltinProfileId, ProfileDefinition> = {
+  stable: loadProfile('stable', '1.0.0', stableConfig),
+  stableLite: loadProfile('stableLite', '1.0.0-lite', stableLiteConfig),
+  beta3: loadProfile('beta3', '0.1.0-beta.3', beta3Config),
+  beta2: loadProfile('beta2', '0.1.0-beta.2', beta2Config),
   profileAlpha: loadProfile('profileAlpha', '0.1.0-beta.1 (profile alpha)', profileAlphaConfig),
   alpha4: loadProfile('alpha4', '0.1.0-alpha.4', alpha4Config),
   alpha3: loadProfile('alpha3', '0.1.0-alpha.3', alpha3Config),
   main: loadProfile('main', 'main.json (baseline)', mainConfig),
-  average: loadProfile('average', 'Average Curve Profile', averageConfig),
+  average: loadProfile('average', 'Intermediate Curve Profile', averageConfig),
   basic: loadProfile('basic', 'Basic Curve Profile (BIOS linear)', basicConfig),
   amateur: loadProfile('amateur', 'Amateur Curve Profile (Aggressive / Zero-RPM)', amateurConfig),
 };
@@ -241,6 +275,11 @@ export function interpolateCurve(points: CurvePoint[], x: number): number {
 
 export type SensorReadings = Record<SensorKey, number | null>;
 
+interface CoolingEnvironment {
+  ambientC: number;
+  dustBuildup?: number;
+}
+
 interface GraphMemory {
   temperature: number;
   direction: number;
@@ -265,8 +304,16 @@ export class FanControlRuntime {
     this.time = 0;
   }
 
-  step(profile: ProfileDefinition, readings: SensorReadings, dtSeconds: number, steady = false): Record<ControlKey, number> {
+  step(
+    profile: ProfileDefinition,
+    readings: SensorReadings,
+    dtSeconds: number,
+    steady = false,
+    environment?: CoolingEnvironment,
+  ): Record<ControlKey, number> {
     this.time += dtSeconds;
+    const shiftCurve = ENVIRONMENT_CURVE_SHIFTS[profile.id as BuiltinProfileId];
+    const compensate = shiftCurve && environment ? environment : undefined;
     const commands = new Map<string, number | null>();
     for (const curve of profile.curves) {
       let value: number | null;
@@ -281,8 +328,11 @@ export class FanControlRuntime {
           this.graphMem.delete(key);
           this.trigMem.delete(key);
           value = null;
+        } else if (curve.kind === 'graph') {
+          const shift = compensate && shiftCurve ? shiftCurve(curve.name, compensate) : 0;
+          value = this.graph(curve, key, sensed + shift, steady);
         } else {
-          value = curve.kind === 'graph' ? this.graph(curve, key, sensed, steady) : this.trigger(curve, key, sensed, steady);
+          value = this.trigger(curve, key, sensed, steady);
         }
       }
       commands.set(curve.name, value);

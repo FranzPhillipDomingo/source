@@ -5,7 +5,10 @@ import { FIELD_SCALES, sampleFieldColor } from './fieldColors';
 import { SimulationRun } from './simulationRun';
 import { RoomSmoke, SmokeTracers } from './smokeTracers';
 import { coolingPerformance, preferredProfile } from './coolingComparison';
-import { BENCHMARK_STAGES, rankBenchmark, runBenchmark, type BenchmarkProgress } from './benchmark';
+import {
+  BENCHMARK_SPEEDS, BENCHMARK_STAGES, benchmarkSteps, rankBenchmark, runBenchmark,
+  type BenchmarkProgress, type BenchmarkSolverState, type BenchmarkSpeed,
+} from './benchmark';
 import { BOTTOM_FAN_CENTERS, TABLE_Y_MM, buildCaseGeometry } from '@/lib/caseGeometry';
 
 function makeInputs(overrides?: Partial<SimulationInputs>): SimulationInputs {
@@ -39,8 +42,10 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
       { workload: 'gaming4k', seconds: 1 },
     ]);
     expect(results).toHaveLength(2);
-    expect(snapshots.at(-1)?.samples.map(({ profileId, metrics }) => [profileId, metrics.simTimeSec]))
-      .toEqual([['alpha4', 2], ['main', 2]]);
+    expect(snapshots.every(({ samples }) => samples.length <= 1)).toBe(true);
+    expect(snapshots.filter(({ stage, stageElapsedSec }) => stage === 1 && stageElapsedSec === 1)
+      .map(({ elapsedSec, samples: [{ profileId, metrics }] }) => [profileId, elapsedSec, metrics.simTimeSec]))
+      .toEqual([['alpha4', 2, 2], ['main', 4, 2]]);
     expect(snapshots.find((progress) => progress.stage === 1 && progress.stageElapsedSec === 0)?.elapsedSec).toBe(1);
     for (const result of results) {
       const [light, gaming] = result.readings;
@@ -381,27 +386,49 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     expect(pumpStall.physicalTemps.cpu).toBeGreaterThan(95);
   });
 
-  it('includes fail sensors, bursts, fan stalls, and dust stress in BENCHMARK_STAGES and keeps fast speeds accurate', () => {
+  it('produces identical full-precision results at every pace, with time-weighted stage scores and sound energy', () => {
     expect(BENCHMARK_STAGES.some((s) => s.category === 'sensorFault')).toBe(true);
     expect(BENCHMARK_STAGES.some((s) => s.category === 'dustStress')).toBe(true);
     expect(BENCHMARK_STAGES.some((s) => s.category === 'hardwareFault')).toBe(true);
     expect(BENCHMARK_STAGES.some((s) => s.burstPattern)).toBe(true);
 
     const shortStages = [
-      { workload: 'gaming' as const, seconds: 6 },
-      { workload: 'cpu' as const, seconds: 6, faults: { loseCpuSensor: true }, category: 'sensorFault' as const },
-      { workload: 'combined' as const, seconds: 6, dustBuildup: 0.65, ambientDeltaC: 4, category: 'dustStress' as const },
+      { workload: 'light' as const, seconds: 3.25, burstPattern: true, category: 'burst' as const },
+      { workload: 'cpu' as const, seconds: 0.5, faults: { loseCpuSensor: true }, category: 'sensorFault' as const },
+      { workload: 'gaming' as const, seconds: 0.5, faults: { stallTopFans: true }, category: 'hardwareFault' as const },
+      { workload: 'combined' as const, seconds: 0.6, dustBuildup: 0.65, ambientDeltaC: 4, category: 'dustStress' as const },
     ];
     const inputs = makeInputs({ profileId: 'profileAlpha' });
-    const ref = runBenchmark({ inputs, profiles: ['profileAlpha', 'amateur'], speed: '1x' }, () => {}, shortStages);
-    const fast = runBenchmark({ inputs, profiles: ['profileAlpha', 'amateur'], speed: '4x' }, () => {}, shortStages);
-    const instant = runBenchmark({ inputs, profiles: ['profileAlpha', 'amateur'], speed: 'instant' }, () => {}, shortStages);
+    const request = { inputs, profiles: ['profileAlpha', 'amateur'] };
+    const ref = runBenchmark({ ...request, speed: '1x' }, () => {}, shortStages);
+    const workerState: BenchmarkSolverState = {};
+    for (const speed of Object.keys(BENCHMARK_SPEEDS) as BenchmarkSpeed[]) {
+      if (speed === '1x') continue;
+      const steps = benchmarkSteps({ inputs, profiles: ['amateur'], speed }, shortStages, workerState);
+      let step = steps.next();
+      while (!step.done) step = steps.next();
+      expect(step.value).toEqual([ref[1]]);
+    }
 
-    expect(Math.abs(instant[0].peakTemps.cpu - ref[0].peakTemps.cpu)).toBeLessThan(1.5);
-    expect(Math.abs(instant[0].peakTemps.hotspot - ref[0].peakTemps.hotspot)).toBeLessThan(1.5);
-    expect(Math.abs(fast[0].peakTemps.cpu - ref[0].peakTemps.cpu)).toBeLessThan(0.8);
-    expect(rankBenchmark(instant)[0].profileId).toBe(rankBenchmark(ref)[0].profileId);
-    expect(ref[1].fanStallCycles).toBeGreaterThan(0);
-    expect(ref[0].dustIngressMg).toBeGreaterThan(0);
+    const totalSeconds = shortStages.reduce((total, stage) => total + stage.seconds, 0);
+    for (const result of ref) {
+      const score = result.readings.reduce((sum, r, i) => sum + r.score * shortStages[i].seconds, 0) / totalSeconds;
+      const soundEnergy = result.readings.reduce((sum, r, i) => sum + 10 ** (r.noiseMeanDba / 10) * shortStages[i].seconds, 0);
+      expect(result.averageScore).toBeCloseTo(score, 10);
+      expect(result.noiseMeanDba).toBeCloseTo(10 * Math.log10(soundEnergy / totalSeconds), 10);
+      expect(result.readings[2].fanStallSec).toBe(0);
+      expect(result.dustIngressMg).toBeGreaterThan(0);
+    }
+  });
+
+  it('estimates fractional time and degree-seconds at a thermal target crossing', () => {
+    const inputs = makeInputs({ ambientC: 64.99 });
+    const stages = [{ workload: 'idle' as const, seconds: 0.25 }];
+    const [result] = runBenchmark({ inputs, profiles: ['alpha4'] }, () => {}, stages);
+    const overshootC = result.peakTemps.ssd - 65;
+    expect(overshootC).toBeGreaterThan(0);
+    const duration = 0.25 * overshootC / (result.peakTemps.ssd - inputs.ambientC);
+    expect(result.overTargetSec).toBeCloseTo(duration, 10);
+    expect(result.thermalViolationDegSec).toBeCloseTo(overshootC * duration / 2, 10);
   });
 });

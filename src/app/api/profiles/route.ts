@@ -19,11 +19,15 @@ interface DetectedProfileMeta {
 }
 
 const CANONICAL_PROFILES: Record<string, { id: string; label: string }> = {
+  'stable/1.0.0/fancontrol-b4-matx.json': { id: 'stable', label: '1.0.0' },
+  'stable/1.0.0-lite/fancontrol-b4-matx.json': { id: 'stableLite', label: '1.0.0-lite' },
+  'beta/0.1.0-beta.3/fancontrol-b4-matx.json': { id: 'beta3', label: '0.1.0-beta.3' },
+  'beta/0.1.0-beta.2/fancontrol-b4-matx.json': { id: 'beta2', label: '0.1.0-beta.2' },
   'beta/0.1.0-beta.1/fancontrol-b4-matx.json': { id: 'profileAlpha', label: '0.1.0-beta.1 (profile alpha)' },
   'alpha/0.1.0-alpha.4/fancontrol-b4-matx.json': { id: 'alpha4', label: '0.1.0-alpha.4' },
   'alpha/0.1.0-alpha.3/fancontrol-b4-matx.json': { id: 'alpha3', label: '0.1.0-alpha.3' },
   'main.json': { id: 'main', label: 'main.json (baseline)' },
-  'profile-average.json': { id: 'average', label: 'Average Curve Profile' },
+  'profile-average.json': { id: 'average', label: 'Intermediate Curve Profile' },
   'profile-basic.json': { id: 'basic', label: 'Basic Curve Profile (BIOS linear)' },
   'profile-amateur.json': { id: 'amateur', label: 'Amateur Curve Profile (Aggressive / Zero-RPM)' },
 };

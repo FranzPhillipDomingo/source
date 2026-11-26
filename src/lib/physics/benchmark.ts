@@ -10,7 +10,9 @@ import {
 } from './cfdSolver';
 import {
   COOLING_BANKS,
+  COOLING_TARGETS,
   coolingPerformance,
+  scoreCooling,
   SCORE_TIE_POINTS,
   scoreToGrade,
   type CoolingIssue,
@@ -28,9 +30,10 @@ export type BenchmarkStageCategory =
   | 'compute'
   | 'sensorFault'
   | 'hardwareFault'
+  | 'ambientStress'
   | 'dustStress';
 
-export type BenchmarkSuiteId = 'full' | 'standard' | 'stress';
+export type BenchmarkSuiteId = 'full' | 'standard' | 'stress' | 'environment';
 
 export interface BenchmarkStage {
   workload: WorkloadPresetId;
@@ -61,7 +64,7 @@ export const STRESS_BENCHMARK_STAGES: readonly BenchmarkStage[] = [
   { workload: 'gaming', seconds: 25, category: 'sensorFault', faults: { loseGpuHotspotOnly: true }, label: 'Fail sensor · GPU hotspot lost' },
   { workload: 'gaming4k', seconds: 25, category: 'sensorFault', faults: { loseGpuSensor: true, loseSsdSensor: true }, label: 'Fail sensors · GPU + SSD lost' },
   { workload: 'gaming', seconds: 25, category: 'hardwareFault', faults: { stallTopFans: true }, label: 'Hardware fault · Top slim fans stalled' },
-  { workload: 'combined', seconds: 30, category: 'dustStress', dustBuildup: 0.65, ambientDeltaC: 4, label: 'Dust buildup (65%) + warm room' },
+  { workload: 'combined', seconds: 30, category: 'dustStress', dustBuildup: 0.55, ambientDeltaC: 3, label: 'Dust buildup + warm room' },
 ];
 
 export const BENCHMARK_STAGES: readonly BenchmarkStage[] = [
@@ -78,19 +81,31 @@ export const BENCHMARK_STAGES: readonly BenchmarkStage[] = [
   { workload: 'gaming', seconds: 25, category: 'sensorFault', faults: { loseGpuHotspotOnly: true }, label: 'Fail sensor · GPU hotspot lost' },
   { workload: 'gaming4k', seconds: 25, category: 'sensorFault', faults: { loseGpuSensor: true, loseSsdSensor: true }, label: 'Fail sensors · GPU + SSD lost' },
   { workload: 'gaming', seconds: 25, category: 'hardwareFault', faults: { stallTopFans: true }, label: 'Hardware fault · Top slim fans stalled' },
-  { workload: 'combined', seconds: 30, category: 'dustStress', dustBuildup: 0.65, ambientDeltaC: 4, label: 'Dust buildup (65%) + warm room' },
+  { workload: 'combined', seconds: 30, category: 'dustStress', dustBuildup: 0.55, ambientDeltaC: 3, label: 'Dust buildup + warm room' },
+];
+
+export const ENVIRONMENT_BENCHMARK_STAGES: readonly BenchmarkStage[] = [
+  { workload: 'gaming4k', seconds: 35, category: 'gaming', label: '4K gaming at starting conditions' },
+  { workload: 'gaming4k', seconds: 35, category: 'ambientStress', ambientDeltaC: 5, label: '4K gaming as room warms' },
+  { workload: 'gaming4k', seconds: 35, category: 'dustStress', ambientDeltaC: 5, dustBuildup: 0.55, label: '4K gaming with warm room and fouling' },
+  { workload: 'combined', seconds: 40, category: 'dustStress', ambientDeltaC: 5, dustBuildup: 0.55, label: 'Combined load with warm room and fouling' },
 ];
 
 export const BENCHMARK_SUITES: Record<BenchmarkSuiteId, { label: string; description: string; stages: readonly BenchmarkStage[] }> = {
   full: {
     label: 'Full diagnostic suite',
-    description: 'All 7 workloads, 3 s CPU micro-bursts, 3 fail-sensor tests, top fan stall, and 65% dust stress.',
+    description: 'All 7 workloads, 3 s CPU micro-bursts, 3 fail-sensor tests, top fan stall, and 55% dust stress.',
     stages: BENCHMARK_STAGES,
   },
   standard: {
     label: 'Clean thermal workloads',
     description: '9-stage thermal, acoustic, and cooldown sweep under current room/filter settings.',
     stages: STANDARD_BENCHMARK_STAGES,
+  },
+  environment: {
+    label: 'Room warming and dust',
+    description: 'Run the same 4K load at the starting conditions, then at +5 °C, then with at least 55% dust. Finish with a combined load.',
+    stages: ENVIRONMENT_BENCHMARK_STAGES,
   },
   stress: {
     label: 'Fail sensors, dust & fault stress',
@@ -99,12 +114,23 @@ export const BENCHMARK_SUITES: Record<BenchmarkSuiteId, { label: string; descrip
   },
 };
 
+export function benchmarkStageEnvironment(
+  inputs: Pick<SimulationInputs, 'ambientC' | 'uncertainties'>,
+  stage: BenchmarkStage,
+) {
+  return {
+    ambientC: inputs.ambientC + (stage.ambientDeltaC ?? 0),
+    dustBuildup: Math.max(inputs.uncertainties.dustBuildup ?? 0, stage.dustBuildup ?? 0),
+  };
+}
+
 export function totalBenchmarkSeconds(stages: readonly BenchmarkStage[]): number {
   return stages.reduce((sum, stage) => sum + stage.seconds, 0);
 }
 
 export const BENCHMARK_SECONDS = totalBenchmarkSeconds(BENCHMARK_STAGES);
 export const TRANSITION_SECONDS = 15;
+export const BENCHMARK_PROGRESS_MS = 250;
 
 export interface BenchmarkReading {
   score: number;
@@ -191,37 +217,37 @@ export type BenchmarkSpeed = '1x' | '2x' | '4x' | '8x' | 'instant';
 
 export const BENCHMARK_SPEEDS: Record<
   BenchmarkSpeed,
-  { label: string; shortLabel: string; note: string; dtSec: number }
+  { label: string; shortLabel: string; note: string; workerDuty: number }
 > = {
   '1x': {
-    label: '1× · Reference CFD',
+    label: '1× · Lowest CPU use',
     shortLabel: '1×',
-    note: 'Full 0.25 s momentum + pressure solves on every tick (slowest, exact baseline).',
-    dtSec: 0.25,
+    note: 'Longest pauses between compute slices.',
+    workerDuty: 0.30,
   },
   '2x': {
-    label: '2× · Adaptive CFD',
+    label: '2× · Low CPU use',
     shortLabel: '2×',
-    note: 'Full 0.25 s thermal ticks; skips redundant pressure solves when fan RPMs are steady.',
-    dtSec: 0.25,
+    note: 'Long pauses between compute slices.',
+    workerDuty: 0.42,
   },
   '4x': {
-    label: '4× · Fast',
+    label: '4× · Balanced',
     shortLabel: '4×',
-    note: '0.5 s thermal steps with 1 Hz controller fidelity and RPM-triggered CFD relaxation.',
-    dtSec: 0.5,
+    note: 'Moderate pauses between compute slices.',
+    workerDuty: 0.55,
   },
   '8x': {
-    label: '8× · Turbo',
+    label: '8× · Fast',
     shortLabel: '8×',
-    note: '1.0 s Fan Control V286 cadence with RPM-triggered CFD and accelerated air enthalpy.',
-    dtSec: 1.0,
+    note: 'Short pauses between compute slices.',
+    workerDuty: 0.67,
   },
   instant: {
-    label: 'Instant · Quasi-Steady',
+    label: 'Instant · Fastest pace',
     shortLabel: 'Instant',
-    note: '1.0 s controller ticks, cached steady flow fields, and Gauss-Seidel air coupling (<0.4 °C variance).',
-    dtSec: 1.0,
+    note: 'Reuses the last matching report. Fresh runs use the shortest pauses.',
+    workerDuty: 0.78,
   },
 };
 
@@ -233,11 +259,18 @@ export interface BenchmarkRequest {
   speed?: BenchmarkSpeed;
 }
 
+export interface BenchmarkSolverState {
+  solver?: B4CFDSolver;
+}
+
 export interface BenchmarkLiveSample { profileId: ProfileId; metrics: CFDMetrics }
 
 export interface BenchmarkProgress {
   elapsedSec: number;
   totalSec: number;
+  profileId: ProfileId;
+  profileIndex: number;
+  profileCount: number;
   stage: number;
   stageCount: number;
   stageElapsedSec: number;
@@ -253,12 +286,27 @@ export function stageLabel(stage: BenchmarkStage) {
   return stage.label ?? WORKLOAD_PRESETS[stage.workload].label;
 }
 
+function hasCriticalFault(result: Pick<BenchmarkResult, 'unsafeFallbackSec' | 'fanStallSec'>) {
+  return result.unsafeFallbackSec > 0 || result.fanStallSec > 5;
+}
+
 export function rankBenchmark(results: readonly BenchmarkResult[]) {
-  const sorted = [...results].sort((a, b) => a.overTargetSec - b.overTargetSec || b.averageScore - a.averageScore);
+  const sorted = [...results].sort(
+    (a, b) =>
+      Number(hasCriticalFault(a)) - Number(hasCriticalFault(b)) ||
+      a.overTargetSec - b.overTargetSec ||
+      a.thermalViolationDegSec - b.thermalViolationDegSec ||
+      b.averageScore - a.averageScore,
+  );
   let leader = sorted[0];
   let rank = 1;
   return sorted.map((result, index) => {
-    if (result.overTargetSec !== leader.overTargetSec || leader.averageScore - result.averageScore >= SCORE_TIE_POINTS) {
+    if (
+      hasCriticalFault(result) !== hasCriticalFault(leader) ||
+      result.overTargetSec !== leader.overTargetSec ||
+      result.thermalViolationDegSec !== leader.thermalViolationDegSec ||
+      leader.averageScore - result.averageScore >= SCORE_TIE_POINTS
+    ) {
       leader = result;
       rank = index + 1;
     }
@@ -276,231 +324,307 @@ const BANK_REF_RPM: Record<(typeof TRACKED_JITTER_BANKS)[number], number> = {
 };
 
 function isBurstPulseActive(stage: BenchmarkStage, stageTimeSec: number): boolean {
-  if (!stage.burstPattern) return false;
-  // Two 3-second micro-bursts at 3..6 s and 12..15 s within the stage
-  return (stageTimeSec >= 3 && stageTimeSec < 6) || (stageTimeSec >= 12 && stageTimeSec < 15);
+  return Boolean(stage.burstPattern) &&
+    ((stageTimeSec >= 3 && stageTimeSec < 6) || (stageTimeSec >= 12 && stageTimeSec < 15));
 }
 
-export function runBenchmark(
-  { inputs, profiles, suiteId, speed = '1x' }: BenchmarkRequest,
-  onProgress: (progress: BenchmarkProgress) => void,
-  stages: readonly BenchmarkStage[] = suiteId ? BENCHMARK_SUITES[suiteId].stages : BENCHMARK_STAGES,
-): BenchmarkResult[] {
-  const dt = BENCHMARK_SPEEDS[speed].dtSec;
-  const quasiSteadyAir = speed === '8x' || speed === 'instant';
-  const rpmSolveThreshold = speed === '1x' ? -1 : speed === '2x' ? 8 : speed === '4x' ? 10 : speed === '8x' ? 14 : 18;
+function measureThermalExposure(
+  reading: BenchmarkReading,
+  before: CFDMetrics['physicalTemps'],
+  after: CFDMetrics['physicalTemps'],
+  dt: number,
+) {
+  let unsafeFromStart = 0;
+  let unsafeFromEnd = 0;
+  for (const [key, , target] of COOLING_TARGETS) {
+    const start = before[key] - target;
+    const end = after[key] - target;
+    if (Math.max(start, end) <= 0) continue;
+
+    // Temperatures are linear between samples. Each sensor can be above target at either
+    // end of the interval, so taking the union avoids counting simultaneous events twice.
+    const fraction = Math.min(start, end) >= 0 ? 1 : Math.max(start, end) / Math.abs(end - start);
+    if (start > 0) unsafeFromStart = Math.max(unsafeFromStart, fraction);
+    else unsafeFromEnd = Math.max(unsafeFromEnd, fraction);
+    reading.thermalViolationDegSec += (Math.max(0, start) + Math.max(0, end)) * 0.5 * (fraction * dt);
+  }
+  reading.overTargetSec += Math.min(1, unsafeFromStart + unsafeFromEnd) * dt;
+}
+
+const SEVERITY_ORDER = { info: 0, warn: 1, critical: 2 } as const;
+
+function recordFinding(findings: Map<string, CoolingIssue>, issue: CoolingIssue) {
+  const existing = findings.get(issue.id);
+  if (!existing || SEVERITY_ORDER[issue.severity] > SEVERITY_ORDER[existing.severity]) {
+    findings.set(issue.id, issue);
+  }
+}
+
+function summarizeProfile(profileId: ProfileId, readings: BenchmarkReading[], stages: readonly BenchmarkStage[]): BenchmarkResult {
   const totalSec = totalBenchmarkSeconds(stages);
-  const runs = profiles.map((profileId) => {
-    const settings = { ...inputs, profileId, ...WORKLOAD_PRESETS[stages[0].workload] };
-    const solver = new B4CFDSolver(settings);
-    const initialRpms = solver.getMetrics().rpms;
-    return {
-      profileId,
-      settings,
-      solver,
-      readings: [] as BenchmarkReading[],
-      prevRpms: { ...initialRpms },
-      lastFlowRpms: { radiator: -999, top: -999, bottom: -999, gpu: -999, pump: -999, psu: -999 },
-      lastFlowStage: -1,
-      lastFlowTime: -999,
-    };
-  });
+  const sum = (metric: (r: BenchmarkReading) => number) => readings.reduce((value, r) => value + metric(r), 0);
+  const peak = (metric: (r: BenchmarkReading) => number) => Math.max(...readings.map(metric));
+  const timeAverage = (metric: (r: BenchmarkReading) => number) =>
+    readings.reduce((value, r, i) => value + metric(r) * stages[i].seconds, 0) / totalSec;
+  const resilienceScore = (categories: readonly BenchmarkStageCategory[]) => {
+    let weightedScore = 0;
+    let seconds = 0;
+    stages.forEach(({ category, seconds: duration }, index) => {
+      if (!category || !categories.includes(category)) return;
+      weightedScore += readings[index].score * duration;
+      seconds += duration;
+    });
+    return seconds > 0 ? weightedScore / seconds : null;
+  };
 
-  let elapsedSec = 0;
-  for (let stageIndex = 0; stageIndex < stages.length; stageIndex++) {
-    const stage = stages[stageIndex];
-    const { cpuWatts, gpuWatts } = WORKLOAD_PRESETS[stage.workload];
-    const tickCount = Math.max(1, Math.round(stage.seconds / dt));
-    const tailTicks = Math.max(1, Math.round(10 / dt));
-    const tailStart = Math.max(0, tickCount - tailTicks);
-    const transitionTicks = Math.max(1, Math.round(TRANSITION_SECONDS / dt));
-    const stageAmbientC = inputs.ambientC + (stage.ambientDeltaC ?? 0);
-    const stageDust = Math.max(inputs.uncertainties.dustBuildup ?? 0, stage.dustBuildup ?? 0);
-    const stageFaultsBase: SimulationFaults = { ...inputs.faults, ...stage.faults };
+  const averageScore = timeAverage((r) => r.score);
+  const overTargetSec = sum((r) => r.overTargetSec);
+  const thermalViolationDegSec = sum((r) => r.thermalViolationDegSec);
+  const unsafeFallbackSec = sum((r) => r.unsafeFallbackSec);
+  const fanStallSec = sum((r) => r.fanStallSec);
+  const coolingJ = sum((r) => r.coolingJ);
+  const heatJ = sum((r) => r.heatJ);
+  const findingMap = new Map<string, CoolingIssue>();
+  for (const reading of readings) {
+    for (const issue of reading.issues) recordFinding(findingMap, issue);
+  }
 
-    const stageRuns = runs.map((run) => {
-      const { settings, solver, readings, prevRpms } = run;
-      const m0 = solver.getMetrics();
-      const { cpu, hotspot, edge, vram, ssd, dimm1, dimm3 } = m0.physicalTemps;
-      const reading: BenchmarkReading = {
-        score: 0,
-        subScores: { thermal: 0, acousticPower: 0, airflowDust: 0, stability: 0 },
-        overTargetSec: 0,
-        thermalViolationDegSec: 0,
-        lowMarginSec: 0,
-        heatJ: 0,
-        coolingJ: 0,
-        noiseMeanDba: 0,
-        noisePeakDba: 0,
-        dustIngressMg: 0,
-        unfilteredIntakeCfmMean: 0,
-        maxNegativePressurePa: 0,
-        stagnantHotPctMean: 0,
-        recirculationMeanC: 0,
-        backflowCfmMean: 0,
-        bypassPctMean: 0,
-        rpmReversals: 0,
-        rpmJitterPerMin: 0,
-        fanStallSec: 0,
-        fanZeroCycles: 0,
-        unsafeFallbackSec: 0,
-        burstWasteRpm: 0,
-        cpuStartC: cpu,
-        hotspotStartC: hotspot,
-        cpuSwitchPeakC: cpu,
-        hotspotSwitchPeakC: hotspot,
-        cpuSwitchEndC: cpu,
-        hotspotSwitchEndC: hotspot,
-        cpuPeakC: cpu,
-        hotspotPeakC: hotspot,
-        edgePeakC: edge,
-        vramPeakC: vram,
-        ssdPeakC: ssd,
-        dimmPeakC: Math.max(dimm1, dimm3),
-        coolantPeakC: m0.coolantC,
-        cpuTailC: 0,
-        hotspotTailC: 0,
-        coolantTailC: 0,
-        issues: [],
-      };
-      readings.push(reading);
+  const overTargetPenalty = overTargetSec > 0 ? (thermalViolationDegSec > 15 || overTargetSec > 10 ? 2 : 1) : 0;
+  return {
+    profileId,
+    readings,
+    averageScore,
+    grade: scoreToGrade(averageScore, overTargetPenalty, hasCriticalFault({ unsafeFallbackSec, fanStallSec }) ? 1 : 0),
+    subScores: {
+      thermal: timeAverage((r) => r.subScores.thermal),
+      acousticPower: timeAverage((r) => r.subScores.acousticPower),
+      airflowDust: timeAverage((r) => r.subScores.airflowDust),
+      stability: timeAverage((r) => r.subScores.stability),
+      faultResilience: resilienceScore(['sensorFault', 'hardwareFault']),
+      dustResilience: resilienceScore(['dustStress']),
+    },
+    overTargetSec,
+    thermalViolationDegSec,
+    lowMarginSec: sum((r) => r.lowMarginSec),
+    efficiency: coolingJ > 0 && heatJ >= 0 ? heatJ / coolingJ : null,
+    noiseMeanDba: 10 * Math.log10(timeAverage((r) => 10 ** (r.noiseMeanDba / 10))),
+    noisePeakDba: peak((r) => r.noisePeakDba),
+    dustIngressMg: sum((r) => r.dustIngressMg),
+    unfilteredIntakeCfmMean: timeAverage((r) => r.unfilteredIntakeCfmMean),
+    stagnantHotPctMean: timeAverage((r) => r.stagnantHotPctMean),
+    recirculationMeanC: timeAverage((r) => r.recirculationMeanC),
+    backflowCfmMean: timeAverage((r) => r.backflowCfmMean),
+    rpmReversals: sum((r) => r.rpmReversals),
+    rpmJitterPerMin: timeAverage((r) => r.rpmJitterPerMin),
+    fanStallCycles: sum((r) => r.fanZeroCycles),
+    fanStallSec,
+    unsafeFallbackSec,
+    peakTemps: {
+      cpu: peak((r) => r.cpuPeakC),
+      hotspot: peak((r) => r.hotspotPeakC),
+      edge: peak((r) => r.edgePeakC),
+      vram: peak((r) => r.vramPeakC),
+      ssd: peak((r) => r.ssdPeakC),
+      dimm: peak((r) => r.dimmPeakC),
+      coolant: peak((r) => r.coolantPeakC),
+    },
+    badFindings: [...findingMap.values()]
+      .filter((issue) => issue.id !== 'sensor-lost-safe' && issue.id !== 'dust-buildup')
+      .sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]),
+  };
+}
 
+function newReading(metrics: CFDMetrics): BenchmarkReading {
+  const { cpu, hotspot, edge, vram, ssd, dimm1, dimm3 } = metrics.physicalTemps;
+  return {
+    score: 0,
+    subScores: { thermal: 0, acousticPower: 0, airflowDust: 0, stability: 0 },
+    overTargetSec: 0,
+    thermalViolationDegSec: 0,
+    lowMarginSec: 0,
+    heatJ: 0,
+    coolingJ: 0,
+    noiseMeanDba: 0,
+    noisePeakDba: 0,
+    dustIngressMg: 0,
+    unfilteredIntakeCfmMean: 0,
+    maxNegativePressurePa: 0,
+    stagnantHotPctMean: 0,
+    recirculationMeanC: 0,
+    backflowCfmMean: 0,
+    bypassPctMean: 0,
+    rpmReversals: 0,
+    rpmJitterPerMin: 0,
+    fanStallSec: 0,
+    fanZeroCycles: 0,
+    unsafeFallbackSec: 0,
+    burstWasteRpm: 0,
+    cpuStartC: cpu,
+    hotspotStartC: hotspot,
+    cpuSwitchPeakC: cpu,
+    hotspotSwitchPeakC: hotspot,
+    cpuSwitchEndC: cpu,
+    hotspotSwitchEndC: hotspot,
+    cpuPeakC: cpu,
+    hotspotPeakC: hotspot,
+    edgePeakC: edge,
+    vramPeakC: vram,
+    ssdPeakC: ssd,
+    dimmPeakC: Math.max(dimm1, dimm3),
+    coolantPeakC: metrics.coolantC,
+    cpuTailC: 0,
+    hotspotTailC: 0,
+    coolantTailC: 0,
+    issues: [],
+  };
+}
+
+// Yield between ticks so the worker can pace CPU usage independently of the physics.
+export function* benchmarkSteps(
+  { inputs, profiles, suiteId }: BenchmarkRequest,
+  stages: readonly BenchmarkStage[] = suiteId ? BENCHMARK_SUITES[suiteId].stages : BENCHMARK_STAGES,
+  workerState?: BenchmarkSolverState,
+): Generator<BenchmarkProgress | undefined, BenchmarkResult[]> {
+  if (!profiles.length || !stages.length) return [];
+  if (stages.some(({ seconds }) => !Number.isFinite(seconds) || seconds <= 0)) {
+    throw new Error('Each benchmark stage must have a positive, finite duration.');
+  }
+
+  const initialSettings = { ...inputs, ...WORKLOAD_PRESETS[stages[0].workload], profileId: profiles[0] };
+  const previousSolver = workerState?.solver;
+  const solver = previousSolver ?? new B4CFDSolver(initialSettings);
+  if (previousSolver) solver.reset(initialSettings.ambientC, initialSettings);
+  if (workerState) workerState.solver = solver;
+  const totalSec = totalBenchmarkSeconds(stages) * profiles.length;
+  const results: BenchmarkResult[] = [];
+  let elapsedBeforeStage = 0;
+
+  for (const [profileIndex, profileId] of profiles.entries()) {
+    if (profileIndex > 0) solver.reset(initialSettings.ambientC, { ...initialSettings, profileId });
+    const readings: BenchmarkReading[] = [];
+    let previousStall = false;
+    let previousFaults = initialSettings.faults;
+
+    for (const [stageIndex, stage] of stages.entries()) {
+      const { cpuWatts, gpuWatts } = WORKLOAD_PRESETS[stage.workload];
+      const { ambientC: stageAmbientC, dustBuildup: stageDust } = benchmarkStageEnvironment(inputs, stage);
       const baseSettings: SimulationInputs = {
-        ...settings,
+        ...inputs,
+        profileId,
         ambientC: stageAmbientC,
         cpuWatts,
         gpuWatts,
         uncertainties: { ...inputs.uncertainties, dustBuildup: stageDust },
-        faults: stageFaultsBase,
+        faults: { ...inputs.faults, ...stage.faults },
       };
-      return {
-        run,
-        solver,
-        baseSettings,
-        reading,
-        prevRpms,
-        prevDir: { radiator: 0, top: 0, bottom: 0, gpu: 0 } as Record<(typeof TRACKED_JITTER_BANKS)[number], number>,
-        prevZero: {
-          radiator: prevRpms.radiator <= 5,
-          top: prevRpms.top <= 5,
-          bottom: prevRpms.bottom <= 5,
-        },
-        baselineBurstRpm: TRACKED_CHASSIS_BANKS.reduce((s, b) => s + prevRpms[b], 0),
-        peakBurstRpm: TRACKED_CHASSIS_BANKS.reduce((s, b) => s + prevRpms[b], 0),
-        jitterNormSum: 0,
-        rawStabilitySum: 0,
-        issueMap: new Map<string, CoolingIssue>(),
+      const hasPulses = stage.burstPattern && !baseSettings.faults.burstActive;
+      const pulseSettings = hasPulses
+        ? { ...baseSettings, faults: { ...baseSettings.faults, burstActive: true } }
+        : baseSettings;
+      const injectedStalls = {
+        radiator: baseSettings.faults.stallRadiatorFans,
+        top: baseSettings.faults.stallTopFans,
+        bottom: baseSettings.faults.stallBottomFans,
+        gpu: false,
       };
-    });
+      const lastStageStalls = {
+        radiator: previousFaults.stallRadiatorFans,
+        top: previousFaults.stallTopFans,
+        bottom: previousFaults.stallBottomFans,
+        gpu: false,
+      };
+      previousFaults = baseSettings.faults;
 
-    const reportProgress = (stageElapsedSec: number) => {
-      onProgress({
-        elapsedSec,
+      let previous = solver.getMetrics();
+      const reading = newReading(previous);
+      const issueMap = new Map<string, CoolingIssue>();
+      const previousDirection = { radiator: 0, top: 0, bottom: 0, gpu: 0 };
+      const rpmTravel = { ...previousDirection };
+      const rpmNet = { ...previousDirection };
+      let burstBaselineRpm = 0;
+      let soundEnergy = 0;
+      let directDeductions = 0;
+      const transitionEnd = Math.min(TRANSITION_SECONDS, stage.seconds);
+      const tailStart = Math.max(0, stage.seconds - 10);
+      const tickCount = Math.ceil(stage.seconds / TICK_SECONDS);
+
+      const makeProgress = (stageElapsedSec: number, sample?: CFDMetrics): BenchmarkProgress => ({
+        elapsedSec: elapsedBeforeStage + stageElapsedSec,
         totalSec,
+        profileId,
+        profileIndex,
+        profileCount: profiles.length,
         stage: stageIndex,
         stageCount: stages.length,
         stageElapsedSec,
-        samples: runs.map(({ profileId, solver }) => ({ profileId, metrics: solver.getMetrics() })),
+        samples: sample ? [{ profileId, metrics: sample }] : [],
       });
-    };
-    reportProgress(0);
+      yield makeProgress(0);
 
-    for (let tick = 0; tick < tickCount; tick++) {
-      const stageTimeSec = tick * dt;
-      const pulseBurst = isBurstPulseActive(stage, stageTimeSec);
-
-      for (const state of stageRuns) {
-        const { run, solver, baseSettings, reading, prevRpms, prevDir, prevZero, issueMap } = state;
-        const stepInputs = stage.burstPattern
-          ? { ...baseSettings, faults: { ...baseSettings.faults, burstActive: baseSettings.faults.burstActive || pulseBurst } }
-          : baseSettings;
-
-        const currRpms = solver.getMetrics().rpms;
-        const maxFlowShift = Math.max(
-          Math.abs(currRpms.radiator - run.lastFlowRpms.radiator),
-          Math.abs(currRpms.top - run.lastFlowRpms.top),
-          Math.abs(currRpms.bottom - run.lastFlowRpms.bottom),
-          Math.abs(currRpms.gpu - run.lastFlowRpms.gpu),
-        );
-        const stageChanged = run.lastFlowStage !== stageIndex;
-        const refreshInterval = speed === '1x' ? 0 : speed === '2x' ? 1.0 : speed === '4x' ? 2.0 : speed === '8x' ? 3.0 : 5.0;
-        const needFlow = speed === '1x' || stageChanged || tick < 2 || maxFlowShift > rpmSolveThreshold || (elapsedSec - run.lastFlowTime) >= refreshInterval;
-        const fluidSubsteps = !needFlow ? 0 : speed === '1x' ? 4 : speed === '2x' ? (tick < 2 || maxFlowShift > 25 ? 4 : 2) : speed === 'instant' ? (stageChanged ? 2 : 1) : 2;
-
-        const sample = solver.step(stepInputs, dt, {
-          skipFlow: !needFlow,
-          fluidSubsteps,
-          quasiSteadyAir,
-        });
-        if (needFlow) {
-          run.lastFlowRpms = { ...sample.rpms };
-          run.lastFlowStage = stageIndex;
-          run.lastFlowTime = elapsedSec;
-        }
-
-        const performance = coolingPerformance(sample, stageAmbientC);
+      for (let tick = 0; tick < tickCount; tick++) {
+        const startSec = tick * TICK_SECONDS;
+        const endSec = Math.min(stage.seconds, startSec + TICK_SECONDS);
+        const dt = endSec - startSec;
+        const stepInputs = isBurstPulseActive(stage, startSec) ? pulseSettings : baseSettings;
+        const sample = solver.step(stepInputs, dt, { fluidSubsteps: 4 });
+        const performance = coolingPerformance(sample, stageAmbientC, stepInputs.faults);
         const diag = sample.diagnostics;
         const { cpu, hotspot, edge, vram, ssd, dimm1, dimm3 } = sample.physicalTemps;
+        const weight = dt / stage.seconds;
 
-        reading.subScores.thermal += performance.subScores.thermal / tickCount;
-        reading.subScores.acousticPower += performance.subScores.acousticPower / tickCount;
-        reading.subScores.airflowDust += performance.subScores.airflowDust / tickCount;
-        state.rawStabilitySum += performance.subScores.stability / tickCount;
+        reading.subScores.thermal += performance.subScores.thermal * weight;
+        reading.subScores.acousticPower += performance.subScores.acousticPower * weight;
+        reading.subScores.airflowDust += performance.subScores.airflowDust * weight;
+        reading.subScores.stability += performance.subScores.stability * weight;
+        directDeductions += performance.penalties.directDeductions * weight;
 
-        reading.overTargetSec += performance.overTarget.length ? dt : 0;
-        reading.thermalViolationDegSec += performance.overshootC * dt;
-        if (performance.overTarget.length === 0 && performance.lowMarginSensors.length > 0) {
-          reading.lowMarginSec += dt;
-        }
+        measureThermalExposure(reading, previous.physicalTemps, sample.physicalTemps, dt);
+        if (performance.overTarget.length === 0 && performance.lowMarginSensors.length > 0) reading.lowMarginSec += dt;
         reading.heatJ += performance.rejectedW * dt;
         reading.coolingJ += performance.powerW * dt;
 
-        reading.noiseMeanDba += performance.noiseDba / tickCount;
+        soundEnergy += 10 ** (performance.noiseDba / 10) * weight;
         reading.noisePeakDba = Math.max(reading.noisePeakDba, performance.noiseDba);
         reading.dustIngressMg += diag.dustIngressMgHr * (dt / 3600);
-        reading.unfilteredIntakeCfmMean += diag.unfilteredIntakeCfm / tickCount;
+        reading.unfilteredIntakeCfmMean += diag.unfilteredIntakeCfm * weight;
         reading.maxNegativePressurePa = Math.max(reading.maxNegativePressurePa, diag.negativePressurePa);
-        reading.stagnantHotPctMean += diag.stagnantHotPct / tickCount;
-        reading.recirculationMeanC += Math.max(0, diag.gpuIntakeTempC - stageAmbientC) / tickCount;
-        reading.backflowCfmMean += diag.backflowCfm / tickCount;
-        reading.bypassPctMean += diag.bypassPct / tickCount;
+        reading.stagnantHotPctMean += diag.stagnantHotPct * weight;
+        reading.recirculationMeanC += Math.max(0, diag.gpuIntakeTempC - stageAmbientC) * weight;
+        reading.backflowCfmMean += diag.backflowCfm * weight;
+        reading.bypassPctMean += diag.bypassPct * weight;
         if (performance.penalties.sensorFault > 0) reading.unsafeFallbackSec += dt;
 
-        // Track dynamic fan jitter, direction reversals, and unplanned zero-RPM stalls
         for (const bank of TRACKED_JITTER_BANKS) {
-          const delta = sample.rpms[bank] - prevRpms[bank];
-          state.jitterNormSum += Math.abs(delta) / BANK_REF_RPM[bank];
+          if (injectedStalls[bank] || (tick === 0 && lastStageStalls[bank])) continue;
+          const delta = sample.rpms[bank] - previous.rpms[bank];
+          rpmTravel[bank] += Math.abs(delta);
+          rpmNet[bank] += delta;
           if (Math.abs(delta) >= 25) {
-            const dir = Math.sign(delta);
-            if (prevDir[bank] !== 0 && dir !== prevDir[bank]) reading.rpmReversals++;
-            prevDir[bank] = dir;
-          }
-          prevRpms[bank] = sample.rpms[bank];
-        }
-        prevRpms.pump = sample.rpms.pump;
-        prevRpms.psu = sample.rpms.psu;
-
-        for (const bank of TRACKED_CHASSIS_BANKS) {
-          const isFaultStalled =
-            (bank === 'top' && stepInputs.faults.stallTopFans) ||
-            (bank === 'bottom' && stepInputs.faults.stallBottomFans) ||
-            (bank === 'radiator' && stepInputs.faults.stallRadiatorFans);
-          if (!isFaultStalled) {
-            const isZero = sample.rpms[bank] <= 5;
-            if (isZero) reading.fanStallSec += dt;
-            if (isZero !== prevZero[bank]) reading.fanZeroCycles++;
-            prevZero[bank] = isZero;
+            const direction = Math.sign(delta);
+            if (previousDirection[bank] && direction !== previousDirection[bank]) reading.rpmReversals++;
+            previousDirection[bank] = direction;
           }
         }
-        if (stage.burstPattern) {
-          const chassisSum = TRACKED_CHASSIS_BANKS.reduce((s, b) => s + sample.rpms[b], 0);
-          state.peakBurstRpm = Math.max(state.peakBurstRpm, chassisSum);
+
+        const stalled = performance.stalledBanks.length > 0;
+        if (stalled) {
+          reading.fanStallSec += dt;
+          if (!previousStall) reading.fanZeroCycles++;
+        }
+        previousStall = stalled;
+
+        if (hasPulses) {
+          const pulseStart = startSec < 12 ? 3 : 12;
+          if (startSec === pulseStart) {
+            burstBaselineRpm = TRACKED_CHASSIS_BANKS.reduce((sum, bank) => sum + previous.rpms[bank], 0);
+          }
+          if (startSec >= pulseStart && startSec < pulseStart + 5) {
+            const chassisRpm = TRACKED_CHASSIS_BANKS.reduce((sum, bank) => sum + sample.rpms[bank], 0);
+            reading.burstWasteRpm = Math.max(reading.burstWasteRpm, chassisRpm - burstBaselineRpm);
+          }
         }
 
-        for (const issue of performance.issues) {
-          if (!issueMap.has(issue.id)) issueMap.set(issue.id, issue);
-        }
-
+        for (const issue of performance.issues) recordFinding(issueMap, issue);
         reading.cpuPeakC = Math.max(reading.cpuPeakC, cpu);
         reading.hotspotPeakC = Math.max(reading.hotspotPeakC, hotspot);
         reading.edgePeakC = Math.max(reading.edgePeakC, edge);
@@ -509,59 +633,39 @@ export function runBenchmark(
         reading.dimmPeakC = Math.max(reading.dimmPeakC, dimm1, dimm3);
         reading.coolantPeakC = Math.max(reading.coolantPeakC, sample.coolantC);
 
-        if (tick < transitionTicks) {
+        if (endSec <= transitionEnd) {
           reading.cpuSwitchPeakC = Math.max(reading.cpuSwitchPeakC, cpu);
           reading.hotspotSwitchPeakC = Math.max(reading.hotspotSwitchPeakC, hotspot);
           reading.cpuSwitchEndC = cpu;
           reading.hotspotSwitchEndC = hotspot;
         }
-        if (tick >= tailStart) {
-          const tailLen = tickCount - tailStart;
-          reading.cpuTailC += cpu / tailLen;
-          reading.hotspotTailC += hotspot / tailLen;
-          reading.coolantTailC += sample.coolantC / tailLen;
-        }
+        const tailWeight = Math.max(0, endSec - Math.max(startSec, tailStart)) / (stage.seconds - tailStart);
+        reading.cpuTailC += cpu * tailWeight;
+        reading.hotspotTailC += hotspot * tailWeight;
+        reading.coolantTailC += sample.coolantC * tailWeight;
+        previous = sample;
+
+        yield endSec === stage.seconds || Number.isInteger(endSec) ? makeProgress(endSec, sample) : undefined;
       }
-      elapsedSec += dt;
-      if (Math.abs(elapsedSec - Math.round(elapsedSec)) < 1e-9) reportProgress((tick + 1) * dt);
-    }
 
-    for (const state of stageRuns) {
-      const { reading, jitterNormSum, rawStabilitySum, baselineBurstRpm, peakBurstRpm, issueMap } = state;
-      const stageMinutes = Math.max(1 / 60, stage.seconds / 60);
-      reading.rpmJitterPerMin = jitterNormSum / stageMinutes;
-      reading.burstWasteRpm = stage.burstPattern ? Math.max(0, peakBurstRpm - baselineBurstRpm) : 0;
+      reading.noiseMeanDba = 10 * Math.log10(soundEnergy);
+      const jitter = TRACKED_JITTER_BANKS.reduce((sum, bank) => {
+        // Net movement is a workload ramp. Only the additional travel measures oscillation.
+        const oscillation = rpmTravel[bank] - Math.abs(rpmNet[bank]);
+        return sum + Math.max(0, oscillation) / BANK_REF_RPM[bank];
+      }, 0);
+      reading.rpmJitterPerMin = jitter * 60 / stage.seconds;
 
-      const isFaultStage = stage.category === 'hardwareFault';
-      const chatterPenalty = clamp(reading.rpmReversals * 2.2 + reading.rpmJitterPerMin * 2.8, 0, 32);
-      const stallPenalty = !isFaultStage
-        ? clamp(reading.fanZeroCycles * 8 + (reading.fanStallSec / Math.max(1, stage.seconds)) * 35, 0, 42)
-        : 0;
-      const burstPenalty = stage.burstPattern ? clamp((reading.burstWasteRpm / 2200) * 28, 0, 28) : 0;
+      const chatterPenalty = clamp(reading.rpmReversals * 2.2 + Math.max(0, reading.rpmJitterPerMin - 0.8) * 2.8, 0, 32);
+      const burstPenalty = clamp((reading.burstWasteRpm / 1600) * 30, 0, 30);
       const cooldownPenalty = stage.category === 'cooldown'
-        ? clamp(
-            Math.max(0, reading.cpuTailC - stageAmbientC - 13) * 1.1 +
-              Math.max(0, reading.hotspotTailC - stageAmbientC - 10) * 0.9,
-            0,
-            22,
-          )
+        ? clamp(Math.max(0, reading.cpuTailC - stageAmbientC - 13) * 1.1 +
+                Math.max(0, reading.hotspotTailC - stageAmbientC - 10) * 0.9, 0, 22)
         : 0;
+      reading.subScores.stability = clamp(reading.subScores.stability - chatterPenalty - burstPenalty - cooldownPenalty, 0, 100);
 
-      const stability = clamp(rawStabilitySum - chatterPenalty - stallPenalty - burstPenalty - cooldownPenalty, 0, 100);
-      reading.subScores.stability = stability;
-
-      let stageScore = clamp(
-        0.42 * reading.subScores.thermal +
-          0.24 * reading.subScores.acousticPower +
-          0.20 * reading.subScores.airflowDust +
-          0.14 * stability,
-        0,
-        100,
-      );
-      if (reading.overTargetSec > 0) {
-        stageScore = Math.min(stageScore, clamp(52 - reading.thermalViolationDegSec * 0.4, 0, 52));
-      }
-      reading.score = stageScore;
+      const thermalCeiling = clamp(100 - (reading.overTargetSec * 4 + reading.thermalViolationDegSec * 3), 0, 100);
+      reading.score = Math.min(thermalCeiling, scoreCooling(reading.subScores, directDeductions));
 
       if (reading.rpmReversals >= 4 || reading.rpmJitterPerMin >= 1.8) {
         issueMap.set('fan-hunting', {
@@ -569,7 +673,7 @@ export function runBenchmark(
           severity: 'warn',
           category: 'stability',
           label: `Fan hunting / RPM chatter (${reading.rpmReversals} reversals)`,
-          detail: `Low hysteresis or zero response delay caused ${reading.rpmJitterPerMin.toFixed(1)} normalized RPM/min oscillation.`,
+          detail: `Fans accumulated ${reading.rpmJitterPerMin.toFixed(1)} normalized RPM/min of movement beyond the net speed change.`,
         });
       }
       if (reading.burstWasteRpm >= 450) {
@@ -577,95 +681,30 @@ export function runBenchmark(
           id: 'burst-overreaction',
           severity: 'warn',
           category: 'stability',
-          label: `Micro-burst overreaction (+${Math.round(reading.burstWasteRpm)} RPM)`,
-          detail: `3 s CPU micro-bursts triggered immediate audible fan ramp instead of riding out transient heat.`,
+          label: `Micro-burst fan ramp (+${Math.round(reading.burstWasteRpm)} RPM)`,
+          detail: 'Chassis fans ramped during or shortly after a 3 s CPU burst.',
         });
       }
       reading.issues = [...issueMap.values()];
+      readings.push(reading);
+      elapsedBeforeStage += stage.seconds;
     }
+
+    results.push(summarizeProfile(profileId, readings, stages));
   }
+  return results;
+}
 
-  return runs.map(({ profileId, readings }) => {
-    const heatJ = readings.reduce((sum, r) => sum + r.heatJ, 0);
-    const coolingJ = readings.reduce((sum, r) => sum + r.coolingJ, 0);
-    const count = Math.max(1, readings.length);
-    const totalSecRun = Math.max(1, totalBenchmarkSeconds(stages));
-    const overTargetSec = readings.reduce((sum, r) => sum + r.overTargetSec, 0);
-    const thermalViolationDegSec = readings.reduce((sum, r) => sum + r.thermalViolationDegSec, 0);
-    const lowMarginSec = readings.reduce((sum, r) => sum + r.lowMarginSec, 0);
-    const averageScore = readings.reduce((sum, r) => sum + r.score, 0) / count;
-
-    const faultReadings = readings.filter((_, i) => stages[i].category === 'sensorFault' || stages[i].category === 'hardwareFault');
-    const dustReadings = readings.filter((_, i) => stages[i].category === 'dustStress');
-
-    const subScores: BenchmarkSubScores = {
-      thermal: readings.reduce((sum, r) => sum + r.subScores.thermal, 0) / count,
-      acousticPower: readings.reduce((sum, r) => sum + r.subScores.acousticPower, 0) / count,
-      airflowDust: readings.reduce((sum, r) => sum + r.subScores.airflowDust, 0) / count,
-      stability: readings.reduce((sum, r) => sum + r.subScores.stability, 0) / count,
-      faultResilience: faultReadings.length ? faultReadings.reduce((s, r) => s + r.score, 0) / faultReadings.length : null,
-      dustResilience: dustReadings.length ? dustReadings.reduce((s, r) => s + r.score, 0) / dustReadings.length : null,
-    };
-
-    const noiseMeanDba = readings.reduce((sum, r, i) => sum + r.noiseMeanDba * stages[i].seconds, 0) / totalSecRun;
-    const noisePeakDba = Math.max(...readings.map((r) => r.noisePeakDba));
-    const dustIngressMg = readings.reduce((sum, r) => sum + r.dustIngressMg, 0);
-    const unfilteredIntakeCfmMean = readings.reduce((sum, r, i) => sum + r.unfilteredIntakeCfmMean * stages[i].seconds, 0) / totalSecRun;
-    const stagnantHotPctMean = readings.reduce((sum, r, i) => sum + r.stagnantHotPctMean * stages[i].seconds, 0) / totalSecRun;
-    const recirculationMeanC = readings.reduce((sum, r, i) => sum + r.recirculationMeanC * stages[i].seconds, 0) / totalSecRun;
-    const backflowCfmMean = readings.reduce((sum, r, i) => sum + r.backflowCfmMean * stages[i].seconds, 0) / totalSecRun;
-    const rpmReversals = readings.reduce((sum, r) => sum + r.rpmReversals, 0);
-    const rpmJitterPerMin = readings.reduce((sum, r, i) => sum + r.rpmJitterPerMin * stages[i].seconds, 0) / totalSecRun;
-    const fanStallCycles = readings.reduce((sum, r) => sum + r.fanZeroCycles, 0);
-    const fanStallSec = readings.reduce((sum, r) => sum + r.fanStallSec, 0);
-    const unsafeFallbackSec = readings.reduce((sum, r) => sum + r.unsafeFallbackSec, 0);
-
-    const findingMap = new Map<string, CoolingIssue>();
-    for (const r of readings) {
-      for (const issue of r.issues) {
-        const existing = findingMap.get(issue.id);
-        if (!existing || (issue.severity === 'critical' && existing.severity !== 'critical')) {
-          findingMap.set(issue.id, issue);
-        }
-      }
-    }
-    const badFindings = [...findingMap.values()]
-      .filter((issue) => issue.id !== 'sensor-lost-safe')
-      .sort((a, b) => (a.severity === 'critical' ? 0 : a.severity === 'warn' ? 1 : 2) - (b.severity === 'critical' ? 0 : b.severity === 'warn' ? 1 : 2));
-
-    const overTargetPenaltyFlag = overTargetSec > 0 ? (thermalViolationDegSec > 15 || overTargetSec > 10 ? 2 : 1) : 0;
-    return {
-      profileId,
-      readings,
-      averageScore,
-      grade: scoreToGrade(averageScore, overTargetPenaltyFlag, unsafeFallbackSec > 0 ? 1 : 0),
-      subScores,
-      overTargetSec,
-      thermalViolationDegSec,
-      lowMarginSec,
-      efficiency: coolingJ > 0 && heatJ >= 0 ? heatJ / coolingJ : null,
-      noiseMeanDba,
-      noisePeakDba,
-      dustIngressMg,
-      unfilteredIntakeCfmMean,
-      stagnantHotPctMean,
-      recirculationMeanC,
-      backflowCfmMean,
-      rpmReversals,
-      rpmJitterPerMin,
-      fanStallCycles,
-      fanStallSec,
-      unsafeFallbackSec,
-      peakTemps: {
-        cpu: Math.max(...readings.map((r) => r.cpuPeakC)),
-        hotspot: Math.max(...readings.map((r) => r.hotspotPeakC)),
-        edge: Math.max(...readings.map((r) => r.edgePeakC)),
-        vram: Math.max(...readings.map((r) => r.vramPeakC)),
-        ssd: Math.max(...readings.map((r) => r.ssdPeakC)),
-        dimm: Math.max(...readings.map((r) => r.dimmPeakC)),
-        coolant: Math.max(...readings.map((r) => r.coolantPeakC)),
-      },
-      badFindings,
-    };
-  });
+export function runBenchmark(
+  request: BenchmarkRequest,
+  onProgress: (progress: BenchmarkProgress) => void,
+  stages?: readonly BenchmarkStage[],
+): BenchmarkResult[] {
+  const steps = benchmarkSteps(request, stages);
+  let step = steps.next();
+  while (!step.done) {
+    if (step.value) onProgress(step.value);
+    step = steps.next();
+  }
+  return step.value;
 }

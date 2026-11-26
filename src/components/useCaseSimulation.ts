@@ -13,9 +13,10 @@ export function useCaseSimulation(
   paused: boolean,
   customProfiles?: ProfileDefinition[],
   profileVersion = 0,
+  suspended = false,
 ) {
-  const settings = useRef({ inputs, profileB, paused, customProfiles });
-  settings.current = { inputs, profileB, paused, customProfiles };
+  const settings = useRef({ inputs, profileB, paused, customProfiles, suspended });
+  settings.current = { inputs, profileB, paused, customProfiles, suspended };
   const workerRef = useRef<Worker | null>(null);
   const busy = useRef(false);
   const restartPending = useRef(true);
@@ -29,7 +30,7 @@ export function useCaseSimulation(
 
   const dispatch = useCallback((automatic: boolean) => {
     const worker = workerRef.current;
-    if (!worker || busy.current || failed.current) return;
+    if (!worker || busy.current || failed.current || settings.current.suspended) return;
     const { inputs: current, profileB: second, paused: isPaused, customProfiles: profiles } = settings.current;
     let message: SimulationRequest;
     if (restartPending.current) {

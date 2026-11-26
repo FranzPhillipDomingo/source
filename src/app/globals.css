@@ -994,22 +994,24 @@ a {
 
 /* Benchmark Modal Command Center */
 .wb-benchmark[open] {
+  position: fixed;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  width: min(1160px, calc(100% - 24px));
-  max-height: calc(100dvh - 28px);
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  border: 0;
   background: var(--bg);
   color: var(--text);
   overflow: hidden;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
 }
 
 .wb-benchmark::backdrop {
-  background: rgba(3, 8, 16, 0.8);
-  backdrop-filter: blur(5px);
+  background: rgba(3, 8, 16, 0.9);
 }
 
 .wb-benchmark-header {
@@ -1034,6 +1036,7 @@ a {
 
 .wb-benchmark-body {
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   padding: 14px 18px 22px;
 }
@@ -1046,7 +1049,7 @@ a {
 
 .wb-setup-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -1125,6 +1128,25 @@ a {
   text-decoration: underline;
 }
 
+.wb-benchmark-profile-group {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-block: 6px;
+}
+
+.wb-benchmark-profile-group + .wb-benchmark-profile-group {
+  border-top: 1px solid var(--border);
+}
+
+.wb-benchmark-profile-heading {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .wb-benchmark-controls label {
   display: inline-flex;
   align-items: center;
@@ -1152,17 +1174,27 @@ a {
   gap: 8px;
 }
 
-.wb-bench-dust-control {
-  display: grid;
-  gap: 3px;
-  min-width: 170px;
-  font-size: 11.5px;
-  color: var(--muted);
+.wb-benchmark-conditions {
+  min-width: 0;
+  margin: 0;
 }
 
-.wb-bench-dust-control input {
-  accent-color: var(--warn);
+.wb-benchmark-conditions legend {
+  margin: 0;
+  padding-inline: 6px;
 }
+
+.wb-benchmark-condition-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+  align-items: center;
+  gap: 10px 16px;
+}
+
+.wb-benchmark-condition-grid .wb-slider-row { margin-bottom: 0; }
+.wb-benchmark-condition-grid .wb-check-label { min-height: 44px; }
+.wb-benchmark-fault-group { margin-top: 12px; }
+.wb-benchmark-conditions .wb-benchmark-fault-group + .wb-btn { margin-block: 8px 4px; }
 
 .wb-benchmark-progress {
   margin-bottom: 12px;
@@ -1212,6 +1244,18 @@ a {
 
 .wb-benchmark-settings {
   font-size: 12px;
+}
+
+.wb-benchmark-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.wb-benchmark-copy .wb-btn {
+  min-height: 44px;
 }
 
 .wb-benchmark-tablist {
@@ -1446,11 +1490,19 @@ a {
 .wb-stage-cat[data-cat='burst'] { color: var(--accent-strong); }
 
 .wb-benchmark-live h4 { margin: 12px 0 5px; font-size: 13px; }
+.wb-benchmark-live .wb-benchmark-ranks { grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr)); }
+.wb-live-profile-status { margin-top: 4px; color: var(--muted); font-size: 12px; }
 .wb-benchmark-live [data-profile='alpha4'] { color: var(--profile-a); }
 .wb-benchmark-live [data-profile='alpha3'] { color: var(--profile-b); }
 .wb-benchmark-live [data-profile='main'] { color: var(--profile-c); }
 .wb-benchmark-live [data-profile='profileAlpha'] { color: var(--profile-d); }
 .wb-benchmark-live-table td { white-space: nowrap; }
+.wb-benchmark-live-table tr > th:first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  background: var(--panel-solid);
+}
+.wb-benchmark-live-table thead th:first-child { background: var(--panel-alt); }
 .wb-benchmark-lowest { margin-left: 6px; font-size: 11px; }
 .wb-benchmark-table-wrap { overflow-x: auto; }
 .wb-benchmark-table {
@@ -1480,22 +1532,17 @@ a {
   border-radius: 8px;
   background: var(--panel-solid);
 }
-.wb-benchmark-stage summary {
+.wb-benchmark-stage .wb-benchmark-stage-heading {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  cursor: pointer;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   min-height: 30px;
+  margin: 0 0 8px;
+  font-size: 13px;
 }
-.wb-benchmark-stage summary > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.wb-benchmark-stage summary::before { content: '▸'; color: var(--muted); }
-.wb-benchmark-stage[open] summary::before { content: '▾'; }
-.wb-benchmark-stage summary strong { margin-left: auto; color: var(--ok-soft); text-align: right; }
+.wb-benchmark-stage-heading h4 { margin: 0; font-size: inherit; }
+.wb-benchmark-stage-heading strong { margin-left: auto; color: var(--ok-soft); text-align: right; }
 
 @media (prefers-reduced-motion: reduce) {
   .wb-btn, .wb-bar-fill, .wb-subscore-bar div, .wb-tab-btn { transition: none; }

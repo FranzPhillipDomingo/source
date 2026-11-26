@@ -1,6 +1,29 @@
 # Changelog
 
+[Compare 1.0.0 (Stable) & 1.0.0-lite (Stable Lite) results](testing/1.0.0/results.md)
+
+[Compare beta.3 across the 35 °C full suite and room warming](testing/0.1.0-beta.3/results.md)
+
+[Compare beta.2 under changing room temperature and dust](testing/0.1.0-beta.2/results.md)
+
 [Compare beta, alpha, and baseline profiles by workload](beta/0.1.0-beta.1/README.md#3d-cfd-benchmark-summary-9-stages--290-simulated-seconds)
+
+## 1.0.0 (Stable) & 1.0.0-lite (Stable Lite) · 2026-11-26
+
+- Graduated `0.1.0-beta.3` into [`stable/1.0.0/`](stable/1.0.0/README.md) (`70` curves) and created compact [`stable/1.0.0-lite/`](stable/1.0.0-lite/README.md) (`38` curves, removing redundant trigger holds, simultaneous-load sub-mixes, and duplicate fallback flat/wrapper curves while preserving all `128` telemetry-loss protections).
+- Eliminated the remaining Stage 7 & Stage 8 reversals (`rev = 0` across all 14 stages), reduced GPU/top noise, kept Stage 6 dust-free, tightened high-load radiator protection (`upDelay = 0` at `74.5 °C`) and early `54 °C → 100%` pump ramp, ranking **#1 (`Stable`: `91.05 s`, `366.4 °C·s`, `39.16 / 43.68 dBA`, `0.312 mg`, `rev = 0`)** and **#2 (`Stable Lite`: `91.05 s`, `366.5 °C·s`, `39.13 / 43.68 dBA`, `0.312 mg`, `rev = 0`)** ahead of all `Beta.3` and earlier profiles across all 12 profiles in [`results.md`](results.md), and lifting `Room warming` to `65.31` / `11.63 s` overrun.
+- Paired both stable profiles with explicit RX 9070 GRE AMD Adrenalin GPU curves (`ADRENALIN_GPU_CURVE.stable` / `stableLite`, [`rx-9070-gre-adrenalin.md`](stable/1.0.0/rx-9070-gre-adrenalin.md), [`rx-9070-gre-adrenalin.csv`](stable/1.0.0/rx-9070-gre-adrenalin.csv)) and set `Stable` as the default workbench profile with a **Compare stable** shortcut and **Stable releases** category in [`BenchmarkDialog.tsx`](src/components/BenchmarkDialog.tsx).
+
+## 0.1.0-beta.3 · 2026-11-26
+
+- Fixed every `0.1.0-beta.2` controller pathology revealed in [`results.md`](results.md): eliminated `burst-overreaction` (`+660 -> +21 RPM`), `idle-fallback-leak`, `dust-ingress`, and `fan-hunting` (`6 -> 2` reversals), cutting detected findings from `8` to `4` across the 35 °C / 10% dust 14-stage suite while ranking **#1** across all 9 profiles (`50.27` vs Beta.2 `47.43`, `39.42 / 43.74 dBA` vs `41.56 / 46.61 dBA`, `0.326 mg` vs `0.398 mg`, `91.46 s` vs `93.04 s` over target) and **#1** in `Room warming and dust` (`63.11` / `13.33 s` overrun vs Beta.2 `52.45` / `25.69 s` and Amateur `46.58` / `18.97 s`). [Beta.3 profile and setup](beta/0.1.0-beta.3/README.md) · [Benchmark report](testing/0.1.0-beta.3/results.md)
+- Added buffered CPU desktop plateaus + pre-cooling environmental shifts ([`beta/0.1.0-beta.3/environment.mjs`](beta/0.1.0-beta.3/environment.mjs)), positive-pressure `RS120 >= Top` floors (`28% / 18% / 20% / 75%`), dedicated `Exhaust · CPU high-temperature hold` (`60%`), faster `2–3 s` cooldown release with asymmetric deceleration (`6 / 13 / 11 %/s`), smooth GPU hysteresis (`0.2 °C / 0 s`), and raised `Radiator · CPU telemetry fallback duty` (`70% -> 100%`).
+- Made `0.1.0-beta.3` (`beta3`) the default workbench profile, added Beta.3 to `/api/profiles` and `Compare betas`, and removed UI finding truncation (`badFindings.slice(0, 5)` and `issues.slice(0, 4)`) so all detected issues and results of all profiles render completely.
+
+## 0.1.0-beta.2 · 2026-11-26
+
+- Added room and dust compensation to the radiator, bottom intake, and pump curves. Rebalanced the GPU airflow between the side and bottom intakes and advanced the radiator's fast CPU response. [Beta.2 profile and setup](beta/0.1.0-beta.2/README.md)
+- Made beta.2 the default workbench profile. The **Room warming and dust** benchmark shows the applied room temperature and dust level for each stage and includes a **Compare betas** shortcut.
 
 ## 0.1.0-beta.1 (profile alpha) · 2026-11-25
 

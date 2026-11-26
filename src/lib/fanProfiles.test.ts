@@ -13,8 +13,8 @@ import {
 const SENSORS: SensorKey[] = ['cpu', 'edge', 'hotspot', 'vram', 'ssd', 'dimm1', 'dimm3'];
 
 describe('FanControl curves and runtime logic', () => {
-  it('enforces continuous proven idle floors across alpha3, alpha4, and beta.1 without zero-coasting startPercent', () => {
-    for (const pid of ['alpha3', 'alpha4', 'profileAlpha'] as const) {
+  it('enforces continuous proven idle floors across alpha3, alpha4, and both beta releases', () => {
+    for (const pid of ['alpha3', 'alpha4', 'profileAlpha', 'beta2', 'beta3', 'stable', 'stableLite'] as const) {
       const p = PROFILES[pid];
       expect(p.controls.radiator.startPercent).toBe(0);
       expect(p.controls.top.startPercent).toBe(0);
@@ -23,15 +23,18 @@ describe('FanControl curves and runtime logic', () => {
       const rt = new FanControlRuntime();
       const idle: SensorReadings = { cpu: 42, edge: 42, hotspot: 45, vram: 45, ssd: 42, dimm1: 40, dimm3: 40 };
       const out = rt.step(p, idle, 1, true);
-      expect(out.radiator).toBeCloseTo(24, 5);
-      expect(out.top).toBeCloseTo(24, 5);
-      expect(out.bottom).toBeCloseTo(18, 5);
+      const expectedFloors = ['beta3', 'stable', 'stableLite'].includes(pid)
+        ? { r: 28, t: 18, b: 20 }
+        : { r: 24, t: 24, b: 18 };
+      expect(out.radiator).toBeCloseTo(expectedFloors.r, 5);
+      expect(out.top).toBeCloseTo(expectedFloors.t, 5);
+      expect(out.bottom).toBeCloseTo(expectedFloors.b, 5);
       expect(out.pump).toBeCloseTo(75, 5);
     }
   });
 
-  it('keeps alpha4 and profile alpha curves monotonically non-decreasing across all sensors', () => {
-    for (const p of [PROFILES.alpha4, PROFILES.profileAlpha]) {
+  it('keeps alpha4 and both beta releases monotonically non-decreasing across all sensors', () => {
+    for (const p of [PROFILES.alpha4, PROFILES.profileAlpha, PROFILES.beta2, PROFILES.beta3, PROFILES.stable, PROFILES.stableLite]) {
       for (const graph of p.curves) {
         if (graph.kind !== 'graph') continue;
         let prev = -Infinity;
@@ -114,16 +117,19 @@ describe('FanControl curves and runtime logic', () => {
       SENSORS.forEach((s, bit) => {
         if ((mask & (1 << bit)) !== 0) readings[s] = null;
       });
-      for (const p of [PROFILES.alpha4, PROFILES.profileAlpha]) {
+      for (const p of [PROFILES.alpha4, PROFILES.profileAlpha, PROFILES.beta2, PROFILES.beta3, PROFILES.stable, PROFILES.stableLite]) {
         const out = new FanControlRuntime().step(p, readings, 1, true);
         if (readings.cpu === null) {
-          expect(out.radiator).toBeGreaterThanOrEqual(70);
-          expect(out.top).toBeGreaterThanOrEqual(65);
+          const radMin = ['beta3', 'stable', 'stableLite'].includes(p.id) ? 100 : 70;
+          const topMin = ['beta3', 'stable', 'stableLite'].includes(p.id) ? 60 : 65;
+          expect(out.radiator).toBeGreaterThanOrEqual(radMin);
+          expect(out.top).toBeGreaterThanOrEqual(topMin);
           expect(out.pump).toBe(100);
         }
         if (readings.edge === null || readings.hotspot === null || readings.vram === null) {
-          expect(out.top).toBeGreaterThanOrEqual(50);
-          expect(out.bottom).toBeGreaterThanOrEqual(50);
+          const gpuMin = ['stable', 'stableLite'].includes(p.id) ? 48 : 50;
+          expect(out.top).toBeGreaterThanOrEqual(gpuMin);
+          expect(out.bottom).toBeGreaterThanOrEqual(gpuMin);
         }
         if (readings.ssd === null) {
           expect(out.top).toBeGreaterThanOrEqual(47);
@@ -132,6 +138,39 @@ describe('FanControl curves and runtime logic', () => {
         if (readings.dimm1 === null || readings.dimm3 === null) expect(out.top).toBeGreaterThanOrEqual(34);
       }
     }
+  });
+
+  it('responds to room warming and dust as separate inputs with the same component temperatures', () => {
+    const readings: SensorReadings = { cpu: 75, edge: 62, hotspot: 77, vram: 66, ssd: 48, dimm1: 47, dimm3: 46 };
+    const runtime = new FanControlRuntime();
+    const clean = { ambientC: 25, dustBuildup: 0 };
+    const warm = { ambientC: 30, dustBuildup: 0 };
+    const dusty = { ambientC: 25, dustBuildup: 0.55 };
+    const beta2 = PROFILES.beta2;
+    const base = runtime.step(beta2, readings, 1, true, clean);
+    expect(runtime.step(beta2, readings, 1, true)).toEqual(base);
+
+    for (const environment of [warm, dusty]) {
+      const adjusted = runtime.step(beta2, readings, 1, true, environment);
+      expect(adjusted.radiator).toBeGreaterThan(base.radiator);
+      expect(adjusted.bottom).toBeGreaterThan(base.bottom);
+      expect(adjusted.top).toBe(base.top);
+      expect(runtime.step(PROFILES.profileAlpha, readings, 1, true, environment))
+        .toEqual(runtime.step(PROFILES.profileAlpha, readings, 1, true, clean));
+    }
+
+    runtime.step(beta2, readings, 1, true, clean);
+    let held = base;
+    for (let second = 0; second < 16; second++) {
+      held = runtime.step(beta2, readings, 1, false, { ...warm, dustBuildup: dusty.dustBuildup });
+    }
+    expect(held.radiator).toBeGreaterThan(base.radiator);
+    expect(held.bottom).toBeGreaterThan(base.bottom);
+    for (let second = 0; second < 30; second++) held = runtime.step(beta2, readings, 1, false, clean);
+    expect(held).toEqual(base);
+
+    const hot = runtime.step(beta2, { ...readings, cpu: 90 }, 1, false, dusty);
+    expect(hot).toMatchObject({ radiator: 100, top: 100, pump: 100 });
   });
 
   it('ignores 3-second CPU spikes up to 86 C while catching harsh soak and emergency holds', () => {
@@ -167,8 +206,12 @@ describe('FanControl curves and runtime logic', () => {
 
   it('matches Adrenalin curve & calibration RPM points accurately', () => {
     expect(ADRENALIN_GPU_CURVE.alpha4[2]).toEqual([77, 33]);
+    expect(ADRENALIN_GPU_CURVE.stable[2]).toEqual([77, 33]);
+    expect(ADRENALIN_GPU_CURVE.stableLite[2]).toEqual([77, 33]);
     expect(gpuCurveDuty('alpha4', 45, true)).toBe(0);
     expect(gpuCurveDuty('alpha4', 77, true)).toBeCloseTo(33, 5);
+    expect(gpuCurveDuty('stable', 86, true)).toBeCloseTo(56, 5);
+    expect(gpuCurveDuty('stableLite', 95, true)).toBeCloseTo(100, 5);
     expect(interpolateCurve(RPM_CALIBRATION.radiator, 24)).toBeCloseTo(507, 5);
     expect(interpolateCurve(RPM_CALIBRATION.bottom, 18)).toBeCloseTo(812, 5);
   });
@@ -180,8 +223,9 @@ describe('FanControl curves and runtime logic', () => {
     const amateurIdle = rt.step(PROFILES.amateur, idle, 1, false);
     // Amateur sets SelectedStart 35 on radiator: low idle demand stalls radiator at 0%
     expect(amateurIdle.radiator).toBe(0);
-    // Amateur's broken partial GPU fallback curve (Hotspot Sensor Present = 0% below 55 C) falsely drives top/bottom to 50% at idle
-    expect(amateurIdle.top).toBe(50);
+    expect(amateurIdle.top).toBe(0);
+    expect(amateurIdle.bottom).toBe(0);
+    expect(amateurIdle.pump).toBe(100);
 
     // Clone profileAlpha with Start=35% / Stop=20% deadband on bottom intake to verify full start/stop hysteresis
     const gated = structuredClone(PROFILES.profileAlpha);

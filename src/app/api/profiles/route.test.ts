@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { PROFILES } from '@/lib/fanProfiles';
 import { GET } from './route';
 
 describe('GET /api/profiles', () => {
-  it('detects beta/0.1.0-beta.1 profile alpha, deeper documentation, and baseline configs', async () => {
+  it('detects both beta releases, deeper documentation, and baseline configs', async () => {
     const response = await GET();
     expect(response.status).toBe(200);
     const body = (await response.json()) as {
@@ -12,6 +13,14 @@ describe('GET /api/profiles', () => {
     };
 
     const ids = new Set(body.profiles.map((p) => p.id));
+    expect(body.profileSources.find((s) => s.relPath === 'stable/1.0.0/fancontrol-b4-matx.json')?.id).toBe('stable');
+    expect(body.profiles.find((p) => p.id === 'stable')).toEqual(PROFILES.stable);
+    expect(body.profileSources.find((s) => s.relPath === 'stable/1.0.0-lite/fancontrol-b4-matx.json')?.id).toBe('stableLite');
+    expect(body.profiles.find((p) => p.id === 'stableLite')).toEqual(PROFILES.stableLite);
+    expect(body.profileSources.find((s) => s.relPath === 'beta/0.1.0-beta.3/fancontrol-b4-matx.json')?.id).toBe('beta3');
+    expect(body.profiles.find((p) => p.id === 'beta3')).toEqual(PROFILES.beta3);
+    expect(body.profileSources.find((s) => s.relPath === 'beta/0.1.0-beta.2/fancontrol-b4-matx.json')?.id).toBe('beta2');
+    expect(body.profiles.find((p) => p.id === 'beta2')).toEqual(PROFILES.beta2);
     expect(ids.has('profileAlpha')).toBe(true);
     expect(ids.has('alpha4')).toBe(true);
     expect(ids.has('alpha3')).toBe(true);

@@ -1,25 +1,26 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getAllProfiles, getProfile, type ProfileDefinition, type ProfileId } from '@/lib/fanProfiles';
-import { WORKLOAD_PRESETS, type CFDMetrics, type SimulationInputs } from '@/lib/physics/cfdSolver';
-import { COOLING_TARGETS, SCORE_TIE_POINTS, type CoolingIssue, type ScoreGrade } from '@/lib/physics/coolingComparison';
+import { getAllProfiles, type ProfileDefinition, type ProfileId } from '@/lib/fanProfiles';
+import { DEFAULT_UNCERTAINTIES, WORKLOAD_PRESETS, type SimulationInputs } from '@/lib/physics/cfdSolver';
+import { COOLING_SCORE_WEIGHTS, COOLING_TARGETS, SCORE_TIE_POINTS, type CoolingIssue, type ScoreGrade } from '@/lib/physics/coolingComparison';
 import { BenchmarkLiveStats, profileShortLabel } from './BenchmarkLiveStats';
+import { BenchmarkConditions, type BenchmarkConditionHandlers } from './BenchmarkConditions';
+import { AIRFLOW_CONTROLS, HARDWARE_FAULT_CONTROLS, SENSOR_FAULT_CONTROLS } from './simulationControls';
 import {
   BENCHMARK_SPEEDS,
   BENCHMARK_SUITES,
+  benchmarkStageEnvironment,
   rankBenchmark,
   stageLabel,
   totalBenchmarkSeconds,
   TRANSITION_SECONDS,
-  type BenchmarkMessage,
-  type BenchmarkProgress,
-  type BenchmarkRequest,
   type BenchmarkResult,
   type BenchmarkSpeed,
   type BenchmarkStage,
   type BenchmarkSuiteId,
 } from '@/lib/physics/benchmark';
+import { BENCHMARK_THREAD_SHARE, createBenchmarkRun, type BenchmarkRunProgress } from '@/lib/physics/benchmarkQueue';
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -28,11 +29,17 @@ import {
   GaugeIcon,
   InfoCircleIcon,
   ShieldCheckIcon,
+  ThermometerIcon,
   VolumeIcon,
   WindIcon,
 } from './Icons';
 
 type ResultTabId = 'overview' | 'badmetrics' | 'stress' | 'stages';
+
+function stageEnvironmentLabel(inputs: SimulationInputs, stage: BenchmarkStage) {
+  const { ambientC, dustBuildup } = benchmarkStageEnvironment(inputs, stage);
+  return `${ambientC} °C room · ${Math.round(dustBuildup * 100)}% dust`;
+}
 
 function deltaC(change: number) {
   const rounded = Number(change.toFixed(1));
@@ -58,19 +65,95 @@ function GradeBadge({ grade }: { grade: ScoreGrade }) {
 
 function BenchmarkResults({
   results,
-  stages,
+  suiteId,
+  inputs,
   speed,
   wallMs,
+  fromCache,
 }: {
   results: BenchmarkResult[];
-  stages: readonly BenchmarkStage[];
+  suiteId: BenchmarkSuiteId;
+  inputs: SimulationInputs;
   speed: BenchmarkSpeed;
   wallMs: number | null;
+  fromCache: boolean;
 }) {
   const [activeTab, setActiveTab] = useState<ResultTabId>('overview');
+  const [copyStatus, setCopyStatus] = useState('');
+  const [manualCopyText, setManualCopyText] = useState('');
+  const { label: suiteLabel, stages } = BENCHMARK_SUITES[suiteId];
   const ranked = useMemo(() => rankBenchmark(results), [results]);
   const winning = ranked.filter((result) => result.rank === 1);
   const bestLabels = winning.map(({ profileId }) => profileShortLabel(profileId)).join(' + ');
+
+  async function copyFullResults(event: React.MouseEvent<HTMLButtonElement>) {
+    const button = event.currentTarget;
+    setCopyStatus('');
+    setManualCopyText('');
+    const report = {
+      title: 'Fan Control Benchmark Results',
+      suite: { id: suiteId, label: suiteLabel },
+      speed,
+      wallTimeMs: wallMs,
+      reusedMatchingBenchmark: fromCache,
+      simulatedSeconds: totalBenchmarkSeconds(stages),
+      workloadSwitchWindowSeconds: TRANSITION_SECONDS,
+      inputs,
+      thermalTargetsC: Object.fromEntries(COOLING_TARGETS.map(([, label, target]) => [label, target])),
+      scoreWeights: COOLING_SCORE_WEIGHTS,
+      winningProfiles: winning.map(({ profileId }) => profileShortLabel(profileId)),
+      profiles: ranked.map(({ profileId, rank, averageScore, grade, subScores, readings, ...metrics }) => ({
+        profileId,
+        profile: profileShortLabel(profileId),
+        scoredResults: { rank, grade, averageScore, subScores },
+        diagnosticMetrics: metrics,
+        stages: readings.map(({ score, subScores, ...telemetry }, index) => {
+          const stage = stages[index];
+          return {
+            stageNumber: index + 1,
+            label: stageLabel(stage),
+            conditions: stage,
+            environment: benchmarkStageEnvironment(inputs, stage),
+            workloadPower: WORKLOAD_PRESETS[stage.workload],
+            scoredResults: { score, subScores },
+            telemetry,
+          };
+        }),
+      })),
+    };
+
+    const reportText = JSON.stringify(report, null, 2);
+    try {
+      await navigator.clipboard.writeText(reportText);
+      setCopyStatus('Full results copied.');
+      return;
+    } catch {
+      // Some browsers disable the Clipboard API on local network HTTP pages.
+    }
+
+    if (!button.isConnected) return;
+    const field = document.createElement('textarea');
+    field.value = reportText;
+    field.readOnly = true;
+    field.style.cssText = 'position: fixed; top: 0; left: 0; opacity: 0; pointer-events: none;';
+    const previousFocus = document.activeElement;
+    let copied = false;
+    try {
+      // The copy field must be inside the modal to receive focus.
+      (button.closest('dialog') ?? document.body).append(field);
+      field.focus({ preventScroll: true });
+      field.select();
+      copied = document.execCommand('copy');
+    } catch {
+      // Show the full report for manual copying if the browser blocks both methods.
+    } finally {
+      field.remove();
+      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
+    }
+
+    if (!copied) setManualCopyText(reportText);
+    setCopyStatus(copied ? 'Full results copied.' : 'Automatic copy failed. Select and copy the results below.');
+  }
 
   const stressStages = useMemo(
     () =>
@@ -80,6 +163,7 @@ function BenchmarkResults({
           stage.category === 'burst' ||
           stage.category === 'sensorFault' ||
           stage.category === 'hardwareFault' ||
+          stage.category === 'ambientStress' ||
           stage.category === 'dustStress',
         ),
     [stages],
@@ -88,7 +172,7 @@ function BenchmarkResults({
   const tabs: Array<{ id: ResultTabId; label: string }> = [
     { id: 'overview', label: 'Overview & Scorecard' },
     { id: 'badmetrics', label: 'All Bad Metrics' },
-    { id: 'stress', label: `Fail Sensors & Dust (${stressStages.length})` },
+    { id: 'stress', label: `Stress Tests (${stressStages.length})` },
     { id: 'stages', label: `Switches & Stages (${stages.length})` },
   ];
 
@@ -108,6 +192,20 @@ function BenchmarkResults({
 
   return (
     <div className="wb-benchmark-results">
+      <div className="wb-benchmark-copy">
+        <button type="button" className="wb-btn" onClick={copyFullResults}>Copy full results</button>
+        <span role="status">{copyStatus}</span>
+      </div>
+      {manualCopyText && (
+        <textarea
+          aria-label="Full benchmark results"
+          readOnly
+          rows={8}
+          style={{ width: '100%' }}
+          value={manualCopyText}
+          onFocus={(event) => event.currentTarget.select()}
+        />
+      )}
       <div className="wb-benchmark-tablist" role="tablist" aria-label="Benchmark report sections">
         {tabs.map((tab, idx) => (
           <button
@@ -139,7 +237,7 @@ function BenchmarkResults({
             <div className="wb-winner-meta">
               <GradeBadge grade={winning[0].grade} />
               <span>{winning[0].averageScore.toFixed(1)} / 100</span>
-              {wallMs !== null && (
+              {fromCache ? <span className="wb-run-time-pill">Reused matching benchmark</span> : wallMs !== null && (
                 <span className="wb-run-time-pill">
                   Completed in {(wallMs / 1000).toFixed(2)} s · {BENCHMARK_SPEEDS[speed].shortLabel}
                 </span>
@@ -194,7 +292,7 @@ function BenchmarkResults({
                     </dd>
                   </div>
                   <div>
-                    <dt>Noise (mean / peak)</dt>
+                    <dt>Noise (equivalent / peak)</dt>
                     <dd>{result.noiseMeanDba.toFixed(1)} / {result.noisePeakDba.toFixed(1)} dBA</dd>
                   </div>
                   <div>
@@ -213,7 +311,7 @@ function BenchmarkResults({
                   <div className="wb-rank-findings">
                     <div className="wb-findings-title">Detected flaws &amp; risks ({result.badFindings.length})</div>
                     <ul className="wb-findings-list">
-                      {result.badFindings.slice(0, 5).map((issue) => (
+                      {result.badFindings.map((issue) => (
                         <IssueRow key={issue.id} issue={issue} />
                       ))}
                     </ul>
@@ -250,7 +348,7 @@ function BenchmarkResults({
                     ['Over thermal targets', (r) => `${r.overTargetSec.toFixed(2)} s`, (r) => r.overTargetSec, true],
                     ['Overshoot severity', (r) => `${r.thermalViolationDegSec.toFixed(1)} °C·s`, (r) => r.thermalViolationDegSec, true],
                     ['Low margin (< 4 °C)', (r) => `${r.lowMarginSec.toFixed(1)} s`, (r) => r.lowMarginSec, true],
-                    ['Mean / peak noise', (r) => `${r.noiseMeanDba.toFixed(1)} / ${r.noisePeakDba.toFixed(1)} dBA`, (r) => r.noiseMeanDba, true],
+                    ['Equivalent / peak noise', (r) => `${r.noiseMeanDba.toFixed(1)} / ${r.noisePeakDba.toFixed(1)} dBA`, (r) => r.noiseMeanDba, true],
                     ['Cooling efficiency', (r) => `${r.efficiency?.toFixed(1) ?? '—'} J/J`, (r) => r.efficiency ?? 0, false],
                     ['Internal dust ingress', (r) => `${r.dustIngressMg.toFixed(3)} mg`, (r) => r.dustIngressMg, true],
                     ['Unfiltered dust air', (r) => `${r.unfilteredIntakeCfmMean.toFixed(2)} CFM`, (r) => r.unfilteredIntakeCfmMean, true],
@@ -288,9 +386,9 @@ function BenchmarkResults({
 
       {activeTab === 'stress' && (
         <section id="wb-bench-panel-stress" role="tabpanel" aria-labelledby="wb-bench-tab-stress">
-          <h3>Fail Sensors, Micro-Bursts, Fan Stall &amp; Dust Stress</h3>
+          <h3>Stress test results</h3>
           {stressStages.length === 0 ? (
-            <p className="wb-empty-note">The selected suite ran clean workloads only. Run the <strong>Full diagnostic suite</strong> or <strong>Fail sensors, dust &amp; fault stress</strong> suite to evaluate sensor failures and dust buildup.</p>
+            <p className="wb-empty-note">Select <strong>Room warming and dust</strong> to compare environmental changes or <strong>Full diagnostic suite</strong> to test faults.</p>
           ) : (
             <div className="wb-stress-grid">
               {stressStages.map(({ stage, index }) => {
@@ -303,12 +401,13 @@ function BenchmarkResults({
                         <span className="wb-stage-cat" data-cat={stage.category ?? 'baseline'}>
                           {stage.category === 'sensorFault' ? <><FaultIcon size={12} /> Fail Sensor</>
                             : stage.category === 'dustStress' ? <><DustIcon size={12} /> Dust Buildup</>
+                            : stage.category === 'ambientStress' ? <><ThermometerIcon size={12} /> Room Warming</>
                             : stage.category === 'hardwareFault' ? <><AlertTriangleIcon size={12} /> Hardware Fault</>
                             : <><ActivityIcon size={12} /> Transient Burst</>}
                         </span>
                         <h4>{stageLabel(stage)}</h4>
                       </div>
-                      <span>{stage.seconds} s</span>
+                      <span>{stage.seconds} s · {stageEnvironmentLabel(inputs, stage)}</span>
                     </header>
                     <div className="wb-benchmark-table-wrap">
                       <table className="wb-benchmark-table">
@@ -331,7 +430,9 @@ function BenchmarkResults({
                                   : 'Safe fallback'
                                 : stage.category === 'dustStress'
                                   ? `${reading.dustIngressMg.toFixed(3)} mg dust`
-                                  : `${reading.backflowCfmMean.toFixed(1)} CFM backflow`;
+                                  : stage.category === 'ambientStress'
+                                    ? `${reading.hotspotTailC.toFixed(1)} °C GPU hotspot at tail`
+                                    : `${reading.backflowCfmMean.toFixed(1)} CFM backflow`;
                             return (
                               <tr key={profileId}>
                                 <th scope="row">{profileShortLabel(profileId)}</th>
@@ -407,18 +508,17 @@ function BenchmarkResults({
           </div>
 
           <h3>Full per-stage telemetry</h3>
-          <p>Expand any stage to inspect all 7 sensor peaks, noise, dust ingress, hunting reversals, and sub-scores.</p>
           {stages.map((stage, index) => {
             const profiles = ranked.map((result) => ({ ...result, ...result.readings[index] }))
               .sort((a, b) => a.overTargetSec - b.overTargetSec || b.score - a.score);
             const best = profiles.filter((value) => value.overTargetSec === profiles[0].overTargetSec
               && profiles[0].score - value.score < SCORE_TIE_POINTS);
             return (
-              <details className="wb-benchmark-stage" key={index}>
-                <summary>
-                  <span>{index + 1}. {stageLabel(stage)} · {stage.seconds}s</span>
+              <section className="wb-benchmark-stage" key={index}>
+                <header className="wb-benchmark-stage-heading">
+                  <h4>{index + 1}. {stageLabel(stage)} · {stage.seconds} s · {stageEnvironmentLabel(inputs, stage)}</h4>
                   <strong>{best.map(({ profileId }) => profileShortLabel(profileId)).join(' + ')}</strong>
-                </summary>
+                </header>
                 <div className="wb-benchmark-table-wrap" role="region" aria-label={stageLabel(stage)} tabIndex={0}>
                   <table className="wb-benchmark-table">
                     <thead>
@@ -453,7 +553,7 @@ function BenchmarkResults({
                     </tbody>
                   </table>
                 </div>
-              </details>
+              </section>
             );
           })}
         </section>
@@ -462,186 +562,115 @@ function BenchmarkResults({
   );
 }
 
+function profileCategory({ id, label }: ProfileDefinition) {
+  if (id === 'stable' || id === 'stableLite' || /^1\.\d+\.\d+/i.test(label)) return 'Stable releases';
+  if (id === 'main') return 'Baseline';
+  if (['average', 'basic', 'amateur'].includes(id)) return 'Curve presets';
+  if (/^\d+\.\d+\.\d+-(alpha|beta)\b/i.test(label)) return 'Pre-release versions';
+  return 'Other profiles';
+}
+
+const profileCategories = ['Stable releases', 'Pre-release versions', 'Baseline', 'Curve presets', 'Other profiles'];
+
 export function BenchmarkDialog({
   inputs,
   profiles,
   onOpenChange,
-  onDustChange,
+  ...conditionHandlers
 }: {
   inputs: SimulationInputs;
   profiles?: ProfileDefinition[];
   onOpenChange: (open: boolean) => void;
-  onDustChange?: (dust: number) => void;
-}) {
+} & BenchmarkConditionHandlers) {
   const available = useMemo(() => profiles ?? getAllProfiles(), [profiles]);
   const availableIds = useMemo(() => available.map((p) => p.id), [available]);
+  const stableIds = availableIds.filter((id) => id === 'stable' || id === 'stableLite' || id === 'beta3');
+  const betaIds = availableIds.filter((id) => id === 'beta3' || id === 'beta2' || id === 'profileAlpha');
   const dialogRef = useRef<HTMLDialogElement>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
-  const workersRef = useRef<Worker[]>([]);
-  const runTokenRef = useRef(0);
+  const runRef = useRef<ReturnType<typeof createBenchmarkRun> | null>(null);
+  const lastReportRef = useRef<{ key: string; results: BenchmarkResult[] } | null>(null);
 
-  const [selected, setSelected] = useState<ProfileId[]>(availableIds);
+  const [selection, setSelection] = useState<ProfileId[] | null>(null);
+  const selected = selection?.filter((id) => availableIds.includes(id)) ?? availableIds;
   const [suiteId, setSuiteId] = useState<BenchmarkSuiteId>('full');
   const [speed, setSpeed] = useState<BenchmarkSpeed>('4x');
-  const [progress, setProgress] = useState<BenchmarkProgress | null>(null);
+  const [progress, setProgress] = useState<BenchmarkRunProgress | null>(null);
   const [results, setResults] = useState<BenchmarkResult[] | null>(null);
   const [runInputs, setRunInputs] = useState<SimulationInputs | null>(null);
   const [runSuiteId, setRunSuiteId] = useState<BenchmarkSuiteId>('full');
   const [runSpeed, setRunSpeed] = useState<BenchmarkSpeed>('4x');
   const [wallMs, setWallMs] = useState<number | null>(null);
-  const [workerThreads, setWorkerThreads] = useState(1);
+  const [fromCache, setFromCache] = useState(false);
   const [message, setMessage] = useState('');
 
-  useEffect(() => {
-    setSelected((prev) => {
-      const valid = prev.filter((id) => availableIds.includes(id));
-      const added = availableIds.filter((id) => !valid.includes(id));
-      return added.length ? [...valid, ...added] : valid;
-    });
-  }, [availableIds]);
-
-  const stopWorkers = () => {
-    runTokenRef.current++;
-    for (const worker of workersRef.current) worker.terminate();
-    workersRef.current = [];
+  function stopRun() {
+    runRef.current?.cancel();
+    runRef.current = null;
     setProgress(null);
-  };
+  }
 
-  useEffect(() => stopWorkers, []);
+  useEffect(() => () => {
+    runRef.current?.cancel();
+    runRef.current = null;
+  }, []);
 
   function start() {
-    if (workersRef.current.length > 0 || selected.length < 2) return;
-    const token = ++runTokenRef.current;
-    const activeSuite = suiteId;
-    const activeSpeed = speed;
-    const suiteStages = BENCHMARK_SUITES[activeSuite].stages;
-    const totalSec = totalBenchmarkSeconds(suiteStages);
+    if (runRef.current) return;
+    const runProfiles = available.filter(({ id }) => selected.includes(id));
+    if (runProfiles.length < 2) return;
+
+    const { ambientC, gpuZeroRpm, uncertainties, faults } = inputs;
+    const cacheKey = JSON.stringify([suiteId, ambientC, gpuZeroRpm, uncertainties, faults, runProfiles]);
+    const cached = lastReportRef.current;
+    const useCached = speed === 'instant' && cached?.key === cacheKey;
+    const startedAt = performance.now();
 
     setMessage('');
-    setResults(null);
-    setWallMs(null);
     setRunInputs(inputs);
-    setRunSuiteId(activeSuite);
-    setRunSpeed(activeSpeed);
-
-    const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
-    const poolSize = Math.min(selected.length, Math.max(1, Math.min(8, cores)));
-    setWorkerThreads(poolSize);
-
-    const buckets: ProfileId[][] = Array.from({ length: poolSize }, () => []);
-    selected.forEach((id, idx) => buckets[idx % poolSize].push(id));
-
-    const startedAt = performance.now();
-    const profileProgress = new Map<ProfileId, { elapsedSec: number; stage: number; stageElapsedSec: number; metrics: CFDMetrics | null }>(
-      selected.map((id) => [id, { elapsedSec: 0, stage: 0, stageElapsedSec: 0, metrics: null }]),
-    );
-    const completedResults = new Map<ProfileId, BenchmarkResult>();
-
-    setProgress({
-      elapsedSec: 0,
-      totalSec,
-      stage: 0,
-      stageCount: suiteStages.length,
-      stageElapsedSec: 0,
-      samples: [],
-    });
-
-    const emitMergedProgress = () => {
-      let elapsedSum = 0;
-      let minStage = suiteStages.length - 1;
-      let minStageElapsed = 0;
-      const samples: Array<{ profileId: ProfileId; metrics: CFDMetrics }> = [];
-      for (const id of selected) {
-        const entry = profileProgress.get(id)!;
-        elapsedSum += entry.elapsedSec;
-        if (entry.stage < minStage) {
-          minStage = entry.stage;
-          minStageElapsed = entry.stageElapsedSec;
-        } else if (entry.stage === minStage) {
-          minStageElapsed = Math.max(minStageElapsed, entry.stageElapsedSec);
-        }
-        if (entry.metrics) samples.push({ profileId: id, metrics: entry.metrics });
-      }
-      setProgress({
-        elapsedSec: elapsedSum / selected.length,
-        totalSec,
-        stage: minStage,
-        stageCount: suiteStages.length,
-        stageElapsedSec: minStageElapsed,
-        samples,
-      });
-    };
-
-    const spawned: Worker[] = [];
-    try {
-      for (const bucket of buckets) {
-        const worker = new Worker(new URL('../lib/physics/benchmark.worker.ts', import.meta.url));
-        spawned.push(worker);
-        worker.onmessage = ({ data }: MessageEvent<BenchmarkMessage>) => {
-          if (runTokenRef.current !== token) return;
-          if (data.kind === 'progress') {
-            for (const sample of data.samples) {
-              profileProgress.set(sample.profileId, {
-                elapsedSec: data.elapsedSec,
-                stage: data.stage,
-                stageElapsedSec: data.stageElapsedSec,
-                metrics: sample.metrics,
-              });
-            }
-            emitMergedProgress();
-          } else if (data.kind === 'complete') {
-            for (const res of data.results) {
-              completedResults.set(res.profileId, res);
-              const prev = profileProgress.get(res.profileId);
-              profileProgress.set(res.profileId, {
-                elapsedSec: totalSec,
-                stage: suiteStages.length - 1,
-                stageElapsedSec: suiteStages[suiteStages.length - 1].seconds,
-                metrics: prev?.metrics ?? null,
-              });
-            }
-            if (completedResults.size === selected.length) {
-              const ordered = selected.map((id) => completedResults.get(id)!);
-              stopWorkers();
-              setWallMs(performance.now() - startedAt);
-              setResults(ordered);
-            } else {
-              emitMergedProgress();
-            }
-          } else {
-            stopWorkers();
-            setMessage(data.message);
-          }
-        };
-        worker.onerror = () => {
-          if (runTokenRef.current !== token) return;
-          stopWorkers();
-          setMessage('A benchmark worker stopped unexpectedly.');
-        };
-        worker.postMessage({
-          inputs,
-          profiles: bucket,
-          customProfiles: available,
-          suiteId: activeSuite,
-          speed: activeSpeed,
-        } satisfies BenchmarkRequest);
-      }
-      workersRef.current = spawned;
-    } catch {
-      for (const worker of spawned) worker.terminate();
-      stopWorkers();
-      setMessage('The benchmark worker could not start.');
+    setRunSuiteId(suiteId);
+    setRunSpeed(speed);
+    setFromCache(useCached);
+    setWallMs(null);
+    if (useCached) {
+      setResults(cached.results);
+      return;
     }
+
+    setResults(null);
+    const run = createBenchmarkRun({
+      request: {
+        inputs,
+        profiles: runProfiles.map(({ id }) => id),
+        customProfiles: runProfiles,
+        suiteId,
+        speed,
+      },
+      logicalProcessors: navigator.hardwareConcurrency,
+      createWorker: () => new Worker(new URL('../lib/physics/benchmark.worker.ts', import.meta.url)),
+      onProgress: setProgress,
+      onComplete: (results) => {
+        lastReportRef.current = { key: cacheKey, results };
+        stopRun();
+        setMessage('');
+        setWallMs(performance.now() - startedAt);
+        setResults(results);
+      },
+      onFallback: () => setMessage('A benchmark worker stopped. Continuing with one worker.'),
+      onError: (message) => {
+        stopRun();
+        setMessage(message);
+      },
+    });
+    runRef.current = run;
+    run.start();
   }
 
   const suiteMeta = BENCHMARK_SUITES[suiteId];
   const suiteTotalSec = totalBenchmarkSeconds(suiteMeta.stages);
   const activeStages = BENCHMARK_SUITES[progress ? runSuiteId : suiteId].stages;
   const percent = progress ? Math.min(100, Math.floor((progress.elapsedSec / Math.max(1, progress.totalSec)) * 100)) : 0;
-  const currentStage = progress ? activeStages[progress.stage] : null;
-  const currentLoad = currentStage ? WORKLOAD_PRESETS[currentStage.workload] : null;
   const running = progress !== null;
-  const dustPct = Math.round((inputs.uncertainties.dustBuildup ?? 0) * 100);
 
   return (
     <>
@@ -661,6 +690,10 @@ export function BenchmarkDialog({
         ref={dialogRef}
         aria-labelledby="wb-benchmark-title"
         onClose={() => {
+          if (runRef.current) {
+            stopRun();
+            setMessage('Benchmark canceled.');
+          }
           onOpenChange(false);
           openerRef.current?.focus();
         }}
@@ -696,8 +729,8 @@ export function BenchmarkDialog({
               </div>
 
               <div className="wb-setup-block">
-                <span className="wb-setup-label">Simulation speed (multi-core)</span>
-                <div className="wb-segmented" role="group" aria-label="Simulation speed">
+                <span className="wb-setup-label">Benchmark pace</span>
+                <div className="wb-segmented" role="group" aria-label="Benchmark pace">
                   {(Object.keys(BENCHMARK_SPEEDS) as BenchmarkSpeed[]).map((sp) => (
                     <button
                       key={sp}
@@ -711,53 +744,60 @@ export function BenchmarkDialog({
                     </button>
                   ))}
                 </div>
-                <p className="wb-setup-hint">{BENCHMARK_SPEEDS[speed].note}</p>
+                <p className="wb-setup-hint">
+                  {BENCHMARK_SPEEDS[speed].note} Up to {BENCHMARK_THREAD_SHARE * 100}% of logical threads, one worker per profile.
+                </p>
               </div>
             </div>
+
+            <BenchmarkConditions inputs={inputs} disabled={running} {...conditionHandlers} />
+            {['stable', 'stableLite', 'beta3', 'beta2'].some((id) => selected.includes(id)) && (
+              <p className="wb-setup-hint">Stable, Stable Lite, Beta.3, and Beta.2 use the simulated room temperature and configured dust estimate to adjust their compensated intake and pump curves, alongside the paired RX 9070 GRE AMD Adrenalin curve.</p>
+            )}
 
             <div className="wb-benchmark-controls">
               <fieldset disabled={running}>
                 <legend>
                   <span>Select profiles ({selected.length}/{availableIds.length})</span>
                   <span className="wb-legend-actions">
-                    <button type="button" className="wb-link-btn" onClick={() => setSelected(availableIds)}>All</button>
-                    <button type="button" className="wb-link-btn" onClick={() => setSelected(availableIds.slice(0, 2))}>Top 2</button>
+                    <button type="button" className="wb-link-btn" onClick={() => setSelection(null)}>All</button>
+                    {stableIds.length >= 2 && (
+                      <button type="button" className="wb-link-btn" onClick={() => setSelection(stableIds)}>Compare stable</button>
+                    )}
+                    {betaIds.length >= 2 && (
+                      <button type="button" className="wb-link-btn" onClick={() => setSelection(betaIds)}>Compare betas</button>
+                    )}
                   </span>
                 </legend>
-                {availableIds.map((profileId) => (
-                  <label key={profileId} className={selected.includes(profileId) ? 'checked' : undefined}>
-                    <input
-                      type="checkbox"
-                      checked={selected.includes(profileId)}
-                      onChange={(event) => setSelected((previous) =>
-                        event.target.checked ? [...previous, profileId] : previous.filter((id) => id !== profileId))}
-                    />
-                    {getProfile(profileId).label}
-                  </label>
-                ))}
+                {profileCategories.map((category) => {
+                  const group = available.filter((profile) => profileCategory(profile) === category);
+                  if (!group.length) return null;
+
+                  return (
+                    <div className="wb-benchmark-profile-group" role="group" aria-label={category} key={category}>
+                      <div className="wb-benchmark-profile-heading" aria-hidden="true">{category}</div>
+                      {group.map(({ id, label }) => (
+                        <label key={id} className={selected.includes(id) ? 'checked' : undefined}>
+                          <input
+                            type="checkbox"
+                            checked={selected.includes(id)}
+                            onChange={(event) => setSelection(event.target.checked
+                              ? [...selected, id] : selected.filter((value) => value !== id))}
+                          />
+                          {label}
+                        </label>
+                      ))}
+                    </div>
+                  );
+                })}
               </fieldset>
 
               <div className="wb-benchmark-actions">
-                {onDustChange && (
-                  <label className="wb-bench-dust-control">
-                    <span>Base dust: <strong>{dustPct}%</strong></span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={5}
-                      disabled={running}
-                      value={dustPct}
-                      aria-label="Base dust buildup percentage"
-                      onChange={(e) => onDustChange(Number(e.target.value) / 100)}
-                    />
-                  </label>
-                )}
                 {running ? (
                   <button
                     className="wb-btn danger active"
                     onClick={() => {
-                      stopWorkers();
+                      stopRun();
                       setMessage('Benchmark canceled.');
                     }}
                   >
@@ -774,23 +814,30 @@ export function BenchmarkDialog({
             </div>
           </div>
 
-          {progress && currentStage && currentLoad && (
+          {progress && (
             <div className="wb-benchmark-progress">
               <label htmlFor="wb-benchmark-progress">
                 <span>
-                  <WindIcon size={14} /> <strong>{stageLabel(currentStage)}</strong>
+                  <WindIcon size={14} /> <strong>{progress.completedCount}/{progress.profileCount} profiles complete</strong>
                 </span>
                 <span>
-                  {progress.elapsedSec.toFixed(0)} / {progress.totalSec} s · {percent}% · {workerThreads} worker{workerThreads > 1 ? 's' : ''}
+                  {percent}% · {progress.active.length} worker{progress.active.length === 1 ? '' : 's'}
                 </span>
               </label>
               <progress id="wb-benchmark-progress" value={progress.elapsedSec} max={progress.totalSec} />
-              <div className="wb-benchmark-stage-status">
-                Stage {progress.stage + 1}/{progress.stageCount} · {progress.stageElapsedSec.toFixed(0)}/{currentStage.seconds} s
-                {' · '}CPU {currentLoad.cpuWatts + (runInputs?.faults.burstActive ? 42 : 0)} W · GPU {currentLoad.gpuWatts} W
-                {currentStage.dustBuildup ? ` · Dust ${Math.round(currentStage.dustBuildup * 100)}%` : ''}
-                {currentStage.faults ? ' · Fault injected' : ''}
-              </div>
+              {progress.active.map((job) => {
+                const stage = activeStages[job.stage];
+                const load = WORKLOAD_PRESETS[stage.workload];
+                return (
+                  <div className="wb-benchmark-stage-status" key={job.profileId}>
+                    <strong>{profileShortLabel(job.profileId)} · {stageLabel(stage)}</strong>
+                    {' · '}Stage {job.stage + 1}/{job.stageCount} · {job.stageElapsedSec.toFixed(0)}/{stage.seconds} s
+                    {' · '}CPU {load.cpuWatts + (runInputs?.faults.burstActive ? 42 : 0)} W · GPU {load.gpuWatts} W
+                    {' · '}{stageEnvironmentLabel(runInputs ?? inputs, stage)}
+                    {stage.faults ? ' · Fault injected' : ''}
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -798,20 +845,27 @@ export function BenchmarkDialog({
 
           {(progress || results) && runInputs && (
             <p className="wb-benchmark-settings">
-              Conditions: Room {runInputs.ambientC} °C · Base dust {Math.round((runInputs.uncertainties.dustBuildup ?? 0) * 100)}% ·
+              Room {runInputs.ambientC} °C · Base dust {Math.round((runInputs.uncertainties.dustBuildup ?? 0) * 100)}% ·
               GPU Zero RPM {runInputs.gpuZeroRpm ? 'on' : 'off'} · Speed {BENCHMARK_SPEEDS[runSpeed].shortLabel}
-              {Object.values(runInputs.faults).some(Boolean) ? ' · Workbench faults active' : ''}
+              {AIRFLOW_CONTROLS.filter(({ key }) => runInputs.uncertainties[key] !== DEFAULT_UNCERTAINTIES[key]).map(({ key, label }) => (
+                <span key={key}> · {label} {runInputs.uncertainties[key].toFixed(2)}×</span>
+              ))}
+              {[...SENSOR_FAULT_CONTROLS, ...HARDWARE_FAULT_CONTROLS].filter(([key]) => runInputs.faults[key]).map(([key, label]) => (
+                <span key={key}> · {label}</span>
+              ))}
             </p>
           )}
 
-          {progress && runInputs && progress.samples.length > 0 && (
-            <BenchmarkLiveStats samples={progress.samples} ambientC={runInputs.ambientC} />
+          {progress && runInputs && (
+            <BenchmarkLiveStats
+              profiles={progress.telemetry}
+              stages={activeStages}
+              inputs={runInputs}
+            />
           )}
 
-          <details className="wb-benchmark-stage">
-            <summary>
-              <span><VolumeIcon size={14} /> Scoring rubric &amp; stage sequence ({activeStages.length} stages)</span>
-            </summary>
+          <section className="wb-benchmark-stage">
+            <h3 className="wb-benchmark-stage-heading"><VolumeIcon size={14} /> Scoring rubric &amp; stage sequence ({activeStages.length} stages)</h3>
             <ol>
               {activeStages.map((stage, index) => {
                 const workload = WORKLOAD_PRESETS[stage.workload];
@@ -819,27 +873,28 @@ export function BenchmarkDialog({
                   <li key={index}>
                     <strong>{stageLabel(stage)}</strong> · {stage.seconds}s · CPU {workload.cpuWatts} W / GPU {workload.gpuWatts} W
                     {stage.burstPattern ? ' · 3 s +42 W pulses' : ''}
-                    {stage.dustBuildup ? ` · ${Math.round(stage.dustBuildup * 100)}% dust` : ''}
-                    {stage.ambientDeltaC ? ` · +${stage.ambientDeltaC}°C room` : ''}
+                    {' · '}{stageEnvironmentLabel(progress && runInputs ? runInputs : inputs, stage)}
                     {stage.faults ? ` · Faults: ${Object.keys(stage.faults).join(', ')}` : ''}
                   </li>
                 );
               })}
             </ol>
             <p>
-              <strong>Ranking:</strong> Profiles with zero time over thermal targets ({COOLING_TARGETS.map(([, l, t]) => `${l} ${t}°C`).join(', ')}) rank first; next is overall multi-axis score (0–100).
+              <strong>Ranking</strong> starts with safe fallback and fan operation, then shorter and smaller thermal overruns, then the overall score. Thermal targets are {COOLING_TARGETS.map(([, l, t]) => `${l} ${t} °C`).join(', ')}.
             </p>
             <p>
-              <strong>Overall Score (0–100):</strong> 42% Thermal Protection (worst + RMS across all 7 sensors + coolant + tight-margin penalty) + 24% Acoustics &amp; Power (dBA log bank model + W) + 20% Airflow &amp; Dust Hygiene (unfiltered negative-pressure dust ingress, GPU hot-air recirculation, stagnant pockets, backflow, bypass) + 14% Control Stability (fan hunting reversals, RPM jitter, Zero-RPM chassis stalls, micro-burst overreaction, cooldown soak, unsafe sensor fallbacks).
+              <strong>Overall score</strong> weights each stage by its duration. The four sub-scores contribute {COOLING_SCORE_WEIGHTS.thermal * 100}% thermal protection, {COOLING_SCORE_WEIGHTS.acousticPower * 100}% acoustics and power, {COOLING_SCORE_WEIGHTS.airflowDust * 100}% airflow and dust, and {COOLING_SCORE_WEIGHTS.stability * 100}% control stability before deductions.
             </p>
-          </details>
+          </section>
 
-          {results && (
+          {results && runInputs && (
             <BenchmarkResults
               results={results}
-              stages={BENCHMARK_SUITES[runSuiteId].stages}
+              suiteId={runSuiteId}
+              inputs={runInputs}
               speed={runSpeed}
               wallMs={wallMs}
+              fromCache={fromCache}
             />
           )}
         </div>
