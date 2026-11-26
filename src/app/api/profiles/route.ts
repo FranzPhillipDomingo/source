@@ -19,6 +19,10 @@ interface DetectedProfileMeta {
 }
 
 const CANONICAL_PROFILES: Record<string, { id: string; label: string }> = {
+  'stable/1.0.0.2/fancontrol-b4-matx.json': { id: 'stable1002', label: '1.0.0.2' },
+  'stable/1.0.0.2-lite/fancontrol-b4-matx.json': { id: 'stable1002Lite', label: '1.0.0.2-lite' },
+  'stable/1.0.0.1/fancontrol-b4-matx.json': { id: 'stable1001', label: '1.0.0.1' },
+  'stable/1.0.0.1-lite/fancontrol-b4-matx.json': { id: 'stable1001Lite', label: '1.0.0.1-lite' },
   'stable/1.0.0/fancontrol-b4-matx.json': { id: 'stable', label: '1.0.0' },
   'stable/1.0.0-lite/fancontrol-b4-matx.json': { id: 'stableLite', label: '1.0.0-lite' },
   'beta/0.1.0-beta.3/fancontrol-b4-matx.json': { id: 'beta3', label: '0.1.0-beta.3' },

@@ -33,7 +33,7 @@ export type BenchmarkStageCategory =
   | 'ambientStress'
   | 'dustStress';
 
-export type BenchmarkSuiteId = 'full' | 'standard' | 'stress' | 'environment';
+export type BenchmarkSuiteId = 'full' | 'standard' | 'gaming1080p' | 'stress' | 'environment';
 
 export interface BenchmarkStage {
   workload: WorkloadPresetId;
@@ -94,13 +94,24 @@ export const ENVIRONMENT_BENCHMARK_STAGES: readonly BenchmarkStage[] = [
 export const BENCHMARK_SUITES: Record<BenchmarkSuiteId, { label: string; description: string; stages: readonly BenchmarkStage[] }> = {
   full: {
     label: 'Full diagnostic suite',
-    description: 'All 7 workloads, 3 s CPU micro-bursts, 3 fail-sensor tests, top fan stall, and 55% dust stress.',
+    description: 'General thermal workloads, 3 s CPU micro-bursts, 3 fail-sensor tests, top fan stall, and 55% dust stress.',
     stages: BENCHMARK_STAGES,
   },
   standard: {
     label: 'Clean thermal workloads',
     description: '9-stage thermal, acoustic, and cooldown sweep under current room/filter settings.',
     stages: STANDARD_BENCHMARK_STAGES,
+  },
+  gaming1080p: {
+    label: '1080p games',
+    description: 'Compare fan profiles across Dota 2, Valorant, and Escape from Tarkov using estimated CPU and GPU loads.',
+    stages: [
+      { workload: 'idle', seconds: 20, category: 'baseline' },
+      { workload: 'valorant', seconds: 35, category: 'gaming' },
+      { workload: 'dota2', seconds: 35, category: 'gaming' },
+      { workload: 'tarkov', seconds: 35, category: 'gaming' },
+      { workload: 'idle', seconds: 30, category: 'cooldown', label: 'Cooldown after gaming' },
+    ],
   },
   environment: {
     label: 'Room warming and dust',

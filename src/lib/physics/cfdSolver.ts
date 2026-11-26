@@ -32,7 +32,9 @@ const FACE_AREA = GRID_DX ** 2;
 const AIR_KINEMATIC_VISCOSITY = 1.55e-5;
 const CONTROLLER_INTERVAL = 1; // Fan Control PWM slew is per update.
 
-export type WorkloadPresetId = 'idle' | 'light' | 'gpu' | 'cpu' | 'gaming' | 'gaming4k' | 'combined';
+export type WorkloadPresetId =
+  | 'idle' | 'light' | 'gpu' | 'cpu' | 'gaming' | 'gaming4k' | 'combined'
+  | 'dota2' | 'valorant' | 'tarkov';
 
 export interface PhysicsUncertainties {
   hoseObstruction: number; // 0.25..2.0 (1.0 nominal)
@@ -164,6 +166,24 @@ export const WORKLOAD_PRESETS: Record<
     cpuWatts: 72,
     gpuWatts: 270,
     note: 'GPU-heavy gaming scenario with an estimated 270 W GPU load.',
+  },
+  dota2: {
+    label: '1080p Dota 2',
+    cpuWatts: 65,
+    gpuWatts: 110,
+    note: 'Simulated teamfight with a moderate GPU load.',
+  },
+  valorant: {
+    label: '1080p Valorant',
+    cpuWatts: 55,
+    gpuWatts: 75,
+    note: 'Simulated high-refresh competitive play with a light GPU load.',
+  },
+  tarkov: {
+    label: '1080p Escape from Tarkov',
+    cpuWatts: 80,
+    gpuWatts: 165,
+    note: 'Simulated raid with a heavier CPU and GPU load.',
   },
   combined: {
     label: 'Combined torture',

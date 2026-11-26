@@ -7,7 +7,7 @@ import { getProfile, type BuiltinProfileId, type ProfileId } from '@/lib/fanProf
 import { AlertTriangleIcon, ShieldCheckIcon } from './Icons';
 
 export const BENCHMARK_PROFILE_LABELS: Record<BuiltinProfileId, string> = {
-  stable: 'Stable', stableLite: 'Stable Lite',
+  stable: 'Stable', stableLite: 'Stable Lite', stableLitePumpTest: 'Lite Pump Test',
   beta3: 'Beta.3', beta2: 'Beta.2', profileAlpha: 'Beta.1 · alpha', alpha4: 'Alpha 4', alpha3: 'Alpha 3', main: 'Baseline',
   average: 'Intermediate', basic: 'Basic', amateur: 'Amateur',
 };

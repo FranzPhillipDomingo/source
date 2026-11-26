@@ -6,7 +6,7 @@ import { SimulationRun } from './simulationRun';
 import { RoomSmoke, SmokeTracers } from './smokeTracers';
 import { coolingPerformance, preferredProfile } from './coolingComparison';
 import {
-  BENCHMARK_SPEEDS, BENCHMARK_STAGES, benchmarkSteps, rankBenchmark, runBenchmark,
+  BENCHMARK_SPEEDS, BENCHMARK_STAGES, BENCHMARK_SUITES, benchmarkSteps, rankBenchmark, runBenchmark,
   type BenchmarkProgress, type BenchmarkSolverState, type BenchmarkSpeed,
 } from './benchmark';
 import { BOTTOM_FAN_CENTERS, TABLE_Y_MM, buildCaseGeometry } from '@/lib/caseGeometry';
@@ -31,7 +31,7 @@ function makeInputs(overrides?: Partial<SimulationInputs>): SimulationInputs {
 }
 
 describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
-  it('benchmarks every preset and carries each profile temperature into the workload switch', () => {
+  it('benchmarks general workloads and carries each profile temperature into the workload switch', () => {
     expect(new Set(BENCHMARK_STAGES.map((stage) => stage.workload))).toEqual(
       new Set(['idle', 'light', 'gaming', 'gaming4k', 'combined', 'cpu', 'gpu']),
     );
@@ -60,6 +60,21 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     ])[0].profileId).toBe('main');
     expect(rankBenchmark(results.map((result) => ({ ...result, overTargetSec: 0, averageScore: 60 })))
       .map(({ rank }) => rank)).toEqual([1, 1]);
+  });
+  it('applies distinct game loads and returns to idle in the 1080p suite', () => {
+    const stages = BENCHMARK_SUITES.gaming1080p.stages.map((stage) => ({ ...stage, seconds: 0.25 }));
+    const inputWatts: number[] = [];
+    const results = runBenchmark({ inputs: makeInputs(), profiles: ['alpha4'] }, ({ samples }) => {
+      if (samples.length) inputWatts.push(samples[0].metrics.heatBalance.inputW);
+    }, stages);
+
+    expect(stages.map(({ workload }) => workload)).toEqual(['idle', 'valorant', 'dota2', 'tarkov', 'idle']);
+    expect(results[0].readings).toHaveLength(stages.length);
+    const [idle, valorant, dota2, tarkov, cooldown] = inputWatts;
+    expect(valorant).toBeGreaterThan(idle);
+    expect(dota2).toBeGreaterThan(valorant);
+    expect(tarkov).toBeGreaterThan(dota2);
+    expect(cooldown).toBeCloseTo(idle);
   });
   it('keeps the bottom fans touching with the specified rear overhang and front clearance', () => {
     const { bottom, case: chassis, side: radiator } = buildCaseGeometry().obj;
