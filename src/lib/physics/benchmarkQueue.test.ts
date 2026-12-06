@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { benchmarkMaxWorkers, benchmarkWorkerLimit, benchmarkWorkerOptions, createBenchmarkRun, type BenchmarkRunProgress } from './benchmarkQueue';
-import { STANDARD_BENCHMARK_STAGES, totalBenchmarkSeconds, type BenchmarkMessage, type BenchmarkProgress, type BenchmarkRequest, type BenchmarkResult } from './benchmark';
+import { BENCHMARK_SUITES, partitionBenchmarkScenarios, STANDARD_BENCHMARK_STAGES, totalBenchmarkSeconds, type BenchmarkMessage, type BenchmarkProgress, type BenchmarkReading, type BenchmarkRequest, type BenchmarkResult } from './benchmark';
 import { DEFAULT_UNCERTAINTIES, type CFDMetrics } from './cfdSolver';
 
 const request: BenchmarkRequest = {
@@ -63,19 +63,43 @@ function setup({ createWorker, logicalProcessors = 4, profiles = request.profile
   const send = (index: number, data: BenchmarkMessage) => {
     workers[index].onmessage?.call(workers[index] as unknown as Worker, { data } as MessageEvent);
   };
+  const stageCount = BENCHMARK_SUITES[suiteId ?? 'standard'].stages.length;
   const report = (index: number, overrides: Partial<BenchmarkProgress> = {}) => {
-    const profileId = assigned(index).at(-1)!;
+    const job = workers[index].postMessage.mock.lastCall![0];
+    const profileId = job.profiles[0];
     const data: BenchmarkMessage = {
       kind: 'progress', profileId, profileIndex: 0, profileCount: 1,
-      stage: 0, stageCount: STANDARD_BENCHMARK_STAGES.length, stageElapsedSec: 9, elapsedSec: 9, totalSec: standardSeconds,
+      stage: job.stageRange?.[0] ?? 0, stageCount, stageElapsedSec: 9, elapsedSec: 9, totalSec: standardSeconds,
       samples: [{ profileId, metrics: {} as CFDMetrics }],
       ...overrides,
     };
     send(index, data);
     return data;
   };
-  const finish = (index: number) => {
-    const result = { profileId: assigned(index).at(-1) } as BenchmarkResult;
+  const stubReading = (score = 75): BenchmarkReading => ({
+    coolantStartC: 28, caseAirStartC: 26, caseShellStartC: 26,
+    caseShellPeakC: 30, caseAirPeakC: 32, psuPeakC: 34,
+    caseAirTailC: 28, caseShellTailC: 27, psuTailC: 30,
+    caseAirRiseMeanC: 2, heatSoakClimbC: 3,
+    score, subScores: { thermal: score, acousticPower: score, airflowDust: score, stability: score, heatSoak: score },
+    overTargetSec: 0, thermalViolationDegSec: 0, lowMarginSec: 0,
+    heatJ: 1000, coolingJ: 100, noiseMeanDba: 30, noisePeakDba: 35,
+    dustIngressMg: 0.01, unfilteredIntakeCfmMean: 0.1, maxNegativePressurePa: 0.2,
+    stagnantHotPctMean: 1, recirculationMeanC: 0.5, backflowCfmMean: 0, bypassPctMean: 2,
+    rpmReversals: 0, rpmJitterPerMin: 0.1, fanStallSec: 0, fanZeroCycles: 0,
+    unsafeFallbackSec: 0, seriesInterferenceSec: 0, burstWasteRpm: 0,
+    cpuStartC: 54, hotspotStartC: 40, cpuSwitchPeakC: 60, hotspotSwitchPeakC: 55,
+    cpuSwitchEndC: 58, hotspotSwitchEndC: 52, cpuPeakC: 70, hotspotPeakC: 68,
+    edgePeakC: 60, vramPeakC: 64, ssdPeakC: 45, dimmPeakC: 42, coolantPeakC: 32,
+    cpuTailC: 55, hotspotTailC: 42, coolantTailC: 29, issues: [],
+  });
+  const finish = (index: number, readingScore = 75) => {
+    const job = workers[index].postMessage.mock.lastCall![0];
+    const profileId = job.profiles[0];
+    const readings = job.stageRange
+      ? Array.from({ length: job.stageRange[1] - job.stageRange[0] }, () => stubReading(readingScore))
+      : undefined;
+    const result = { profileId, ...(readings ? { readings } : {}) } as BenchmarkResult;
     send(index, { kind: 'complete', results: [result] });
   };
   return { run, workers, onProgress, onComplete, onFallback, onError, assigned, send, report, finish };
@@ -342,6 +366,143 @@ describe('benchmark workers', () => {
     vi.advanceTimersByTime(200);
     expect(onSafetyPause).toHaveBeenCalledWith('The browser stopped responding promptly.');
     expect(workers).toHaveLength(0);
+    run.cancel();
+  });
+
+  it('splits full-suite profiles across up to 7 workers each, scheduling heaviest scenarios first', () => {
+    const { run, workers, onProgress, onComplete, report, finish } = setup({
+      suiteId: 'full',
+      profiles: ['alpha4', 'main'],
+      logicalProcessors: 16,
+      workerLimit: 6,
+    });
+    run.start();
+    vi.advanceTimersByTime(2_000);
+    // 2 profiles × 7 scenarios = 14 independent jobs, saturating all 6 allowed workers.
+    expect(workers).toHaveLength(6);
+
+    const fullScenarios = partitionBenchmarkScenarios(BENCHMARK_SUITES.full.stages);
+    const sustained = fullScenarios.find((s) => s.id === 'sustained')!;
+    const sustainedRange: [number, number] = [sustained.indices[0], sustained.indices.at(-1)! + 1];
+    // The first two workers must pick up the heavy sustained scenario for each profile.
+    expect(workers[0].postMessage.mock.calls[0][0]).toMatchObject({ profiles: ['alpha4'], stageRange: sustainedRange });
+    expect(workers[1].postMessage.mock.calls[0][0]).toMatchObject({ profiles: ['main'], stageRange: sustainedRange });
+
+    const totalFullSec = 2 * totalBenchmarkSeconds(BENCHMARK_SUITES.full.stages);
+    let lastElapsed = 0;
+    let safetyCounter = 0;
+    while (onComplete.mock.calls.length === 0 && safetyCounter++ < 30) {
+      for (let i = 0; i < workers.length; i++) {
+        if (workers[i].terminate.mock.calls.length > 0) continue;
+        const job = workers[i].postMessage.mock.lastCall![0];
+        const profileId = job.profiles[0];
+        const [start] = job.stageRange!;
+        const stage = BENCHMARK_SUITES.full.stages[start];
+        const stageSec = Math.min(stage.seconds, stage.simulatedSampleSeconds ?? stage.seconds);
+        report(i, { stageElapsedSec: stageSec / 2, elapsedSec: stageSec / 2 });
+        const latestProgress = onProgress.mock.lastCall?.[0];
+        if (latestProgress) {
+          expect(latestProgress.elapsedSec).toBeGreaterThanOrEqual(lastElapsed);
+          expect(latestProgress.elapsedSec).toBeLessThanOrEqual(totalFullSec);
+          lastElapsed = latestProgress.elapsedSec;
+        }
+        finish(i, profileId === 'alpha4' ? 82 : 71);
+        if (onComplete.mock.calls.length > 0) break;
+      }
+    }
+
+    expect(onComplete).toHaveBeenCalledOnce();
+    const [alphaResult, mainResult] = onComplete.mock.lastCall![0];
+    expect(alphaResult.profileId).toBe('alpha4');
+    expect(mainResult.profileId).toBe('main');
+    expect(alphaResult.readings).toHaveLength(BENCHMARK_SUITES.full.stages.length);
+    expect(mainResult.readings).toHaveLength(BENCHMARK_SUITES.full.stages.length);
+    expect(alphaResult.averageScore).toBeCloseTo(82, 5);
+    expect(mainResult.averageScore).toBeCloseTo(71, 5);
+  });
+
+  it('allows multiple workers to run a single full-suite profile simultaneously', () => {
+    const { run, workers } = setup({
+      suiteId: 'full',
+      profiles: ['alpha4'],
+      logicalProcessors: 8,
+      workerLimit: 4,
+    });
+    run.start();
+    vi.advanceTimersByTime(2_000);
+    expect(workers).toHaveLength(4);
+    const ranges = workers.map((w) => w.postMessage.mock.calls[0][0].stageRange);
+    expect(new Set(ranges.map((r) => JSON.stringify(r))).size).toBe(4);
+    run.cancel();
+  });
+
+  it('recovers and finishes all full-suite scenario slices after worker pool failure and safety pause', () => {
+    type PressureCallback = (records: { source: 'cpu'; state: 'serious' | 'critical' }[]) => void;
+    let pressure: PressureCallback;
+    vi.stubGlobal('PressureObserver', class {
+      constructor(callback: PressureCallback) { pressure = callback; }
+      observe = async () => {};
+      disconnect = vi.fn();
+    });
+    const onSafetyPause = vi.fn();
+    const { run, workers, onFallback, onComplete, report, finish } = setup({
+      suiteId: 'full',
+      profiles: ['alpha4'],
+      logicalProcessors: 8,
+      workerLimit: 3,
+      onSafetyPause,
+    });
+    run.start();
+    vi.advanceTimersByTime(2_000);
+    expect(workers).toHaveLength(3);
+    report(0, { elapsedSec: 120 });
+    report(2, { elapsedSec: 10 });
+    // Worker 1 crashes -> pool falls back to 1 worker keeping worker 0 (furthest along).
+    workers[1].onerror?.call(workers[1] as unknown as Worker, { preventDefault() {} } as ErrorEvent);
+    expect(onFallback).toHaveBeenCalledOnce();
+    expect(workers[2].terminate).toHaveBeenCalledOnce();
+    expect(workers[0].terminate).not.toHaveBeenCalled();
+
+    // Finish 2 scenarios on worker 0, then trigger safety pause.
+    finish(0);
+    finish(0);
+    pressure!([{ source: 'cpu', state: 'critical' }]);
+    expect(onSafetyPause).toHaveBeenCalledOnce();
+
+    // Resume with 2 workers and finish remaining 5 scenarios (after 1.4 s safety preflight + worker stagger).
+    run.resume(2);
+    vi.advanceTimersByTime(2_000);
+    let guard = 0;
+    while (onComplete.mock.calls.length === 0 && guard++ < 20) {
+      for (let i = 0; i < workers.length; i++) {
+        if (workers[i].terminate.mock.calls.length > 0) continue;
+        finish(i);
+        if (onComplete.mock.calls.length > 0) break;
+      }
+    }
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(onComplete.mock.lastCall![0][0].readings).toHaveLength(BENCHMARK_SUITES.full.stages.length);
+  });
+
+  it('keeps profile live telemetry anchored to a single active scenario instead of alternating across workers', () => {
+    const { run, onProgress, report, finish } = setup({
+      suiteId: 'full',
+      profiles: ['alpha4'],
+      logicalProcessors: 8,
+      workerLimit: 3,
+    });
+    run.start();
+    vi.advanceTimersByTime(1_000);
+    // Worker 0 starts sustained (stage 9), worker 1 starts gamingMarathon1080p (stage 21).
+    const firstSnap = report(0, { stageElapsedSec: 10 });
+    report(1, { stageElapsedSec: 12 });
+    expect(onProgress.mock.lastCall?.[0].telemetry[0].snapshot).toEqual(firstSnap);
+
+    // Once worker 0 finishes its scenario, telemetry transitions to an active remaining scenario.
+    finish(0);
+    vi.advanceTimersByTime(300);
+    const nextSnap = report(1, { stageElapsedSec: 20 });
+    expect(onProgress.mock.lastCall?.[0].telemetry[0].snapshot).toEqual(nextSnap);
     run.cancel();
   });
 });

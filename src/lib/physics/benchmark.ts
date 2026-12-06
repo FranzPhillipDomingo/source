@@ -360,6 +360,7 @@ export interface BenchmarkRequest {
   suiteId?: BenchmarkSuiteId;
   speed?: BenchmarkSpeed;
   useGpu?: boolean;
+  stageRange?: readonly [start: number, end: number];
 }
 
 export interface BenchmarkSolverState {
@@ -488,7 +489,12 @@ function recordFinding(findings: Map<string, CoolingIssue>, issue: CoolingIssue)
   }
 }
 
-function summarizeProfile(profileId: ProfileId, readings: BenchmarkReading[], stages: readonly BenchmarkStage[]): BenchmarkResult {
+/** Summarizes a profile's per-stage readings across the provided stage list. */
+export function summarizeBenchmarkProfile(
+  profileId: ProfileId,
+  readings: BenchmarkReading[],
+  stages: readonly BenchmarkStage[],
+): BenchmarkResult {
   const scoreWeights = computeBenchmarkScoreWeights(stages);
   const sum = (metric: (r: BenchmarkReading) => number) => readings.reduce((value, r) => value + metric(r), 0);
   const peak = (metric: (r: BenchmarkReading) => number) => Math.max(...readings.map(metric));
@@ -656,7 +662,7 @@ function newReading(metrics: CFDMetrics): BenchmarkReading {
 
 // Yield between ticks so the worker can pace CPU usage independently of the physics.
 export function* benchmarkSteps(
-  { inputs, profiles, customProfiles, suiteId }: BenchmarkRequest,
+  { inputs, profiles, customProfiles, suiteId, stageRange }: BenchmarkRequest,
   stages: readonly BenchmarkStage[] = suiteId ? BENCHMARK_SUITES[suiteId].stages : BENCHMARK_SUITES.full.stages,
   workerState?: BenchmarkSolverState,
 ): Generator<BenchmarkProgress | undefined, BenchmarkResult[]> {
@@ -665,6 +671,18 @@ export function* benchmarkSteps(
   if (stages.some(({ seconds }) => !Number.isFinite(seconds) || seconds <= 0)) {
     throw new Error('Each benchmark stage must have a positive, finite duration.');
   }
+  const startStage = stageRange ? stageRange[0] : 0;
+  const endStage = stageRange ? stageRange[1] : stages.length;
+  if (
+    !Number.isInteger(startStage) ||
+    !Number.isInteger(endStage) ||
+    startStage < 0 ||
+    endStage > stages.length ||
+    startStage >= endStage
+  ) {
+    throw new Error('Benchmark stageRange must be a valid non-empty stage slice.');
+  }
+  const activeStages = stageRange ? stages.slice(startStage, endStage) : stages;
 
   const stageResetSettings = (profileId: ProfileId, stage: BenchmarkStage): SimulationInputs => {
     const env = benchmarkStageEnvironment(inputs, stage);
@@ -676,18 +694,18 @@ export function* benchmarkSteps(
       uncertainties: { ...inputs.uncertainties, dustBuildup: env.dustBuildup },
     };
   };
-  const initialSettings = stageResetSettings(profiles[0], stages[0]);
+  const initialSettings = stageResetSettings(profiles[0], activeStages[0]);
   const previousSolver = workerState?.solver;
   const solver = previousSolver ?? new B4CFDSolver(initialSettings);
   if (previousSolver) solver.reset(initialSettings.ambientC, initialSettings);
   if (workerState) workerState.solver = solver;
-  const totalSec = totalBenchmarkSeconds(stages) * profiles.length;
+  const totalSec = totalBenchmarkSeconds(activeStages) * profiles.length;
   const results: BenchmarkResult[] = [];
   let elapsedBeforeStage = 0;
 
   for (const [profileIndex, profileId] of profiles.entries()) {
     if (profileIndex > 0) {
-      const startSettings = stageResetSettings(profileId, stages[0]);
+      const startSettings = stageResetSettings(profileId, activeStages[0]);
       solver.reset(startSettings.ambientC, startSettings);
     }
     const fanHw = getProfile(profileId).fanHardware;
@@ -702,8 +720,10 @@ export function* benchmarkSteps(
     let previousStall = false;
     let previousFaults = inputs.faults;
 
-    for (const [stageIndex, stage] of stages.entries()) {
-      if (stage.startsScenario && stageIndex > 0) {
+    for (let offset = 0; offset < activeStages.length; offset++) {
+      const stageIndex = startStage + offset;
+      const stage = activeStages[offset];
+      if (stage.startsScenario && offset > 0) {
         const scenarioStart = stageResetSettings(profileId, stage);
         solver.reset(scenarioStart.ambientC, scenarioStart);
         previousStall = false;
@@ -968,9 +988,20 @@ export function* benchmarkSteps(
       elapsedBeforeStage += stage.seconds;
     }
 
-    results.push(summarizeProfile(profileId, readings, stages));
+    results.push(summarizeBenchmarkProfile(profileId, readings, activeStages));
   }
   return results;
+}
+
+/** Estimates tick and macro work for a stage slice so heavy scenarios schedule first. */
+export function estimateStageSliceWork(stages: readonly BenchmarkStage[]): number {
+  return stages.reduce((sum, stage) => {
+    const sampledSec = simulatedStageSeconds(stage);
+    const macroRemaining = Math.max(0, stage.seconds - sampledSec);
+    const hasMacro = sampledSec >= 10 && macroRemaining >= 30;
+    const macroCalls = hasMacro ? Math.max(8, Math.min(240, Math.ceil(macroRemaining / 120))) : 0;
+    return sum + sampledSec / TICK_SECONDS + macroCalls * 2;
+  }, 0);
 }
 
 export function runBenchmark(

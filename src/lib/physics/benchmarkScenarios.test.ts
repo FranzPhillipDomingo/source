@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   BENCHMARK_SUITES,
+  benchmarkSteps,
+  estimateStageSliceWork,
   hasSevereThermalOverrun,
   partitionBenchmarkScenarios,
   runBenchmark,
   STRESS_BENCHMARK_STAGES,
+  summarizeBenchmarkProfile,
   summarizeScenarioScore,
+  type BenchmarkProgress,
+  type BenchmarkReading,
 } from './benchmark';
 import { B4CFDSolver, DEFAULT_FAULTS, DEFAULT_UNCERTAINTIES, WORKLOAD_PRESETS } from './cfdSolver';
 import { coolingPerformance } from './coolingComparison';
@@ -133,5 +138,64 @@ describe('Full diagnostic suite scenario partitioning & summaries', () => {
       duties: { ...idleMetrics.duties, top: 45 },
     }, 25);
     expect(leakyPerf.issues.some((i) => i.id === 'idle-fallback-leak')).toBe(true);
+  });
+
+  it('produces identical results when splitting multi-scenario stages via stageRange and ranks heavy scenarios first', () => {
+    const base = {
+      profileId: 'stable',
+      ambientC: 25,
+      ...WORKLOAD_PRESETS.idle,
+      gpuZeroRpm: true,
+      uncertainties: DEFAULT_UNCERTAINTIES,
+      faults: DEFAULT_FAULTS,
+    };
+    const fastFull = BENCHMARK_SUITES.full.stages.map((stage) => ({
+      ...stage,
+      seconds: 0.25,
+      simulatedSampleSeconds: undefined,
+    }));
+    const [expected] = runBenchmark({ inputs: base, profiles: ['stable'] }, () => {}, fastFull);
+    const scenarios = partitionBenchmarkScenarios(fastFull);
+    const assembledReadings: BenchmarkReading[] = new Array(fastFull.length);
+    const stageIndicesSeen: number[] = [];
+
+    for (const sc of scenarios) {
+      const start = sc.indices[0];
+      const end = sc.indices.at(-1)! + 1;
+      const steps = benchmarkSteps(
+        { inputs: base, profiles: ['stable'], stageRange: [start, end] },
+        fastFull,
+      );
+      let firstElapsed: number | undefined;
+      let step = steps.next();
+      while (!step.done) {
+        const progress = step.value as BenchmarkProgress | undefined;
+        if (progress) {
+          if (firstElapsed === undefined) firstElapsed = progress.elapsedSec;
+          expect(progress.stage).toBeGreaterThanOrEqual(start);
+          expect(progress.stage).toBeLessThan(end);
+          expect(progress.stageCount).toBe(fastFull.length);
+          stageIndicesSeen.push(progress.stage);
+        }
+        step = steps.next();
+      }
+      expect(firstElapsed).toBe(0);
+      expect(step.value).toHaveLength(1);
+      step.value[0].readings.forEach((reading, offset) => {
+        assembledReadings[start + offset] = reading;
+      });
+    }
+
+    const assembled = summarizeBenchmarkProfile('stable', assembledReadings, fastFull);
+    expect(assembled).toEqual(expected);
+    expect(new Set(stageIndicesSeen).size).toBe(fastFull.length);
+
+    const fullScenarios = partitionBenchmarkScenarios(BENCHMARK_SUITES.full.stages);
+    const works = fullScenarios.map((sc) => ({
+      id: sc.id,
+      work: estimateStageSliceWork(sc.indices.map((i) => BENCHMARK_SUITES.full.stages[i])),
+    }));
+    works.sort((a, b) => b.work - a.work);
+    expect(works[0].id).toBe('sustained');
   });
 });

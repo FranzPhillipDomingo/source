@@ -2,12 +2,17 @@ import type { ProfileId } from '@/lib/fanProfiles';
 import {
   BENCHMARK_PROGRESS_MS,
   BENCHMARK_SUITES,
+  estimateStageSliceWork,
+  partitionBenchmarkScenarios,
   simulatedStageSeconds,
+  summarizeBenchmarkProfile,
   type BenchmarkMessage,
   type BenchmarkProgress,
+  type BenchmarkReading,
   type BenchmarkRequest,
   type BenchmarkResult,
   type BenchmarkSpeed,
+  type BenchmarkStage,
   type BenchmarkSuiteId,
 } from './benchmark';
 import { monitorBenchmarkSafety } from './benchmarkSafety';
@@ -60,6 +65,61 @@ export interface BenchmarkRunProgress {
 
 type BenchmarkWorker = Pick<Worker, 'postMessage' | 'terminate' | 'onmessage' | 'onerror' | 'onmessageerror'>;
 
+interface BenchmarkJob {
+  id: string;
+  profileId: ProfileId;
+  profileOrder: number;
+  stageStart: number;
+  stageEnd: number;
+  durationSec: number;
+  workCost: number;
+  isSlice: boolean;
+}
+
+interface ActiveWorkerJob {
+  job: BenchmarkJob;
+  progress: BenchmarkProgress;
+}
+
+function buildBenchmarkJobs(
+  profiles: readonly ProfileId[],
+  stages: readonly BenchmarkStage[],
+  stageOffsets: readonly number[],
+  scenarios: ReturnType<typeof partitionBenchmarkScenarios>,
+): BenchmarkJob[] {
+  if (scenarios.length < 2) {
+    const secondsPerProfile = stageOffsets[stages.length];
+    return profiles.map((profileId, profileOrder) => ({
+      id: profileId,
+      profileId,
+      profileOrder,
+      stageStart: 0,
+      stageEnd: stages.length,
+      durationSec: secondsPerProfile,
+      workCost: 0,
+      isSlice: false,
+    }));
+  }
+  return profiles
+    .flatMap((profileId, profileOrder) =>
+      scenarios.map((scenario, scenarioIndex) => {
+        const stageStart = scenario.indices[0];
+        const stageEnd = scenario.indices.at(-1)! + 1;
+        return {
+          id: `${profileId}:${scenarioIndex}`,
+          profileId,
+          profileOrder,
+          stageStart,
+          stageEnd,
+          durationSec: stageOffsets[stageEnd] - stageOffsets[stageStart],
+          workCost: estimateStageSliceWork(stages.slice(stageStart, stageEnd)),
+          isSlice: true,
+        };
+      }),
+    )
+    .sort((a, b) => b.workCost - a.workCost || a.profileOrder - b.profileOrder || a.stageStart - b.stageStart);
+}
+
 export function createBenchmarkRun({ request, logicalProcessors, workerLimit, createWorker, onProgress, onComplete, onFallback, onError, onSafetyPause }: {
   request: BenchmarkRequest;
   logicalProcessors: number;
@@ -73,15 +133,26 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
 }) {
   const profiles = [...new Set(request.profiles)];
   const definitions = new Map(request.customProfiles?.map((profile) => [profile.id, profile]));
-  const waiting = [...profiles];
-  const active = new Map<BenchmarkWorker, BenchmarkProgress>();
-  const latest = new Map<ProfileId, BenchmarkProgress>();
-  const results = new Map<ProfileId, BenchmarkResult>();
   const stages = BENCHMARK_SUITES[request.suiteId ?? 'full'].stages;
   const stageDurations = stages.map(simulatedStageSeconds);
   const stageOffsets = [0];
   for (const duration of stageDurations) stageOffsets.push(stageOffsets.at(-1)! + duration);
   const secondsPerProfile = stageOffsets[stages.length];
+  const scenarios = partitionBenchmarkScenarios(stages);
+  const splitByScenario = scenarios.length >= 2;
+  const waiting = buildBenchmarkJobs(profiles, stages, stageOffsets, scenarios);
+  const active = new Map<BenchmarkWorker, ActiveWorkerJob>();
+  const latest = new Map<ProfileId, { jobId: string; progress: BenchmarkProgress }>();
+  const profileReadings = new Map<ProfileId, (BenchmarkReading | undefined)[]>();
+  const profileRemainingSlices = new Map<ProfileId, number>();
+  if (splitByScenario) {
+    for (const profileId of profiles) {
+      profileReadings.set(profileId, new Array<BenchmarkReading | undefined>(stages.length));
+      profileRemainingSlices.set(profileId, scenarios.length);
+    }
+  }
+  const results = new Map<ProfileId, BenchmarkResult>();
+  let completedWorkSec = 0;
   let limit = benchmarkWorkerLimit(logicalProcessors, workerLimit);
   let gpuRequested = request.useGpu === true && benchmarkSupportsGpu(request.suiteId, request.speed);
   let gpuWorker: BenchmarkWorker | undefined;
@@ -95,25 +166,36 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
   let stopped = false;
   let lastReport = -Infinity;
 
+  function hasActiveJobId(jobId: string): boolean {
+    for (const entry of active.values()) {
+      if (entry.job.id === jobId) return true;
+    }
+    return false;
+  }
+
   function publishProgress(force = false) {
     const now = performance.now();
     if (stopped || (!force && now - lastReport < BENCHMARK_PROGRESS_MS)) return;
     lastReport = now;
     const running = [...active.values()];
-    const activeProfiles = new Set(running.map((profile) => profile.profileId));
+    const activeProfiles = new Set(running.map(({ job }) => job.profileId));
+    const activeElapsed = running.reduce((sum, { job, progress }) => {
+      const stageIndex = Math.max(job.stageStart, Math.min(job.stageEnd - 1, progress.stage));
+      const sliceOffset = stageOffsets[stageIndex] - stageOffsets[job.stageStart];
+      return sum + sliceOffset + Math.min(progress.stageElapsedSec, stageDurations[stageIndex]);
+    }, 0);
     onProgress({
       backend,
       checking,
-      elapsedSec: results.size * secondsPerProfile + running.reduce((sum, progress) =>
-        sum + stageOffsets[progress.stage] + Math.min(progress.stageElapsedSec, stageDurations[progress.stage]), 0),
+      elapsedSec: completedWorkSec + activeElapsed,
       totalSec: profiles.length * secondsPerProfile,
       profileCount: profiles.length,
       completedCount: results.size,
-      active: running,
+      active: running.map(({ progress }) => progress),
       telemetry: profiles.map((profileId) => ({
         profileId,
         status: results.has(profileId) ? 'complete' : activeProfiles.has(profileId) ? 'running' : 'queued',
-        snapshot: latest.get(profileId),
+        snapshot: latest.get(profileId)?.progress,
       })),
     });
   }
@@ -137,14 +219,18 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
     for (const worker of active.keys()) removeWorker(worker);
   }
 
+  function clearJobTelemetry(job: BenchmarkJob) {
+    if (latest.get(job.profileId)?.jobId === job.id) latest.delete(job.profileId);
+  }
+
   function pauseForSafety(message: string) {
     paused = true;
     checking = false;
     clearTimeout(launchTimer);
     launchTimer = undefined;
-    const interrupted = [...active.values()].map(({ profileId }) => profileId);
+    const interrupted = [...active.values()].map(({ job }) => job);
     waiting.unshift(...interrupted);
-    for (const profileId of interrupted) latest.delete(profileId);
+    for (const job of interrupted) clearJobTelemetry(job);
     for (const worker of active.keys()) removeWorker(worker);
     gpuRequested = false;
     backend = 'cpu';
@@ -180,56 +266,60 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
     limit = 1;
     clearTimeout(launchTimer);
     launchTimer = undefined;
-    // Keep the profile with the most completed simulation time and requeue the other jobs.
-    const [, ...interrupted] = [...active].sort(([, a], [, b]) => b.elapsedSec - a.elapsedSec);
-    for (const [worker, job] of interrupted) {
+    // Keep the job with the most completed simulation time and requeue the other jobs.
+    const [, ...interrupted] = [...active].sort(([, a], [, b]) => b.progress.elapsedSec - a.progress.elapsedSec);
+    for (const [worker, entry] of interrupted) {
       removeWorker(worker);
-      latest.delete(job.profileId);
+      clearJobTelemetry(entry.job);
     }
-    waiting.unshift(...interrupted.map(([, job]) => job.profileId));
+    waiting.unshift(...interrupted.map(([, entry]) => entry.job));
     onFallback();
   }
 
   function workerFailed(worker: BenchmarkWorker, message: string) {
-    const job = active.get(worker);
-    if (!job) return;
+    const entry = active.get(worker);
+    if (!entry) return;
     const retryOnCpu = worker === gpuWorker && backend !== 'cpu';
     removeWorker(worker);
-    latest.delete(job.profileId);
-    waiting.unshift(job.profileId);
+    clearJobTelemetry(entry.job);
+    waiting.unshift(entry.job);
     if (retryOnCpu && limit === 1) onFallback();
     else reduceToOne(message);
     fillWorkers();
     publishProgress(true);
   }
 
-  function assignProfile(worker: BenchmarkWorker) {
-    const profileId = waiting.shift();
-    if (profileId === undefined) {
+  function assignJob(worker: BenchmarkWorker) {
+    const job = waiting.shift();
+    if (job === undefined) {
       removeWorker(worker);
       return;
     }
 
     active.set(worker, {
-      profileId,
-      profileIndex: 0,
-      profileCount: 1,
-      elapsedSec: 0,
-      totalSec: secondsPerProfile,
-      stage: 0,
-      stageCount: stages.length,
-      stageElapsedSec: 0,
-      samples: [],
+      job,
+      progress: {
+        profileId: job.profileId,
+        profileIndex: 0,
+        profileCount: 1,
+        elapsedSec: 0,
+        totalSec: job.durationSec,
+        stage: job.stageStart,
+        stageCount: stages.length,
+        stageElapsedSec: 0,
+        samples: [],
+      },
     });
 
-    const definition = definitions.get(profileId);
+    const definition = definitions.get(job.profileId);
     try {
       worker.postMessage({
         ...request,
         speed,
-        profiles: [profileId],
+        profiles: [job.profileId],
         customProfiles: definition ? [definition] : undefined,
         useGpu: worker === gpuWorker && backend !== 'cpu',
+        ...(job.isSlice ? { stageRange: [job.stageStart, job.stageEnd] as const } : {}),
       } satisfies BenchmarkRequest);
     } catch {
       workerFailed(worker, 'The benchmark worker could not start a profile.');
@@ -237,8 +327,9 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
   }
 
   function handleMessage(worker: BenchmarkWorker, data: BenchmarkMessage) {
-    const job = active.get(worker);
-    if (!job) return;
+    const entry = active.get(worker);
+    if (!entry) return;
+    const { job } = entry;
 
     if (data.kind === 'backend') {
       if (worker === gpuWorker && backend !== data.backend) {
@@ -248,9 +339,14 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
       return;
     }
     if (data.kind === 'progress') {
-      if (data.profileId !== job.profileId) return;
-      active.set(worker, data);
-      if (data.samples.length > 0) latest.set(data.profileId, data);
+      if (data.profileId !== job.profileId || data.stage < job.stageStart || data.stage >= job.stageEnd) return;
+      entry.progress = data;
+      if (data.samples.length > 0) {
+        const current = latest.get(data.profileId);
+        if (!current || current.jobId === job.id || !hasActiveJobId(current.jobId)) {
+          latest.set(data.profileId, { jobId: job.id, progress: data });
+        }
+      }
       publishProgress();
       return;
     }
@@ -265,13 +361,31 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
       return;
     }
 
-    results.set(result.profileId, result);
+    if (job.isSlice) {
+      const expectedCount = job.stageEnd - job.stageStart;
+      if (!Array.isArray(result.readings) || result.readings.length !== expectedCount) {
+        workerFailed(worker, 'The benchmark worker returned an incomplete scenario result.');
+        return;
+      }
+      const assembled = profileReadings.get(job.profileId)!;
+      for (let i = 0; i < expectedCount; i++) assembled[job.stageStart + i] = result.readings[i];
+      const remaining = profileRemainingSlices.get(job.profileId)! - 1;
+      profileRemainingSlices.set(job.profileId, remaining);
+      completedWorkSec += job.durationSec;
+      if (remaining === 0) {
+        results.set(job.profileId, summarizeBenchmarkProfile(job.profileId, assembled as BenchmarkReading[], stages));
+      }
+    } else {
+      completedWorkSec += job.durationSec;
+      results.set(result.profileId, result);
+    }
+
     if (results.size === profiles.length) {
       cancel();
       onComplete(profiles.map((profileId) => results.get(profileId)!));
       return;
     }
-    assignProfile(worker);
+    assignJob(worker);
     publishProgress(true);
   }
 
@@ -296,7 +410,7 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
       workerFailed(worker, 'The benchmark worker stopped unexpectedly.');
     };
     worker.onmessageerror = () => workerFailed(worker, 'The benchmark results could not be read.');
-    assignProfile(worker);
+    assignJob(worker);
     if (!stopped && waiting.length > 0 && active.size < limit && launchTimer === undefined) {
       launchTimer = setTimeout(() => {
         launchTimer = undefined;

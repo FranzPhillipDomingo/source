@@ -42,6 +42,7 @@ import {
   type BenchmarkSuiteId,
 } from '@/lib/physics/benchmark';
 import {
+  benchmarkMaxWorkers,
   benchmarkSupportsGpu,
   benchmarkWorkerLimit,
   benchmarkWorkerOptions,
@@ -998,9 +999,14 @@ export function BenchmarkDialog({
   const [suiteId, setSuiteId] = useState<BenchmarkSuiteId>('full');
   const [speed, setSpeed] = useState<BenchmarkSpeed>('4x');
   const [threadLimit, setThreadLimit] = useState<number | 'auto'>('auto');
+  const [threadDraft, setThreadDraft] = useState<string | null>(null);
   const logicalProcessors = useSyncExternalStore(subscribeHardwareThreads, getHardwareThreads, getServerHardwareThreads);
   const workerOptions = benchmarkWorkerOptions(logicalProcessors);
   const autoWorkerLimit = benchmarkWorkerLimit(logicalProcessors);
+  const maxWorkers = benchmarkMaxWorkers(logicalProcessors);
+  const effectiveThreadLimit = threadLimit === 'auto'
+    ? autoWorkerLimit
+    : benchmarkWorkerLimit(logicalProcessors, threadLimit);
   const [useGpu, setUseGpu] = useState(false);
 
   const [viewMode, setViewMode] = useState<ModalViewMode>('benchmark');
@@ -1180,6 +1186,8 @@ export function BenchmarkDialog({
 
   const suiteMeta = BENCHMARK_SUITES[suiteId];
   const suiteTotalSec = totalBenchmarkSeconds(suiteMeta.stages);
+  const suiteScenarioCount = useMemo(() => partitionBenchmarkScenarios(suiteMeta.stages).length, [suiteMeta.stages]);
+  const maxConcurrentWorkers = Math.min(effectiveThreadLimit, Math.max(1, selected.length) * suiteScenarioCount);
   const activeStages = BENCHMARK_SUITES[progress ? runSuiteId : results ? runSuiteId : suiteId].stages;
   const activeScenarios = useMemo(() => partitionBenchmarkScenarios(activeStages), [activeStages]);
   const percent = progress ? Math.min(100, Math.floor((progress.elapsedSec / Math.max(1, progress.totalSec)) * 100)) : 0;
@@ -1390,7 +1398,10 @@ export function BenchmarkDialog({
                           ))}
                         </div>
                         <p className="wb-setup-hint">
-                          {BENCHMARK_SPEEDS[speed].note} One worker per profile.
+                          {BENCHMARK_SPEEDS[speed].note}{' '}
+                          {suiteScenarioCount > 1
+                            ? `Splits each profile across up to ${suiteScenarioCount} workers.`
+                            : 'One worker per profile (stages carry heat sequentially).'}
                         </p>
                         {benchmarkSupportsGpu(suiteId, speed) && (
                           <label className="wb-check-label" style={{ marginTop: 8 }}>
@@ -1402,24 +1413,56 @@ export function BenchmarkDialog({
 
                       <div className="wb-setup-block">
                         <span className="wb-setup-label">Worker threads</span>
-                        <div className="wb-segmented" role="group" aria-label="Worker threads">
-                          {workerOptions.map((option) => (
-                            <button
-                              key={option}
-                              type="button"
-                              disabled={running}
-                              aria-pressed={threadLimit === option}
-                              className={`wb-btn ${threadLimit === option ? 'active' : ''}`}
-                              onClick={() => setThreadLimit(option)}
-                            >
-                              {option === 'auto' ? 'Auto' : `${option}`}
-                            </button>
-                          ))}
+                        <div className="wb-worker-controls">
+                          <div className="wb-segmented" role="group" aria-label="Worker threads">
+                            {workerOptions.map((option) => (
+                              <button
+                                key={option}
+                                type="button"
+                                disabled={running}
+                                aria-pressed={threadLimit === option}
+                                className={`wb-btn ${threadLimit === option ? 'active' : ''}`}
+                                onClick={() => {
+                                  setThreadDraft(null);
+                                  setThreadLimit(option);
+                                }}
+                              >
+                                {option === 'auto' ? 'Auto' : `${option}`}
+                              </button>
+                            ))}
+                          </div>
+                          {maxWorkers >= 3 && (
+                            <label className="wb-thread-custom">
+                              <span>Exact</span>
+                              <input
+                                type="number"
+                                className="wb-input"
+                                aria-label="Exact worker threads"
+                                disabled={running}
+                                min={1}
+                                max={maxWorkers}
+                                value={threadDraft ?? String(effectiveThreadLimit)}
+                                onFocus={() => setThreadDraft(String(effectiveThreadLimit))}
+                                onBlur={() => setThreadDraft(null)}
+                                onChange={(event) => {
+                                  const raw = event.target.value;
+                                  setThreadDraft(raw);
+                                  const parsed = Number.parseInt(raw, 10);
+                                  if (Number.isFinite(parsed) && parsed >= 1) {
+                                    setThreadLimit(Math.min(maxWorkers, parsed));
+                                  }
+                                }}
+                              />
+                            </label>
+                          )}
                         </div>
                         <p className="wb-setup-hint">
                           {threadLimit === 'auto'
-                            ? `Runs up to ${autoWorkerLimit} concurrent worker ${autoWorkerLimit === 1 ? 'thread' : 'threads'} (75% of available).`
-                            : `Runs up to ${threadLimit} concurrent worker ${threadLimit === 1 ? 'thread' : 'threads'}.`}
+                            ? `Allows up to ${autoWorkerLimit} worker ${autoWorkerLimit === 1 ? 'thread' : 'threads'} (75% of ${logicalProcessors} available)`
+                            : `Allows up to ${effectiveThreadLimit} worker ${effectiveThreadLimit === 1 ? 'thread' : 'threads'} (max ${maxWorkers})`}
+                          {suiteScenarioCount > 1
+                            ? `; runs up to ${maxConcurrentWorkers} active across ${suiteScenarioCount} scenarios per profile.`
+                            : `; runs up to ${maxConcurrentWorkers} active (1 per profile for single-scenario suites).`}
                         </p>
                       </div>
                     </div>
@@ -1565,9 +1608,12 @@ export function BenchmarkDialog({
                     {progress.active.map((job) => {
                       const stage = activeStages[job.stage];
                       const load = WORKLOAD_PRESETS[stage.workload];
+                      const scenario = activeScenarios.length > 1
+                        ? activeScenarios.find((sc) => sc.indices.includes(job.stage))
+                        : undefined;
                       return (
-                        <div className="wb-benchmark-stage-status" key={job.profileId}>
-                          <strong>{profileShortLabel(job.profileId)} · {stageLabel(stage)}</strong>
+                        <div className="wb-benchmark-stage-status" key={`${job.profileId}-${job.stage}`}>
+                          <strong>{profileShortLabel(job.profileId)}{scenario ? ` (${scenario.label})` : ''} · {stageLabel(stage)}</strong>
                           {' · '}Stage {job.stage + 1}/{job.stageCount} · {job.stageElapsedSec.toFixed(0)}/{stage.seconds} s
                           {' · '}CPU {load.cpuWatts + (runInputs?.faults.burstActive ? 42 : 0)} W · GPU {load.gpuWatts} W
                           {' · '}{stageEnvironmentLabel(runInputs ?? inputs, stage)}
