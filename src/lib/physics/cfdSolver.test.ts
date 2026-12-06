@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { B4CFDSolver, CELL_AMBIENT, CELL_SOLID, DEFAULT_UNCERTAINTIES, SimulationInputs } from './cfdSolver';
-import { CELL_AIR, GRID_NY, GRID_NZ, cellIndex, extractAirSlice, probeAir } from './airflowField';
+import { B4CFDSolver, CELL_AMBIENT, CELL_SOLID, DEFAULT_UNCERTAINTIES, type CFDMetrics, SimulationInputs } from './cfdSolver';
+import {
+  CELL_AIR, GRID_NY, GRID_NZ, VERTICAL_AERODECK_GRID_BOUNDS, cellIndex, extractAirSlice, probeAir,
+} from './airflowField';
 import { FIELD_SCALES, sampleFieldColor } from './fieldColors';
 import { SimulationRun } from './simulationRun';
 import { RoomSmoke, SmokeTracers } from './smokeTracers';
-import { coolingPerformance, preferredProfile } from './coolingComparison';
+import { coolingPerformance, preferredProfile, scoreToGrade } from './coolingComparison';
 import {
-  BENCHMARK_SPEEDS, BENCHMARK_STAGES, BENCHMARK_SUITES, benchmarkSteps, rankBenchmark, runBenchmark,
-  type BenchmarkProgress, type BenchmarkSolverState, type BenchmarkSpeed,
+  BENCHMARK_SECONDS, BENCHMARK_SPEEDS, BENCHMARK_STAGES, BENCHMARK_SUITES, benchmarkSteps,
+  computeBenchmarkScoreWeights, rankBenchmark, runBenchmark,
+  type BenchmarkProgress, type BenchmarkSolverState, type BenchmarkSpeed, type BenchmarkStage,
 } from './benchmark';
-import { BOTTOM_FAN_CENTERS, TABLE_Y_MM, buildCaseGeometry } from '@/lib/caseGeometry';
+import { AERODECK_FAN_CENTERS, BOTTOM_FAN_CENTERS, TABLE_Y_MM, buildCaseGeometry } from '@/lib/caseGeometry';
+import { readFanHardware } from '@/lib/fanHardware';
+import { PROFILES, RPM_CALIBRATION, registerProfiles } from '@/lib/fanProfiles';
+import type { GpuThermalSolver } from './gpuThermalSolver';
 
 function makeInputs(overrides?: Partial<SimulationInputs>): SimulationInputs {
   return {
@@ -31,6 +37,80 @@ function makeInputs(overrides?: Partial<SimulationInputs>): SimulationInputs {
 }
 
 describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
+  it('benchmarks different pressure and power at identical PWM and RPM and restores stock between profiles', () => {
+    const inputs = makeInputs({ profileId: 'stable' });
+    const custom = {
+      ...PROFILES.stable,
+      id: 'test-custom-radiator',
+      baseProfileId: 'stable',
+      fanHardware: readFanHardware({
+        radiator: {
+          name: 'Test radiator fan',
+          rpmByPwm: RPM_CALIBRATION.radiator,
+          pressureByCfm: [[0, 6.9], [77, 0]],
+          ratedCurrentA: 0.33,
+        },
+      }),
+    };
+    const stages: BenchmarkStage[] = [{ workload: 'idle', seconds: 1 }];
+    const snapshots = new Map<string, CFDMetrics>();
+    const results = runBenchmark(
+      { inputs, profiles: [custom.id, 'stable'], customProfiles: [custom] },
+      ({ samples }) => { for (const { profileId, metrics } of samples) snapshots.set(profileId, metrics); },
+      stages,
+    );
+    const swapped = snapshots.get(custom.id)!;
+    const stock = snapshots.get('stable')!;
+    expect(swapped.duties).toEqual(stock.duties);
+    expect(swapped.rpms).toEqual(stock.rpms);
+    expect(swapped.flowsCfm.radiator).toBeGreaterThan(stock.flowsCfm.radiator);
+    expect(results[0].readings[0].coolingJ).toBeLessThan(results[1].readings[0].coolingJ);
+    expect(results[1]).toEqual(runBenchmark({ inputs, profiles: ['stable'] }, () => {}, stages)[0]);
+  });
+
+  it('continues a failed GPU thermal step from the same state as the CPU solver', async () => {
+    const inputs = makeInputs({ cpuWatts: 120, gpuWatts: 235 });
+    const cpu = new B4CFDSolver(inputs);
+    let attempts = 0;
+    const gpu = {
+      available: true,
+      async advance() {
+        attempts++;
+        this.available = false;
+        return undefined;
+      },
+    };
+    const accelerated = new B4CFDSolver(inputs, gpu as unknown as GpuThermalSolver);
+
+    expect(await accelerated.stepAsync(inputs, 0.25)).toEqual(cpu.step(inputs, 0.25));
+    expect(await accelerated.stepThermalMacroAsync(inputs, 15, 2)).toEqual(cpu.stepThermalMacro(inputs, 15, 2));
+    expect(attempts).toBe(1);
+  });
+
+  it('runs every focused scenario in the full benchmark with a fresh baseline for each', () => {
+    const { full, ...focused } = BENCHMARK_SUITES;
+    const scenarios: BenchmarkStage[][] = [];
+    for (const { startsScenario, ...stage } of full.stages) {
+      if (startsScenario) scenarios.push([]);
+      scenarios.at(-1)!.push(stage);
+    }
+    expect(scenarios).toHaveLength(Object.keys(focused).length);
+    expect(scenarios).toEqual(expect.arrayContaining(Object.values(focused).map(({ stages }) => stages)));
+
+    const inputs = makeInputs();
+    const request = { inputs, profiles: ['alpha4'] };
+    const firstProgress = benchmarkSteps(request).next().value;
+    expect(firstProgress).toMatchObject({ stageCount: full.stages.length, totalSec: BENCHMARK_SECONDS });
+
+    const firstSamples: number[] = [];
+    const stages = full.stages.map((stage) => ({ ...stage, seconds: 0.25 }));
+    const [result] = runBenchmark(request, ({ stage, samples }) => {
+      if (stages[stage].startsScenario && samples.length) firstSamples.push(samples[0].metrics.simTimeSec);
+    }, stages);
+    expect(result.readings).toHaveLength(full.stages.length);
+    expect(firstSamples).toEqual(scenarios.map(() => 0.25));
+  });
+
   it('benchmarks general workloads and carries each profile temperature into the workload switch', () => {
     expect(new Set(BENCHMARK_STAGES.map((stage) => stage.workload))).toEqual(
       new Set(['idle', 'light', 'gaming', 'gaming4k', 'combined', 'cpu', 'gpu']),
@@ -49,17 +129,51 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     expect(snapshots.find((progress) => progress.stage === 1 && progress.stageElapsedSec === 0)?.elapsedSec).toBe(1);
     for (const result of results) {
       const [light, gaming] = result.readings;
-      expect(light.cpuStartC).toBe(settings.ambientC);
-      expect(gaming.cpuStartC).toBe(light.cpuPeakC);
+      expect(light.cpuStartC).toBe(60);
+      const lightEnd = snapshots.find(({ stage, stageElapsedSec, profileId }) =>
+        stage === 0 && stageElapsedSec === 1 && profileId === result.profileId);
+      expect(gaming.cpuStartC).toBe(lightEnd?.samples[0].metrics.physicalTemps.cpu);
       expect(gaming.hotspotSwitchEndC).toBeGreaterThan(gaming.hotspotStartC);
       expect(gaming.coolingJ).toBeGreaterThan(0);
     }
     expect(rankBenchmark([
-      { ...results[0], overTargetSec: 1, averageScore: 60 },
-      { ...results[1], overTargetSec: 0, averageScore: 50 },
-    ])[0].profileId).toBe('main');
+      { ...results[0], overTargetSec: 1, thermalViolationDegSec: 0.2, overTargetFrac: 0.02, meanExcessC: 0.01, averageScore: 60 },
+      { ...results[1], overTargetSec: 0, thermalViolationDegSec: 0, overTargetFrac: 0, meanExcessC: 0, averageScore: 50 },
+      { ...results[0], profileId: 'severe', overTargetSec: 20, thermalViolationDegSec: 25, overTargetFrac: 0.4, meanExcessC: 0.8, averageScore: 90 },
+    ]).map((r) => r.profileId)).toEqual(['alpha4', 'main', 'severe']);
     expect(rankBenchmark(results.map((result) => ({ ...result, overTargetSec: 0, averageScore: 60 })))
       .map(({ rank }) => rank)).toEqual([1, 1]);
+  });
+  it('carries combined-load heat into the sustained suite cooldown', () => {
+    const { stages } = BENCHMARK_SUITES.sustained;
+    expect(stages.map(({ workload, seconds }) => [workload, seconds])).toEqual([
+      ['idle', 300], ['cpu', 300], ['combined', 300], ['idle', 300],
+    ]);
+
+    const [result] = runBenchmark(
+      { inputs: makeInputs(), profiles: ['alpha4'] },
+      () => {},
+      stages.map((stage) => ({ ...stage, seconds: 1 })),
+    );
+    const [initialIdle, , combined, cooldown] = result.readings;
+    expect(cooldown.cpuStartC).toBe(combined.cpuSwitchEndC);
+    expect(cooldown.hotspotStartC).toBeGreaterThan(initialIdle.hotspotStartC);
+  });
+  it.each([
+    { suiteId: 'gamingMarathon', elapsed: [900, 29700, 31500] },
+    { suiteId: 'gamingMarathon1080p', elapsed: [900, 8100, 18900, 29700, 31500] },
+  ] as const)('projects $suiteId and starts cooldown from the last simulated temperature', ({ suiteId, elapsed }) => {
+    const configuredStages = BENCHMARK_SUITES[suiteId].stages;
+    const stages = configuredStages.map((stage) => ({ ...stage, simulatedSampleSeconds: 1 }));
+    const lastSamples: BenchmarkProgress[] = [];
+    const [result] = runBenchmark({ inputs: makeInputs(), profiles: ['alpha4'] }, (progress) => {
+      if (progress.stageElapsedSec === stages[progress.stage].seconds) lastSamples.push(progress);
+    }, stages);
+
+    expect(configuredStages.reduce((sum, stage) => sum + (stage.simulatedSampleSeconds ?? stage.seconds), 0)).toBe(240);
+    expect(lastSamples.map(({ elapsedSec }) => elapsedSec)).toEqual(elapsed);
+    expect(lastSamples.map(({ samples }) => samples[0].metrics.simTimeSec)).toEqual(elapsed.map((_, index) => index + 1));
+    expect(result.readings.at(-1)?.cpuStartC).toBe(lastSamples.at(-2)?.samples[0].metrics.physicalTemps.cpu);
   });
   it('applies distinct game loads and returns to idle in the 1080p suite', () => {
     const stages = BENCHMARK_SUITES.gaming1080p.stages.map((stage) => ({ ...stage, seconds: 0.25 }));
@@ -70,6 +184,7 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
 
     expect(stages.map(({ workload }) => workload)).toEqual(['idle', 'valorant', 'dota2', 'tarkov', 'idle']);
     expect(results[0].readings).toHaveLength(stages.length);
+    expect(results[0].readings[0].cpuStartC).toBe(54);
     const [idle, valorant, dota2, tarkov, cooldown] = inputWatts;
     expect(valorant).toBeGreaterThan(idle);
     expect(dota2).toBeGreaterThan(valorant);
@@ -324,6 +439,45 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     expect(hot.issues.some((issue) => issue.id === 'over-target')).toBe(true);
   });
 
+  it('scores thermal target crossings continuously without a 90 C step cliff and downgrades grades proportionally', () => {
+    const base = new B4CFDSolver().getMetrics();
+    const atCpu = (cpu: number, ssd = 40) => coolingPerformance({
+      ...base,
+      physicalTemps: { ...base.physicalTemps, cpu, ssd },
+      rpms: { radiator: 1200, top: 800, bottom: 800, gpu: 0, pump: 2400, psu: 750 },
+      heatBalance: { ...base.heatBalance, inputW: 142, exhaustW: 120, surfaceLossW: 22 },
+    }, 25);
+
+    const s8999 = atCpu(89.99);
+    const s9000 = atCpu(90.00);
+    const s9001 = atCpu(90.01);
+    const s9100 = atCpu(91.00);
+    const s9500 = atCpu(95.00);
+    expect(Math.abs(s8999.score - s9000.score)).toBeLessThan(0.2);
+    expect(Math.abs(s9000.score - s9001.score)).toBeLessThan(0.5);
+    expect(s9000.score).toBeGreaterThan(55);
+    expect(s9001.score).toBeLessThanOrEqual(s9000.score);
+    expect(s9100.score).toBeLessThan(s9001.score - 2);
+    expect(s9500.score).toBeLessThan(s9100.score - 15);
+
+    // Exact multi-sensor boundary (cpu=90.0, ssd=65.0) and a second sensor hitting limit while another is already over must not jump
+    expect(Math.abs(atCpu(89.99, 65.0).score - atCpu(90.0, 65.0).score)).toBeLessThan(0.2);
+    const hotSsdBefore = atCpu(89.99, 66.0);
+    const hotSsdAt = atCpu(90.00, 66.0);
+    const hotSsdAfter = atCpu(90.01, 66.0);
+    expect(Math.abs(hotSsdBefore.score - hotSsdAt.score)).toBeLessThan(0.2);
+    expect(Math.abs(hotSsdAt.score - hotSsdAfter.score)).toBeLessThan(0.3);
+    expect(hotSsdAt.grade).not.toBe('F');
+
+    expect(scoreToGrade(85, 1, 0)).toBe('A');
+    expect(scoreToGrade(76, 1, 0)).toBe('B');
+    expect(scoreToGrade(68, 1, 0)).toBe('C');
+    expect(scoreToGrade(55, 1, 0)).toBe('D');
+    expect(scoreToGrade(45, 1, 0)).toBe('F');
+    expect(scoreToGrade(85, 2, 0)).toBe('F');
+    expect(scoreToGrade(85, 0, 1)).toBe('F');
+  });
+
   it('models dust buildup fouling on filters and fins while conserving mass and energy', () => {
     const clean = new B4CFDSolver().equilibrate(
       makeInputs({ profileId: 'profileAlpha', cpuWatts: 138, gpuWatts: 255 }),
@@ -341,7 +495,7 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
 
     expect(dusty.diagnostics.dustBuildup).toBeCloseTo(0.75, 5);
     expect(dusty.flowsCfm.radiator).toBeLessThan(clean.flowsCfm.radiator);
-    expect(dusty.flowsCfm.bottom).toBeLessThan(clean.flowsCfm.bottom);
+    expect(dusty.flowsCfm.bottom).toBeLessThan(clean.flowsCfm.bottom!);
     expect(dusty.coolantC).toBeGreaterThan(clean.coolantC);
     expect(dusty.physicalTemps.hotspot).toBeGreaterThan(clean.physicalTemps.hotspot);
     expect(dusty.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
@@ -438,12 +592,332 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
 
   it('estimates fractional time and degree-seconds at a thermal target crossing', () => {
     const inputs = makeInputs({ ambientC: 64.99 });
-    const stages = [{ workload: 'idle' as const, seconds: 0.25 }];
+    const stages = [{ workload: 'gpu' as const, seconds: 0.25 }];
     const [result] = runBenchmark({ inputs, profiles: ['alpha4'] }, () => {}, stages);
     const overshootC = result.peakTemps.ssd - 65;
     expect(overshootC).toBeGreaterThan(0);
     const duration = 0.25 * overshootC / (result.peakTemps.ssd - inputs.ambientC);
     expect(result.overTargetSec).toBeCloseTo(duration, 10);
     expect(result.thermalViolationDegSec).toBeCloseTo(overshootC * duration / 2, 10);
+    // Tiny localized graze should stay above the old <=44 cliff.
+    expect(result.readings[0].score).toBeGreaterThan(44);
+
+    // Steady-stage boundary crossing (entire stage just below vs just above limit) must not suffer an 18-point step cliff.
+    const [belowStage] = runBenchmark(
+      { inputs: makeInputs({ ambientC: 64.94 }), profiles: ['alpha4'] },
+      () => {},
+      [{ workload: 'cpu', seconds: 0.25 }],
+    );
+    const [aboveStage] = runBenchmark(
+      { inputs: makeInputs({ ambientC: 65.01 }), profiles: ['alpha4'] },
+      () => {},
+      [{ workload: 'cpu', seconds: 0.25 }],
+    );
+    expect(belowStage.overTargetSec).toBe(0);
+    expect(aboveStage.overTargetSec).toBeCloseTo(0.25, 5);
+    expect(belowStage.readings[0].score - aboveStage.readings[0].score).toBeLessThan(4);
+
+    // Mild localized overrun across a normal run should not force Grade F, while severe sustained overrun should.
+    const [mildRun] = runBenchmark(
+      { inputs: makeInputs({ ambientC: 34 }), profiles: ['amateur'] },
+      () => {},
+      [
+        { workload: 'idle', seconds: 12 },
+        { workload: 'combined', seconds: 15, dustBuildup: 0.55 },
+      ],
+    );
+    expect(mildRun.overTargetSec).toBeGreaterThan(0);
+    expect(mildRun.averageScore).toBeGreaterThan(52);
+    expect(mildRun.grade).not.toBe('F');
+
+    const severeInputs = makeInputs({ ambientC: 68 });
+    const [severe] = runBenchmark({ inputs: severeInputs, profiles: ['alpha4'] }, () => {}, [
+      { workload: 'cpu' as const, seconds: 5 },
+    ]);
+    expect(severe.grade).toBe('F');
+    expect(severe.meanExcessC).toBeGreaterThanOrEqual(0.5);
+  });
+
+  it('weights full benchmark scenarios equally (1/7 each) and keeps standalone marathon weights consistent', () => {
+    const fullWeights = computeBenchmarkScoreWeights(BENCHMARK_SUITES.full.stages);
+    const fullTotal = fullWeights.reduce((sum, w) => sum + w, 0);
+    expect(fullTotal).toBeCloseTo(1, 10);
+
+    const scenarioSums: number[] = [];
+    BENCHMARK_SUITES.full.stages.forEach((stage, i) => {
+      if (stage.startsScenario || scenarioSums.length === 0) scenarioSums.push(0);
+      scenarioSums[scenarioSums.length - 1] += fullWeights[i];
+    });
+    expect(scenarioSums).toHaveLength(7);
+    for (const share of scenarioSums) {
+      expect(share).toBeCloseTo(1 / 7, 10);
+    }
+
+    // Standalone marathon weights by simulatedSampleSeconds (60, 120, 60 => 0.25, 0.5, 0.25), matching full.
+    expect(computeBenchmarkScoreWeights(BENCHMARK_SUITES.gamingMarathon.stages)).toEqual([0.25, 0.5, 0.25]);
+    expect(computeBenchmarkScoreWeights([
+      { workload: 'idle', seconds: 0.25 },
+      { workload: 'gaming', seconds: 0.75 },
+    ])).toEqual([0.25, 0.75]);
+  });
+
+  it('models Lian Li Vertical Mode + Vertical AeroDeck series flow, tempered glass shroud, and mixed-layout benchmarks', () => {
+    const verticalId = 'verticalAeroUnit';
+    const base = PROFILES.stable;
+    const hw = readFanHardware({ top: 'arcticP12SlimPwmPst', aerodeck: 'arcticP12ProPstCo' });
+    registerProfiles([{
+      ...base,
+      id: verticalId,
+      label: 'Vertical AeroDeck Test',
+      baseProfileId: 'stable',
+      caseLayout: 'verticalAerodeck',
+      fanHardware: hw,
+      controls: {
+        ...base.controls,
+        aerodeck: { ...base.controls.bottom!, minPercent: 10 },
+      },
+    }]);
+
+    const verticalInputs = makeInputs({ profileId: verticalId, cpuWatts: 76, gpuWatts: 235 });
+    const solver = new B4CFDSolver(verticalInputs);
+    expect(solver.gridBounds).toEqual(VERTICAL_AERODECK_GRID_BOUNDS);
+    const vb = solver.gridBounds;
+    // AeroDeck aligns to the vertical chassis (12.4..400 mm), staggering its 3 fans higher than the inner bottom fans
+    expect(AERODECK_FAN_CENTERS[0] - BOTTOM_FAN_CENTERS[0]).toBeGreaterThan(25);
+    expect(solver.cellType[cellIndex(32, 2, 9, vb.nx, vb.ny)]).toBe(CELL_AMBIENT);
+    expect(solver.cellType[cellIndex(32, 3, 9, vb.nx, vb.ny)]).toBe(CELL_SOLID);
+    // AeroDeck side glass wall at z < 10 is solid while central fan plane (x = 305, y = 165, z = 95) and top fan slot (y = 375) are air
+    expect(solver.cellType[cellIndex(32, 18, 0, vb.nx, vb.ny)]).toBe(CELL_SOLID);
+    expect(solver.cellType[cellIndex(32, 18, 9, vb.nx, vb.ny)]).toBe(CELL_AIR);
+    expect(solver.cellType[cellIndex(32, 39, 9, vb.nx, vb.ny)]).toBe(CELL_AIR);
+    expect(solver.cellType[cellIndex(32, 40, 9, vb.nx, vb.ny)]).toBe(CELL_SOLID);
+
+    for (let i = 0; i < 4; i++) solver.step(verticalInputs, 0.25, { steadyFan: true });
+    const metrics = solver.getMetrics();
+    expect(metrics.caseLayout).toBe('verticalAerodeck');
+    expect(metrics.rpms.aerodeck).toBeGreaterThan(600);
+    expect(metrics.flowsCfm.aerodeck).toBeGreaterThan(30);
+    expect(metrics.flowsCfm.bottom).toBeGreaterThan(30);
+    expect(metrics.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
+    expect(metrics.heatBalance.residualW).toBeLessThan(0.2);
+
+    const slice = solver.extractSlice('z', 0.48, 'temp');
+    expect(slice.width).toBe(VERTICAL_AERODECK_GRID_BOUNDS.nx);
+    expect(slice.height).toBe(VERTICAL_AERODECK_GRID_BOUNDS.ny);
+
+    const inAeroGap = probeAir(solver.getFieldSnapshot(), 295, 165, 95);
+    expect(inAeroGap.kind).toBe('air');
+    expect(inAeroGap.speedMs).toBeGreaterThan(0.1);
+
+    // Ensure comparing horizontal stock vs vertical AeroDeck transitions grids cleanly in benchmarkSteps
+    const bench = runBenchmark(
+      { inputs: makeInputs({ profileId: 'stable' }), profiles: ['stable', verticalId] },
+      () => {},
+      [{ workload: 'gaming', seconds: 0.5 }],
+    );
+    expect(bench).toHaveLength(2);
+    expect(bench.every((r) => Number.isFinite(r.averageScore))).toBe(true);
+  });
+
+  it('models series-fan acoustic beat/choking, swirl/starvation derating, and edge safety in verticalAeroDeck', () => {
+    const base = PROFILES.stable;
+    const registerFlatVertical = (
+      id: string,
+      adPct: number,
+      botPct: number | null,
+      fans: Parameters<typeof readFanHardware>[0],
+    ) => {
+      registerProfiles([{
+        ...base,
+        id,
+        label: id,
+        baseProfileId: 'stable',
+        caseLayout: 'verticalAerodeck',
+        fanHardware: readFanHardware(fans),
+        controls: {
+          radiator: { ...base.controls.radiator, curve: `${id}-rad`, minPercent: 20 },
+          top: { ...base.controls.top, curve: `${id}-top`, minPercent: 10 },
+          pump: { ...base.controls.pump, curve: `${id}-pump`, minPercent: 75 },
+          aerodeck: { ...base.controls.bottom!, curve: `${id}-ad`, minPercent: 5 },
+          ...(botPct === null ? {} : { bottom: { ...base.controls.bottom!, curve: `${id}-bot`, minPercent: 5 } }),
+        },
+        curves: [
+          { kind: 'flat', name: `${id}-rad`, percent: 30 },
+          { kind: 'flat', name: `${id}-top`, percent: 20 },
+          { kind: 'flat', name: `${id}-pump`, percent: 75 },
+          { kind: 'flat', name: `${id}-ad`, percent: adPct },
+          ...(botPct === null ? [] : [{ kind: 'flat' as const, name: `${id}-bot`, percent: botPct }]),
+        ],
+      }]);
+    };
+
+    // Match RPMs (~1048 vs ~1026 RPM) across matched-RPM vs mismatched-RPM fan families
+    registerFlatVertical('seriesMatchedNarrow', 24.5, 26, {
+      top: 'arcticP12SlimPwmPst',
+      bottom: 'arcticP12ProReverse',
+      aerodeck: 'arcticP12ProPstCo',
+    });
+    registerFlatVertical('seriesMismatchedNarrow', 50, 26, {
+      top: 'arcticP12SlimPwmPst',
+      bottom: 'arcticP12ProReverse',
+      aerodeck: 'corsairRs120',
+    });
+    // Downstream starvation (bottom ~1938 RPM >> aerodeck ~1170 RPM) vs healthy lead (aerodeck ~2142 RPM)
+    registerFlatVertical('seriesStarved', 30, 60, {
+      top: 'arcticP12SlimPwmPst',
+      bottom: 'arcticP12ProReverse',
+      aerodeck: 'arcticP12ProPstCo',
+    });
+    registerFlatVertical('seriesHealthyLead', 66, 60, {
+      top: 'arcticP12SlimPwmPst',
+      bottom: 'arcticP12ProReverse',
+      aerodeck: 'arcticP12ProPstCo',
+    });
+    // Matched vs mismatched rated RPM/pressure with identical actual aerodeck P-Q at 1135 RPM (isolates swirlFactor)
+    registerFlatVertical('seriesMatchedSwirl', 30, 30, {
+      top: 'arcticP12SlimPwmPst',
+      bottom: 'arcticP12ProReverse',
+      aerodeck: 'arcticP12ProReverse',
+    });
+    registerFlatVertical('seriesMismatchedSwirl', 5, 30, {
+      top: 'arcticP12SlimPwmPst',
+      bottom: 'arcticP12ProReverse',
+      aerodeck: {
+        name: 'Custom Half-Rated Series Test Fan',
+        ratedCurrentA: 0.30,
+        rpmByPwm: [[5, 1135], [100, 1500]],
+        pressureByCfm: [[0, 1.125], [10, 0.9075], [16, 0.68], [21.5, 0.65], [27.5, 0.425], [32.5, 0.18], [36.5, 0]],
+      },
+    });
+    registerFlatVertical('seriesNoBottom', 50, null, {
+      top: 'arcticP12SlimPwmPst',
+      aerodeck: 'corsairRs120',
+    });
+
+    const matched = new B4CFDSolver(makeInputs({ profileId: 'seriesMatchedNarrow' })).equilibrate(
+      makeInputs({ profileId: 'seriesMatchedNarrow' }),
+      8,
+    );
+    const mismatched = new B4CFDSolver(makeInputs({ profileId: 'seriesMismatchedNarrow' })).equilibrate(
+      makeInputs({ profileId: 'seriesMismatchedNarrow' }),
+      8,
+    );
+    expect(Math.abs((matched.rpms.aerodeck ?? 0) - (mismatched.rpms.aerodeck ?? 0))).toBeLessThan(15);
+    expect(mismatched.rpms.bottom).toBeCloseTo(matched.rpms.bottom!, 2);
+    expect(mismatched.diagnostics.noiseDba).toBeGreaterThan(matched.diagnostics.noiseDba + 0.25);
+    expect(mismatched.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
+    expect(Math.abs(mismatched.heatBalance.residualW)).toBeLessThan(0.02);
+    expect(coolingPerformance(mismatched, 25).issues.some((i) => i.id === 'series-fan-interference')).toBe(false);
+
+    const matchedSwirl = new B4CFDSolver(makeInputs({ profileId: 'seriesMatchedSwirl' })).equilibrate(
+      makeInputs({ profileId: 'seriesMatchedSwirl' }),
+      8,
+    );
+    const mismatchedSwirl = new B4CFDSolver(makeInputs({ profileId: 'seriesMismatchedSwirl' })).equilibrate(
+      makeInputs({ profileId: 'seriesMismatchedSwirl' }),
+      8,
+    );
+    expect(mismatchedSwirl.rpms.aerodeck).toBeCloseTo(matchedSwirl.rpms.aerodeck!, 1);
+    expect(mismatchedSwirl.flowsCfm.bottom!).toBeLessThan(matchedSwirl.flowsCfm.bottom! - 0.15);
+
+    const starved = new B4CFDSolver(makeInputs({ profileId: 'seriesStarved' })).equilibrate(
+      makeInputs({ profileId: 'seriesStarved' }),
+      8,
+    );
+    const healthyLead = new B4CFDSolver(makeInputs({ profileId: 'seriesHealthyLead' })).equilibrate(
+      makeInputs({ profileId: 'seriesHealthyLead' }),
+      8,
+    );
+    expect(starved.rpms.bottom!).toBeGreaterThan(starved.rpms.aerodeck! + 25);
+    expect(coolingPerformance(starved, 25).issues.some((i) => i.id === 'series-fan-interference')).toBe(true);
+    expect(starved.diagnostics.noiseDba).toBeGreaterThan(healthyLead.diagnostics.noiseDba);
+    expect(starved.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
+
+    // Stopped or omitted series fan and horizontal layout must not trigger series interference
+    const noBottom = new B4CFDSolver(makeInputs({ profileId: 'seriesNoBottom' })).equilibrate(
+      makeInputs({ profileId: 'seriesNoBottom' }),
+      4,
+    );
+    expect(noBottom.flowsCfm.bottom).toBeUndefined();
+    expect(Number.isFinite(noBottom.diagnostics.noiseDba)).toBe(true);
+    expect(coolingPerformance(noBottom, 25).issues.some((i) => i.id === 'series-fan-interference')).toBe(false);
+
+    const stalledAdInputs = makeInputs({
+      profileId: 'seriesStarved',
+      faults: {
+        loseCpuSensor: false,
+        loseGpuSensor: false,
+        stallTopFans: false,
+        stallBottomFans: false,
+        stallAerodeckFans: true,
+        burstActive: false,
+      },
+    });
+    const stalledAd = new B4CFDSolver(stalledAdInputs).equilibrate(stalledAdInputs, 4);
+    expect(stalledAd.rpms.aerodeck).toBe(0);
+    expect(coolingPerformance(stalledAd, 25, stalledAdInputs.faults).issues.some((i) => i.id === 'series-fan-interference')).toBe(false);
+
+    const horiz = new B4CFDSolver(makeInputs({ profileId: 'stable' })).equilibrate(makeInputs({ profileId: 'stable' }), 4);
+    expect(Number.isFinite(horiz.diagnostics.noiseDba)).toBe(true);
+    expect(coolingPerformance(horiz, 25).issues.some((i) => i.id === 'series-fan-interference')).toBe(false);
+  });
+
+  it('models radiator exhaust flow outward without side-filter drag or backflow penalties and updates on profile switch', () => {
+    const base = PROFILES.stable;
+    const common = {
+      ...base,
+      caseLayout: 'verticalAerodeck' as const,
+      fanHardware: readFanHardware({
+        top: 'lianLiB4StockSlim',
+        bottom: 'arcticP12ProReverse',
+        aerodeck: 'arcticP12ProPstCo',
+      }),
+      controls: {
+        radiator: { ...base.controls.radiator, curve: 'ex-rad', minPercent: 20 },
+        top: { ...base.controls.top, curve: 'ex-top', minPercent: 10 },
+        bottom: { ...base.controls.bottom!, curve: 'ex-bot', minPercent: 5 },
+        aerodeck: { ...base.controls.bottom!, curve: 'ex-ad', minPercent: 8 },
+        pump: { ...base.controls.pump, curve: 'ex-pump', minPercent: 75 },
+      },
+      curves: [
+        { kind: 'flat' as const, name: 'ex-rad', percent: 45 },
+        { kind: 'flat' as const, name: 'ex-top', percent: 18 },
+        { kind: 'flat' as const, name: 'ex-bot', percent: 35 },
+        { kind: 'flat' as const, name: 'ex-ad', percent: 50 },
+        { kind: 'flat' as const, name: 'ex-pump', percent: 75 },
+      ],
+    };
+    registerProfiles([
+      { ...common, id: 'radIntakeCheck', label: 'radIntakeCheck', radiatorDirection: 'intake' },
+      { ...common, id: 'radExhaustCheck', label: 'radExhaustCheck', radiatorDirection: 'exhaust' },
+    ]);
+
+    const exInputs = makeInputs({ profileId: 'radExhaustCheck', cpuWatts: 120, gpuWatts: 180 });
+    const solver = new B4CFDSolver(exInputs);
+    const metrics = solver.equilibrate(exInputs, 12);
+    expect(metrics.radiatorDirection).toBe('exhaust');
+    expect(metrics.flowsCfm.radiator).toBeGreaterThan(20);
+    expect(metrics.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
+    expect(Math.abs(metrics.heatBalance.residualW)).toBeLessThan(0.2);
+
+    const snap = solver.getFieldSnapshot();
+    const radSample = solver.sampleField(100, 200, 175);
+    expect(radSample.vz).toBeGreaterThan(0.2);
+    // Outward radiator exhaust vents into the room on +Z (axis=2, sign=+1, speed>0) without acting as an inlet.
+    let radExhaustVentCount = 0;
+    for (let i = 0; i < snap.roomVents.length; i += 8) {
+      if (snap.roomVents[i + 3] === 2 && snap.roomVents[i + 4] === 1 && snap.roomVents[i + 5] > 0.2) {
+        radExhaustVentCount++;
+      }
+    }
+    expect(radExhaustVentCount).toBeGreaterThan(50);
+
+    // Switching from intake back to exhaust reverses Z flow cleanly inside the same solver instance.
+    const inInputs = makeInputs({ profileId: 'radIntakeCheck', cpuWatts: 120, gpuWatts: 180 });
+    solver.equilibrate(inInputs, 6);
+    expect(solver.sampleField(100, 200, 175).vz).toBeLessThan(-0.2);
+    const switchedOut = solver.equilibrate(exInputs, 6);
+    expect(switchedOut.radiatorDirection).toBe('exhaust');
+    expect(solver.sampleField(100, 200, 175).vz).toBeGreaterThan(0.2);
   });
 });

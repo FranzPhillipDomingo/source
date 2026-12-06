@@ -1,0 +1,9 @@
+{
+  "label": "1.1.0-lite · AeroDeck (No Bottom Fans)",
+  "baseProfileId": "stable110Lite",
+  "layout": "verticalAerodeck",
+  "fans": {
+    "top": "arcticP12SlimPwmPst",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

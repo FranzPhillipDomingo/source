@@ -1,107 +1,200 @@
-import { AirflowSnapshot, GRID_DX, GRID_NX, GRID_NY, GRID_TOTAL, uIndex, vIndex, wIndex } from './airflowField';
+import {
+  AirflowSnapshot, GRID_DX, GRID_NX, GRID_NY, MAX_GRID_SLAB, MAX_GRID_TOTAL,
+  VERTICAL_AERODECK_GRID_BOUNDS, uIndex, vIndex, wIndex,
+} from './airflowField';
 
 type FaceArrays = [Float32Array, Float32Array, Float32Array];
 type BoundaryFaces = [Uint8Array, Uint8Array, Uint8Array];
-const SLAB = GRID_NX * GRID_NY;
+const MAX_U_FACES = Math.max((GRID_NX + 1) * 29 * 19, (VERTICAL_AERODECK_GRID_BOUNDS.nx + 1) * VERTICAL_AERODECK_GRID_BOUNDS.ny * VERTICAL_AERODECK_GRID_BOUNDS.nz);
+const MAX_V_FACES = Math.max(GRID_NX * 30 * 19, VERTICAL_AERODECK_GRID_BOUNDS.nx * (VERTICAL_AERODECK_GRID_BOUNDS.ny + 1) * VERTICAL_AERODECK_GRID_BOUNDS.nz);
+const MAX_W_FACES = Math.max(GRID_NX * 29 * 20, VERTICAL_AERODECK_GRID_BOUNDS.nx * VERTICAL_AERODECK_GRID_BOUNDS.ny * (VERTICAL_AERODECK_GRID_BOUNDS.nz + 1));
+
+interface AxisCorrection {
+  count: number;
+  faces: Uint32Array;
+  negIdx: Uint32Array;
+  posIdx: Uint32Array;
+  cond: Float32Array;
+}
+
+function createAxisCorrection(maxFaces: number): AxisCorrection {
+  return {
+    count: 0,
+    faces: new Uint32Array(maxFaces),
+    negIdx: new Uint32Array(maxFaces),
+    posIdx: new Uint32Array(maxFaces),
+    cond: new Float32Array(maxFaces),
+  };
+}
+
+function applyAxisCorrection(velocity: Float32Array, pPadded: Float32Array, corr: AxisCorrection, msPerPa: number) {
+  const { count, faces, negIdx, posIdx, cond } = corr;
+  for (let i = 0; i < count; i++) {
+    const f = faces[i];
+    velocity[f] -= msPerPa * cond[i] * (pPadded[posIdx[i]] - pPadded[negIdx[i]]);
+  }
+}
 
 /** Staggered-grid pressure projection with a diagonally preconditioned CG solve. */
 export class PressureProjector {
-  private readonly diag = new Float32Array(GRID_TOTAL);
-  private readonly inverse = new Float32Array(GRID_TOTAL);
-  private readonly weights = new Float32Array(GRID_TOTAL * 6);
-  private readonly pressure = new Float32Array(GRID_TOTAL + 2 * SLAB);
-  private readonly direction = new Float32Array(GRID_TOTAL + 2 * SLAB);
-  private readonly residual = new Float32Array(GRID_TOTAL);
-  private readonly product = new Float32Array(GRID_TOTAL);
-  private readonly faceX = new Uint32Array(GRID_TOTAL);
-  private readonly faceY = new Uint32Array(GRID_TOTAL);
-  private readonly ventWeight = new Float64Array(GRID_TOTAL);
+  private readonly diag = new Float32Array(MAX_GRID_TOTAL);
+  private readonly inverse = new Float32Array(MAX_GRID_TOTAL);
+  private readonly weights = new Float32Array(MAX_GRID_TOTAL * 6);
+  private readonly pressure = new Float32Array(MAX_GRID_TOTAL + 2 * MAX_GRID_SLAB);
+  private readonly direction = new Float32Array(MAX_GRID_TOTAL + 2 * MAX_GRID_SLAB);
+  private readonly pPadded = new Float32Array(MAX_GRID_TOTAL + 1);
+  private readonly residual = new Float32Array(MAX_GRID_TOTAL);
+  private readonly product = new Float32Array(MAX_GRID_TOTAL);
+  private readonly sCells = new Uint32Array(MAX_GRID_TOTAL);
+  private readonly faceX = new Uint32Array(MAX_GRID_TOTAL);
+  private readonly faceY = new Uint32Array(MAX_GRID_TOTAL);
+  private readonly ventWeight = new Float64Array(MAX_GRID_TOTAL);
+  private readonly corrU = createAxisCorrection(MAX_U_FACES);
+  private readonly corrV = createAxisCorrection(MAX_V_FACES);
+  private readonly corrW = createAxisCorrection(MAX_W_FACES);
+  private nx = GRID_NX;
+  private ny = GRID_NY;
+  private slab = GRID_NX * GRID_NY;
   private ventWeightSum = 0;
 
-  rebuild(cells: Uint32Array, [cx, cy, cz]: FaceArrays, [ax, ay, az]: BoundaryFaces) {
+  rebuild(cells: Uint32Array, [cx, cy, cz]: FaceArrays, [ax, ay, az]: BoundaryFaces, nx = GRID_NX, ny = GRID_NY) {
+    this.nx = nx;
+    this.ny = ny;
+    const slab = nx * ny;
+    this.slab = slab;
+    this.pressure.fill(0);
+    this.direction.fill(0);
     this.ventWeightSum = 0;
-    for (const c of cells) {
-      const i = c % GRID_NX;
-      const j = Math.floor(c / GRID_NX) % GRID_NY;
-      const k = Math.floor(c / SLAB);
-      const x = uIndex(i, j, k), y = vIndex(i, j, k), z = wIndex(i, j, k);
-      this.faceX[c] = x;
-      this.faceY[c] = y;
-      const d = cx[x] + cx[x + 1] + cy[y] + cy[y + GRID_NX] + cz[z] + cz[z + SLAB];
-      this.diag[c] = d;
-      this.inverse[c] = d > 0 ? 1 / d : 0;
-      const o = c * 6;
+    const cellCount = cells.length;
+    for (let index = 0; index < cellCount; index++) {
+      const c = cells[index];
+      const i = c % nx;
+      const j = Math.floor(c / nx) % ny;
+      const k = Math.floor(c / slab);
+      const x = uIndex(i, j, k, nx, ny), y = vIndex(i, j, k, nx, ny), z = wIndex(i, j, k, nx, ny);
+      this.sCells[index] = c + slab;
+      this.faceX[index] = x;
+      this.faceY[index] = y;
+      const d = cx[x] + cx[x + 1] + cy[y] + cy[y + nx] + cz[z] + cz[z + slab];
+      this.diag[index] = d;
+      this.inverse[index] = d > 0 ? 1 / d : 0;
+      const o = index * 6;
       const ventWeight = (ax[x] ? cx[x] : 0) + (ax[x + 1] ? cx[x + 1] : 0)
-        + (ay[y] ? cy[y] : 0) + (ay[y + GRID_NX] ? cy[y + GRID_NX] : 0)
-        + (az[z] ? cz[z] : 0) + (az[z + SLAB] ? cz[z + SLAB] : 0);
-      this.ventWeight[c] = ventWeight;
+        + (ay[y] ? cy[y] : 0) + (ay[y + nx] ? cy[y + nx] : 0)
+        + (az[z] ? cz[z] : 0) + (az[z + slab] ? cz[z + slab] : 0);
+      this.ventWeight[index] = ventWeight;
       this.ventWeightSum += ventWeight;
       this.weights[o] = ax[x] ? 0 : cx[x];
       this.weights[o + 1] = ax[x + 1] ? 0 : cx[x + 1];
       this.weights[o + 2] = ay[y] ? 0 : cy[y];
-      this.weights[o + 3] = ay[y + GRID_NX] ? 0 : cy[y + GRID_NX];
+      this.weights[o + 3] = ay[y + nx] ? 0 : cy[y + nx];
       this.weights[o + 4] = az[z] ? 0 : cz[z];
-      this.weights[o + 5] = az[z + SLAB] ? 0 : cz[z + SLAB];
+      this.weights[o + 5] = az[z + slab] ? 0 : cz[z + slab];
     }
+
+    let uCount = 0;
+    for (let f = 0; f < cx.length; f++) {
+      const cond = cx[f];
+      if (!cond) continue;
+      const right = f - Math.floor(f / (nx + 1));
+      this.corrU.faces[uCount] = f;
+      this.corrU.negIdx[uCount] = ax[f] === 1 ? 0 : right;
+      this.corrU.posIdx[uCount] = ax[f] === 2 ? 0 : right + 1;
+      this.corrU.cond[uCount] = cond;
+      uCount++;
+    }
+    this.corrU.count = uCount;
+
+    let vCount = 0;
+    for (let f = 0; f < cy.length; f++) {
+      const cond = cy[f];
+      if (!cond) continue;
+      const top = f - nx * Math.floor(f / ((ny + 1) * nx));
+      this.corrV.faces[vCount] = f;
+      this.corrV.negIdx[vCount] = ay[f] === 1 ? 0 : top - nx + 1;
+      this.corrV.posIdx[vCount] = ay[f] === 2 ? 0 : top + 1;
+      this.corrV.cond[vCount] = cond;
+      vCount++;
+    }
+    this.corrV.count = vCount;
+
+    let wCount = 0;
+    for (let f = 0; f < cz.length; f++) {
+      const cond = cz[f];
+      if (!cond) continue;
+      this.corrW.faces[wCount] = f;
+      this.corrW.negIdx[wCount] = az[f] === 1 ? 0 : f - slab + 1;
+      this.corrW.posIdx[wCount] = az[f] === 2 ? 0 : f + 1;
+      this.corrW.cond[wCount] = cond;
+      wCount++;
+    }
+    this.corrW.count = wCount;
   }
 
   project(
     field: AirflowSnapshot,
     cells: Uint32Array,
-    conductances: FaceArrays,
-    boundaries: BoundaryFaces,
+    _conductances: FaceArrays,
+    _boundaries: BoundaryFaces,
     density: number,
     dt: number,
     iterations: number,
   ) {
+    const cellCount = cells.length;
+    const nx = this.nx;
+    const slab = this.slab;
     const pressure = this.pressure, direction = this.direction;
     const residual = this.residual, product = this.product;
     const diag = this.diag, inverse = this.inverse, w = this.weights;
+    const sCells = this.sCells, faceX = this.faceX, faceY = this.faceY;
+    const u = field.u, v = field.v, fW = field.w;
     const paPerMs = density * GRID_DX / dt;
-    pressure.set(field.p, SLAB);
+    pressure.set(field.p, slab);
     let rr = 0;
     let netRhs = 0;
-    for (let index = 0; index < cells.length; index++) {
-      const c = cells[index], x = this.faceX[c], y = this.faceY[c];
-      const o = c * 6, s = c + SLAB;
-      const div = field.u[x + 1] - field.u[x] + field.v[y + GRID_NX] - field.v[y] + field.w[c + SLAB] - field.w[c];
-      const ap = diag[c] * pressure[s]
+    for (let index = 0; index < cellCount; index++) {
+      const c = cells[index], s = sCells[index], x = faceX[index], y = faceY[index], o = index * 6;
+      const div = u[x + 1] - u[x] + v[y + nx] - v[y] + fW[c + slab] - fW[c];
+      const ap = diag[index] * pressure[s]
         - w[o] * pressure[s - 1] - w[o + 1] * pressure[s + 1]
-        - w[o + 2] * pressure[s - GRID_NX] - w[o + 3] * pressure[s + GRID_NX]
-        - w[o + 4] * pressure[s - SLAB] - w[o + 5] * pressure[s + SLAB];
+        - w[o + 2] * pressure[s - nx] - w[o + 3] * pressure[s + nx]
+        - w[o + 4] * pressure[s - slab] - w[o + 5] * pressure[s + slab];
       const r = -div * paPerMs - ap;
       netRhs -= div * paPerMs;
-      residual[c] = r;
-      direction[s] = r * inverse[c];
-      rr += r * direction[s];
+      residual[index] = r;
+      const dir = r * inverse[index];
+      direction[s] = dir;
+      rr += r * dir;
     }
 
     // Absolute tolerance is expressed in physical RMS divergence (1/s).
-    const tolerance = cells.length * (0.06 * GRID_DX * paPerMs) ** 2;
+    const tolerance = cellCount * (0.06 * GRID_DX * paPerMs) ** 2;
     for (let iteration = 0; iteration < iterations && rr > tolerance; iteration++) {
       let denom = 0;
-      for (let index = 0; index < cells.length; index++) {
-        const c = cells[index], s = c + SLAB, o = c * 6;
-        const aq = diag[c] * direction[s]
+      for (let index = 0; index < cellCount; index++) {
+        const s = sCells[index], o = index * 6;
+        const d = direction[s];
+        const aq = diag[index] * d
           - w[o] * direction[s - 1] - w[o + 1] * direction[s + 1]
-          - w[o + 2] * direction[s - GRID_NX] - w[o + 3] * direction[s + GRID_NX]
-          - w[o + 4] * direction[s - SLAB] - w[o + 5] * direction[s + SLAB];
-        product[c] = aq;
-        denom += direction[s] * aq;
+          - w[o + 2] * direction[s - nx] - w[o + 3] * direction[s + nx]
+          - w[o + 4] * direction[s - slab] - w[o + 5] * direction[s + slab];
+        product[index] = aq;
+        denom += d * aq;
       }
       if (denom <= 1e-14) break;
       const alpha = rr / denom;
       let next = 0;
-      for (let index = 0; index < cells.length; index++) {
-        const c = cells[index];
-        pressure[c + SLAB] += alpha * direction[c + SLAB];
-        residual[c] -= alpha * product[c];
-        next += residual[c] ** 2 * inverse[c];
+      for (let index = 0; index < cellCount; index++) {
+        const s = sCells[index];
+        pressure[s] += alpha * direction[s];
+        const r = residual[index] - alpha * product[index];
+        residual[index] = r;
+        next += r * r * inverse[index];
       }
       const beta = next / rr;
-      for (let index = 0; index < cells.length; index++) {
-        const c = cells[index];
-        direction[c + SLAB] = residual[c] * inverse[c] + beta * direction[c + SLAB];
+      for (let index = 0; index < cellCount; index++) {
+        const s = sCells[index];
+        direction[s] = residual[index] * inverse[index] + beta * direction[s];
       }
       rr = next;
     }
@@ -109,38 +202,23 @@ export class PressureProjector {
     // Solve the remaining constant-pressure mode against the ambient vents.
     // An equal shift in case pressure preserves interior gradients and closes global flow.
     let ventPressure = 0;
-    for (const c of cells) ventPressure += this.ventWeight[c] * pressure[c + SLAB];
+    const ventWeight = this.ventWeight;
+    for (let index = 0; index < cellCount; index++) {
+      ventPressure += ventWeight[index] * pressure[sCells[index]];
+    }
     const offset = this.ventWeightSum > 0 ? (netRhs - ventPressure) / this.ventWeightSum : 0;
-    for (const c of cells) field.p[c] = pressure[c + SLAB] + offset;
-    this.correctFaces(field, conductances, boundaries, 1 / paPerMs);
-  }
-
-  private correctFaces(
-    field: AirflowSnapshot,
-    [cx, cy, cz]: FaceArrays,
-    [ax, ay, az]: BoundaryFaces,
-    msPerPa: number,
-  ) {
-    const { u, v, w, p } = field;
-    for (let f = 0; f < u.length; f++) {
-      if (!cx[f]) continue;
-      const right = f - Math.floor(f / (GRID_NX + 1));
-      const leftP = ax[f] === 1 ? 0 : p[right - 1];
-      const rightP = ax[f] === 2 ? 0 : p[right];
-      u[f] -= msPerPa * cx[f] * (rightP - leftP);
+    const fp = field.p;
+    const pPadded = this.pPadded;
+    pPadded[0] = 0;
+    for (let index = 0; index < cellCount; index++) {
+      const c = cells[index];
+      const pv = pressure[sCells[index]] + offset;
+      fp[c] = pv;
+      pPadded[c + 1] = pv;
     }
-    for (let f = 0; f < v.length; f++) {
-      if (!cy[f]) continue;
-      const top = f - GRID_NX * Math.floor(f / ((GRID_NY + 1) * GRID_NX));
-      const bottomP = ay[f] === 1 ? 0 : p[top - GRID_NX];
-      const topP = ay[f] === 2 ? 0 : p[top];
-      v[f] -= msPerPa * cy[f] * (topP - bottomP);
-    }
-    for (let f = 0; f < w.length; f++) {
-      if (!cz[f]) continue;
-      const backP = az[f] === 1 ? 0 : p[f - SLAB];
-      const frontP = az[f] === 2 ? 0 : p[f];
-      w[f] -= msPerPa * cz[f] * (frontP - backP);
-    }
+    const msPerPa = 1 / paPerMs;
+    applyAxisCorrection(u, pPadded, this.corrU, msPerPa);
+    applyAxisCorrection(v, pPadded, this.corrV, msPerPa);
+    applyAxisCorrection(fW, pPadded, this.corrW, msPerPa);
   }
 }

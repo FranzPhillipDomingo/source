@@ -1,0 +1,8 @@
+{
+  "label": "1.1.0 · ARCTIC swap",
+  "baseProfileId": "stable110",
+  "fans": {
+    "top": "arcticP12SlimPwmPst",
+    "radiator": "arcticP12ProPstCo"
+  }
+}

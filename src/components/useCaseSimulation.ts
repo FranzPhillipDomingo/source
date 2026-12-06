@@ -7,6 +7,13 @@ import { FAST_FORWARD_TICKS, TICK_SECONDS, SimulationRequest, SimulationResponse
 
 type FrameResponse = Extract<SimulationResponse, { kind: 'frame' }>;
 
+interface PendingBatch {
+  runId: number;
+  expectB: boolean;
+  a: FrameResponse | null;
+  b: FrameResponse | null;
+}
+
 export function useCaseSimulation(
   inputs: SimulationInputs,
   profileB: ProfileId | null,
@@ -17,8 +24,10 @@ export function useCaseSimulation(
 ) {
   const settings = useRef({ inputs, profileB, paused, customProfiles, suspended });
   settings.current = { inputs, profileB, paused, customProfiles, suspended };
-  const workerRef = useRef<Worker | null>(null);
+  const workerARef = useRef<Worker | null>(null);
+  const workerBRef = useRef<Worker | null>(null);
   const busy = useRef(false);
+  const pendingBatchRef = useRef<PendingBatch | null>(null);
   const restartPending = useRef(true);
   const stepsPending = useRef(0);
   const fastTicks = useRef(0);
@@ -28,75 +37,120 @@ export function useCaseSimulation(
   const [remainingSec, setRemainingSec] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
+  const reportError = useCallback((message: string) => {
+    failed.current = true;
+    fastTicks.current = 0;
+    stepsPending.current = 0;
+    busy.current = false;
+    pendingBatchRef.current = null;
+    setRemainingSec(0);
+    setError(message);
+  }, []);
+
   const dispatch = useCallback((automatic: boolean) => {
-    const worker = workerRef.current;
-    if (!worker || busy.current || failed.current || settings.current.suspended) return;
-    const { inputs: current, profileB: second, paused: isPaused, customProfiles: profiles } = settings.current;
-    let message: SimulationRequest;
+    const workerA = workerARef.current;
+    const { inputs: current, profileB: second, paused: isPaused, customProfiles: profiles, suspended: isSuspended } = settings.current;
+    const workerB = second ? workerBRef.current : null;
+    if (!workerA || (second && !workerB) || busy.current || failed.current || isSuspended) return;
+
+    let messageA: SimulationRequest;
     if (restartPending.current) {
       restartPending.current = false;
-      message = { kind: 'reset', runId: runId.current, inputs: current, profileB: second, customProfiles: profiles };
+      messageA = { kind: 'reset', runId: runId.current, inputs: current, profileB: null, customProfiles: profiles };
     } else if (fastTicks.current > 0) {
-      message = { kind: 'advance', runId: runId.current, inputs: current, ticks: Math.min(4, fastTicks.current), fast: true };
+      messageA = { kind: 'advance', runId: runId.current, inputs: current, ticks: Math.min(4, fastTicks.current), fast: true };
     } else if (stepsPending.current > 0 || (automatic && !isPaused && !document.hidden)) {
       stepsPending.current = Math.max(0, stepsPending.current - 1);
-      message = { kind: 'advance', runId: runId.current, inputs: current, ticks: 1, fast: false };
+      messageA = { kind: 'advance', runId: runId.current, inputs: current, ticks: 1, fast: false };
     } else {
       return;
     }
+
     busy.current = true;
-    worker.postMessage(message);
+    pendingBatchRef.current = { runId: messageA.runId, expectB: Boolean(second && workerB), a: null, b: null };
+    workerA.postMessage(messageA);
+    if (second && workerB) {
+      workerB.postMessage({ ...messageA, inputs: { ...current, profileId: second } });
+    }
   }, []);
 
+  const handleWorkerMessage = useCallback((slot: 'a' | 'b', data: SimulationResponse) => {
+    if (data.runId !== runId.current) return;
+    if (data.kind === 'error') {
+      reportError(data.message);
+      return;
+    }
+    const batch = pendingBatchRef.current;
+    if (!batch || batch.runId !== data.runId) return;
+    batch[slot] = data;
+    if (!batch.a || (batch.expectB && !batch.b)) return;
+
+    busy.current = false;
+    pendingBatchRef.current = null;
+    const combined: FrameResponse = {
+      ...batch.a,
+      b: batch.b ? batch.b.a : null,
+    };
+    setFrame(combined);
+    if (combined.fastTicks > 0) {
+      fastTicks.current = Math.max(0, fastTicks.current - combined.fastTicks);
+      setRemainingSec(fastTicks.current * TICK_SECONDS);
+    }
+    dispatch(false);
+  }, [dispatch, reportError]);
+
   useEffect(() => {
-    let worker: Worker;
+    let workerA: Worker;
     try {
-      worker = new Worker(new URL('../lib/physics/simulation.worker.ts', import.meta.url));
+      workerA = new Worker(new URL('../lib/physics/simulation.worker.ts', import.meta.url));
     } catch {
       setError('The simulation worker could not start.');
       return;
     }
-    workerRef.current = worker;
+    workerARef.current = workerA;
     busy.current = false;
-    const reportError = (message: string) => {
-      failed.current = true;
-      fastTicks.current = 0;
-      stepsPending.current = 0;
-      busy.current = false;
-      setRemainingSec(0);
-      setError(message);
-    };
-    worker.onmessage = ({ data }: MessageEvent<SimulationResponse>) => {
-      busy.current = false;
-      if (data.runId === runId.current) {
-        if (data.kind === 'error') {
-          reportError(data.message);
-          return;
-        }
-        setFrame(data);
-        if (data.fastTicks > 0) {
-          fastTicks.current = Math.max(0, fastTicks.current - data.fastTicks);
-          setRemainingSec(fastTicks.current * TICK_SECONDS);
-        }
-      }
-      dispatch(false);
-    };
-    worker.onerror = () => reportError('The simulation worker stopped unexpectedly.');
-    worker.onmessageerror = () => reportError('The simulation data could not be read.');
+    workerA.onmessage = ({ data }: MessageEvent<SimulationResponse>) => handleWorkerMessage('a', data);
+    workerA.onerror = () => reportError('The simulation worker stopped unexpectedly.');
+    workerA.onmessageerror = () => reportError('The simulation data could not be read.');
     const timer = window.setInterval(() => dispatch(true), TICK_SECONDS * 1000);
     return () => {
       window.clearInterval(timer);
-      workerRef.current = null;
-      worker.terminate();
+      workerARef.current = null;
+      workerA.terminate();
     };
-  }, [dispatch]);
+  }, [dispatch, handleWorkerMessage, reportError]);
+
+  useEffect(() => {
+    if (!profileB) {
+      workerBRef.current?.terminate();
+      workerBRef.current = null;
+      return;
+    }
+    let workerB: Worker;
+    try {
+      workerB = new Worker(new URL('../lib/physics/simulation.worker.ts', import.meta.url));
+    } catch {
+      reportError('The comparison simulation worker could not start.');
+      return;
+    }
+    workerBRef.current = workerB;
+    workerB.onmessage = ({ data }: MessageEvent<SimulationResponse>) => handleWorkerMessage('b', data);
+    workerB.onerror = () => reportError('The comparison simulation worker stopped unexpectedly.');
+    workerB.onmessageerror = () => reportError('The comparison simulation data could not be read.');
+    return () => {
+      workerBRef.current = null;
+      workerB.terminate();
+    };
+  }, [profileB, handleWorkerMessage, reportError]);
 
   const reset = useCallback(() => {
     runId.current++;
     fastTicks.current = 0;
     stepsPending.current = 0;
+    busy.current = false;
+    pendingBatchRef.current = null;
     restartPending.current = true;
-    if (workerRef.current) {
+    if (workerARef.current) {
       failed.current = false;
       setError(null);
     }
@@ -106,6 +160,9 @@ export function useCaseSimulation(
   }, [dispatch]);
 
   useEffect(reset, [inputs.profileId, profileB, profileVersion, reset]);
+  useEffect(() => {
+    if (!suspended) dispatch(false);
+  }, [suspended, dispatch]);
 
   const singleStep = () => {
     if (failed.current || fastTicks.current) return;

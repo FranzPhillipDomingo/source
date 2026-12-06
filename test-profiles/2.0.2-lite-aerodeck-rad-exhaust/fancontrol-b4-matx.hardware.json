@@ -1,0 +1,12 @@
+{
+  "label": "2.0.2-lite-aerodeck (Rad Exhaust)",
+  "baseProfileId": "stable202LiteAerodeck",
+  "layout": "verticalAerodeck",
+  "radiatorDirection": "exhaust",
+  "category": "Test profiles",
+  "fans": {
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

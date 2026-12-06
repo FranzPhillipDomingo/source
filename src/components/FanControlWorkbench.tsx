@@ -9,7 +9,8 @@ import {
 } from '@/components/AirflowViewport';
 import { ProfileComparison } from '@/components/ProfileComparison';
 import { BenchmarkDialog } from '@/components/BenchmarkDialog';
-import { PROBE_LOCATIONS, TemperatureLegend, TemperatureProbe } from '@/components/TemperatureProbe';
+import { getProbeLocations, ComponentHeatLegend, TemperatureLegend, TemperatureProbe } from '@/components/TemperatureProbe';
+import { ThermalHistoryChart, type ThermalSample } from '@/components/ThermalHistoryChart';
 import { useCaseSimulation } from '@/components/useCaseSimulation';
 import { AIRFLOW_CONTROLS, DUST_PERCENT_RANGE, HARDWARE_FAULT_CONTROLS, ROOM_AMBIENT_RANGE, SENSOR_FAULT_CONTROLS } from '@/components/simulationControls';
 import {
@@ -19,19 +20,20 @@ import {
   FaultIcon,
   InfoCircleIcon,
   ShieldCheckIcon,
+  ThermometerIcon,
 } from '@/components/Icons';
-import { CASE_CENTER, COMPONENT_SPECS, DESK_GAP_MM, FLOW_SPECS, REASONING_ITEMS, Vec3 } from '@/lib/caseGeometry';
+import {
+  CASE_CENTER, CaseLayoutId, DESK_GAP_MM, REASONING_ITEMS, Vec3, VERTICAL_DESK_GAP_MM, getCaseSpecs,
+} from '@/lib/caseGeometry';
+import type { FanHardwareOverrides, RadiatorDirection } from '@/lib/fanHardware';
 import { getAllProfiles, getProfile, registerProfiles, ProfileDefinition, ProfileId } from '@/lib/fanProfiles';
-import { extractAirSlice, slicePositionMm, SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/airflowField';
+import { extractAirSlice, gridBoundsForLayout, slicePositionMm, SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/airflowField';
 import { coolingPerformance } from '@/lib/physics/coolingComparison';
 import { FIELD_SCALES, scaleCss } from '@/lib/physics/fieldColors';
 import {
   CFDMetrics,
   DEFAULT_FAULTS,
   DEFAULT_UNCERTAINTIES,
-  GRID_NX,
-  GRID_NY,
-  GRID_NZ,
   PhysicsUncertainties,
   SimulationFaults,
   SimulationInputs,
@@ -39,18 +41,20 @@ import {
   WorkloadPresetId,
 } from '@/lib/physics/cfdSolver';
 
+const VERTICAL_SPECS = getCaseSpecs('verticalAerodeck');
 const INITIAL_PARTS: Record<string, boolean> = Object.fromEntries(
-  COMPONENT_SPECS.map((c) => [c.id, true]),
+  VERTICAL_SPECS.components.map((c) => [c.id, true]),
 );
 const INITIAL_FLOWS: Record<string, boolean> = Object.fromEntries(
-  FLOW_SPECS.map((f) => [f.id, true]),
+  VERTICAL_SPECS.flows.map((f) => [f.id, true]),
 );
 
 function getFlowSpeeds(metrics: CFDMetrics): Record<string, number> {
   const f = metrics.flowsCfm;
   return {
     side: Math.max(0.25, f.radiator / 35),
-    bottom: Math.max(0.25, f.bottom / 38),
+    ...(f.bottom !== undefined ? { bottom: Math.max(0.25, f.bottom / 38) } : {}),
+    ...(f.aerodeck !== undefined ? { aerodeck: Math.max(0.25, f.aerodeck / 38) } : {}),
     gpu: Math.max(0.25, (f.gpuScreenCooling + metrics.rpms.gpu / 900) / 14),
     gpuSide: Math.max(0.25, f.gpuSideFins / 18),
     gpuRear: Math.max(0.2, Math.abs(f.rearPassiveBleed) / 12),
@@ -67,6 +71,15 @@ const CHECK_ROWS: [string, string, number, (m: CFDMetrics) => number][] = [
   ['Internal dust ingress', 'mg/hr', 3, (m) => m.diagnostics.dustIngressMgHr],
   ['Filter dust load', 'mg/hr', 2, (m) => m.diagnostics.filterLoadMgHr],
   ['Stagnant hot cells', '%', 1, (m) => m.diagnostics.stagnantHotPct],
+  ['PSU bay temperature', '°C', 1, (m) => m.diagnostics.psuC],
+  ['Case air mean', '°C', 1, (m) => m.diagnostics.meanAirTempC],
+  ['Case air peak', '°C', 1, (m) => m.diagnostics.maxAirTempC],
+  ['Case shell (est.)', '°C', 1, (m) => m.diagnostics.caseShellTempC],
+  ['Case-air rise above room', '°C', 1, (m) => m.diagnostics.caseAirRiseC],
+  ['Thermal soak rate', '°C/min', 2, (m) => m.diagnostics.soakRateCPerMin],
+  ['Radiator air warming', '°C', 1, (m) => m.diagnostics.radAirAddedC],
+  ['SSD air warming', '°C', 1, (m) => m.diagnostics.ssdAirAddedC],
+  ['RAM air warming', '°C', 1, (m) => m.diagnostics.dimmAirAddedC],
   ['GPU intake air', '°C', 1, (m) => m.diagnostics.gpuIntakeTempC],
   ['Hose pocket air', '°C', 1, (m) => m.diagnostics.hosePocketTempC],
   ['Fan backflow', 'CFM', 2, (m) => m.diagnostics.backflowCfm],
@@ -83,14 +96,32 @@ const CHECK_ROWS: [string, string, number, (m: CFDMetrics) => number][] = [
   ['Peak local flow divergence', 's⁻¹', 2, (m) => m.maxDivergence],
 ];
 
-function ModelChecks({ a, b }: { a: CFDMetrics; b: CFDMetrics | null }) {
+function ModelChecks({ a, b, layout, hasBottomFans, fanHardware, radiatorDirection = 'intake' }: {
+  a: CFDMetrics;
+  b: CFDMetrics | null;
+  layout: CaseLayoutId;
+  hasBottomFans: boolean;
+  fanHardware?: FanHardwareOverrides;
+  radiatorDirection?: RadiatorDirection;
+}) {
+  const bounds = gridBoundsForLayout(layout);
+  const isVertical = layout === 'verticalAerodeck';
+  const deckName = fanHardware?.aerodeck?.name ?? 'P12 Pro PST CO';
+  const radName = fanHardware?.radiator?.name ?? 'RS120';
+  const radRole = radiatorDirection === 'exhaust' ? 'exhausting' : 'intake';
   return (
     <details className="wb-card wb-model-checks">
       <summary>Model, acoustics &amp; conservation checks</summary>
-      <p>{GRID_NX} × {GRID_NY} × {GRID_NZ} grid at 10 mm. Airflow relaxes around the current fan speeds using pressure, porous resistance and buoyancy. The heat balance includes CPU and GPU power, board power and PSU losses.</p>
-      <p>Fan RPM uses recorded duty calibration. Dust buildup increases external side filter drag, floor filter drag, passive mesh obstruction, and radiator/GPU fin fouling.</p>
-      <p>The tabletop leaves a modeled {DESK_GAP_MM} mm gap under the case. Sideways flow through this gap adds resistance to the bottom intake.</p>
-      <p>The case is modeled at 400 mm long, with 55 mm between the rightmost bottom fan and the front wall.</p>
+      <p>{bounds.nx} × {bounds.ny} × {bounds.nz} grid at 10 mm. Airflow relaxes around the current fan speeds using pressure, porous resistance and buoyancy. The heat balance includes CPU and GPU power, board power and PSU losses.</p>
+      <p>Fan RPM uses the recorded stock calibration or the selected profile’s fan model. Dust increases filter, mesh, radiator and GPU fin resistance.</p>
+      {isVertical ? (
+        <p>Standard Lian Li Vertical Mode rotates the B4-mATX onto its rear integrated feet ({VERTICAL_DESK_GAP_MM} mm clearance above tabletop) with the 41.2 mm Vertical AeroDeck (3 × {deckName}) bolted on the front face{hasBottomFans ? ' in series with the inner front 3 × P12 Pro Reverse' : ' with the inner front/bottom fans removed'} and 3 × {radName} {radRole} on the side radiator.</p>
+      ) : (
+        <>
+          <p>The tabletop leaves a modeled {DESK_GAP_MM} mm gap under the case. Sideways flow through this gap adds resistance to the bottom intake.</p>
+          <p>The case is modeled at 400 mm long, with 55 mm between the rightmost bottom fan and the front wall.</p>
+        </>
+      )}
       <table className="wb-compare-table">
         <thead>
           <tr><th scope="col">Check</th><th scope="col">{b ? 'A' : 'Value'}</th>{b && <th scope="col">B</th>}</tr>
@@ -128,9 +159,12 @@ export function FanControlWorkbench() {
 
   const [paused, setPaused] = useState(false);
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<'live' | 'tuning' | 'inspect'>('live');
+  const [cameraPreset, setCameraPreset] = useState<CameraPresetKey>('assembled');
   const [xray, setXray] = useState(false);
   const [ortho, setOrtho] = useState(false);
   const [showCfdParticles, setShowCfdParticles] = useState(true);
+  const [thermalView, setThermalView] = useState(false);
   const [roomRadius, setRoomRadius] = useState(200);
   const [showSchematicArrows, setShowSchematicArrows] = useState(false);
 
@@ -139,7 +173,7 @@ export function FanControlWorkbench() {
   const [sliceMetric, setSliceMetric] = useState<SliceMetric>('temp');
   const [sliceFraction, setSliceFraction] = useState(0.45);
   const [probeEnabled, setProbeEnabled] = useState(false);
-  const [probePoint, setProbePoint] = useState<Vec3>(PROBE_LOCATIONS[0].point);
+  const [probePoint, setProbePoint] = useState<Vec3>(getProbeLocations('horizontal')[0].point);
 
   const [visibleParts, setVisibleParts] = useState<Record<string, boolean>>(() => ({
     ...INITIAL_PARTS,
@@ -176,11 +210,72 @@ export function FanControlWorkbench() {
   const field = frame?.a.field ?? null;
   const fieldB = frame?.b?.field ?? null;
   const applied = frame?.inputs ?? inputs;
+  const profileDef = getProfile(profileId);
+  const profileDefB = getProfile(profileIdB);
+  const caseLayout: CaseLayoutId = profileDef.caseLayout ?? 'horizontal';
+  const caseLayoutB: CaseLayoutId = profileDefB.caseLayout ?? 'horizontal';
+  const hasBottomFans = Boolean(profileDef.controls.bottom);
+  const hasBottomFansB = Boolean(profileDefB.controls.bottom);
+  const radiatorDirection: RadiatorDirection = profileDef.radiatorDirection ?? 'intake';
+  const radiatorDirectionB: RadiatorDirection = profileDefB.radiatorDirection ?? 'intake';
+  const specs = useMemo(
+    () => getCaseSpecs(caseLayout, hasBottomFans, profileDef.fanHardware, radiatorDirection),
+    [caseLayout, hasBottomFans, profileDef.fanHardware, radiatorDirection],
+  );
+  const fanHardware = getProfile(applied.profileId).fanHardware;
+  const prevLayoutRef = useRef<CaseLayoutId>(caseLayout);
+  useEffect(() => {
+    if (prevLayoutRef.current === caseLayout) return;
+    prevLayoutRef.current = caseLayout;
+    setProbePoint(getProbeLocations(caseLayout)[0].point);
+    vpRef.current?.applyPreset('assembled');
+  }, [caseLayout]);
   const inputsPending = paused && frame && JSON.stringify(inputs) !== JSON.stringify(applied);
+  const [thermalHistory, setThermalHistory] = useState<ThermalSample[]>([]);
+  const lastHistoryKeyRef = useRef<{ runId: number; lastTime: number }>({ runId: -1, lastTime: -1 });
+  useEffect(() => {
+    if (!frame) {
+      lastHistoryKeyRef.current = { runId: -1, lastTime: -1 };
+      setThermalHistory([]);
+      return;
+    }
+    const m = frame.a.metrics;
+    const nextSample: ThermalSample = {
+      timeSec: m.simTimeSec,
+      ambientC: frame.inputs.ambientC,
+      cpu: m.physicalTemps.cpu,
+      hotspot: m.physicalTemps.hotspot,
+      coolant: m.coolantC,
+      ssd: m.physicalTemps.ssd,
+      caseAir: m.diagnostics.meanAirTempC,
+      caseShell: m.diagnostics.caseShellTempC,
+    };
+    const prevKey = lastHistoryKeyRef.current;
+    if (frame.runId !== prevKey.runId || m.simTimeSec < prevKey.lastTime) {
+      lastHistoryKeyRef.current = { runId: frame.runId, lastTime: m.simTimeSec };
+      setThermalHistory([nextSample]);
+      return;
+    }
+    if (m.simTimeSec === prevKey.lastTime) return;
+    lastHistoryKeyRef.current = { runId: frame.runId, lastTime: m.simTimeSec };
+    setThermalHistory((prev) => {
+      const updated = [...prev, nextSample];
+      if (updated.length <= 240) return updated;
+      return updated.filter((_, i) => i === 0 || i >= updated.length - 40 || i % 2 === 0);
+    });
+  }, [frame]);
   const sliceTex = useMemo(() => sliceEnabled && field ? extractAirSlice(field, sliceAxis, sliceFraction, sliceMetric) : null,
     [field, sliceEnabled, sliceAxis, sliceFraction, sliceMetric]);
   const sliceTexB = useMemo(() => sliceEnabled && fieldB ? extractAirSlice(fieldB, sliceAxis, sliceFraction, sliceMetric) : null,
     [fieldB, sliceEnabled, sliceAxis, sliceFraction, sliceMetric]);
+  const sliceOverlayA = useMemo(
+    () => ({ enabled: sliceEnabled, axis: sliceAxis, fraction: sliceFraction, metric: sliceMetric, texture: sliceTex }),
+    [sliceEnabled, sliceAxis, sliceFraction, sliceMetric, sliceTex],
+  );
+  const sliceOverlayB = useMemo(
+    () => ({ enabled: sliceEnabled, axis: sliceAxis, fraction: sliceFraction, metric: sliceMetric, texture: sliceTexB }),
+    [sliceEnabled, sliceAxis, sliceFraction, sliceMetric, sliceTexB],
+  );
 
   useEffect(() => {
     fetch('/api/profiles')
@@ -218,19 +313,35 @@ export function FanControlWorkbench() {
     vpRef.current?.applyPreset(item.preset as CameraPresetKey);
   };
 
-  const panelsOpen = !(visibleParts.sideMesh || visibleParts.sideFilter);
+  const sidebarTabOrder = ['live', 'tuning', 'inspect'] as const;
+  const handleSidebarTabKeyDown = (event: React.KeyboardEvent, index: number) => {
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % sidebarTabOrder.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + sidebarTabOrder.length) % sidebarTabOrder.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = sidebarTabOrder.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    setSidebarTab(sidebarTabOrder[nextIndex]);
+    document.getElementById(`wb-sidebar-tab-${sidebarTabOrder[nextIndex]}`)?.focus();
+  };
+
+  const panelsOpen = !(visibleParts.sideMesh || (radiatorDirection !== 'exhaust' && visibleParts.sideFilter));
   const flowSpeeds = useMemo(() => metrics ? getFlowSpeeds(metrics) : {}, [metrics]);
   const flowSpeedsB = useMemo(() => metricsB ? getFlowSpeeds(metricsB) : {}, [metricsB]);
   const livePerformance = useMemo(
     () => (metrics ? coolingPerformance(metrics, applied.ambientC) : null),
     [metrics, applied.ambientC],
   );
-  const slicePosMm = slicePositionMm(sliceAxis, sliceFraction);
+  const slicePosMm = slicePositionMm(sliceAxis, sliceFraction, gridBoundsForLayout(caseLayout));
   const dustPct = Math.round((uncertainties.dustBuildup ?? 0) * 100);
   const anyFaultActive = Object.values(faults).some(Boolean);
+  const activeFaultCount = Object.values(faults).filter(Boolean).length;
+  const tuningActiveCount = activeFaultCount + (dustPct > 0 ? 1 : 0);
+  const uncertaintiesModified = AIRFLOW_CONTROLS.some(({ key }) => uncertainties[key] !== DEFAULT_UNCERTAINTIES[key]) || dustPct > 0;
   const allSensorsLost = Boolean(faults.loseCpuSensor && faults.loseGpuSensor && faults.loseSsdSensor && faults.loseDimmSensor);
 
-  const selectedSpec = COMPONENT_SPECS.find((c) => c.id === selectedPart) ?? null;
+  const selectedSpec = specs.components.find((c) => c.id === selectedPart) ?? null;
   const workload = WORKLOAD_PRESETS[presetId];
   const selectedPreset = cpuWatts === workload.cpuWatts && gpuWatts === workload.gpuWatts;
   const workloadPicker = (
@@ -250,6 +361,9 @@ export function FanControlWorkbench() {
     <AirflowViewport
       ref={second ? undefined : vpRef}
       cameraRef={cameraRef}
+      caseLayout={second ? caseLayoutB : caseLayout}
+      hasBottomFans={second ? hasBottomFansB : hasBottomFans}
+      radiatorDirection={second ? radiatorDirectionB : radiatorDirection}
       handleKeyboard={!second}
       label={vsMode ? `Interactive 3D model for profile ${second ? 'B' : 'A'}` : undefined}
       visibleParts={visibleParts}
@@ -265,14 +379,10 @@ export function FanControlWorkbench() {
         setXray(nextXray);
       }}
       flowSpeeds={second ? flowSpeedsB : flowSpeeds}
-      sliceOverlay={{
-        enabled: sliceEnabled,
-        axis: sliceAxis,
-        fraction: sliceFraction,
-        metric: sliceMetric,
-        texture: second ? sliceTexB : sliceTex,
-      }}
+      sliceOverlay={second ? sliceOverlayB : sliceOverlayA}
       smokeField={second ? fieldB : field}
+      thermalView={thermalView}
+      thermalMetrics={second ? metricsB : metrics}
       runId={frame?.runId ?? -1}
       probePoint={probeEnabled ? probePoint : null}
       roomRadius={roomRadius}
@@ -298,6 +408,7 @@ export function FanControlWorkbench() {
 
   return (
     <div className={`wb-root${vsMode ? ' wb-root-compare' : ''}`}>
+      <a className="wb-skip-link" href="#wb-workspace">Skip to 3D workspace</a>
       <header className="wb-masthead">
         <div className="wb-brand">
           <span className="wb-brand-mark" aria-hidden="true"><i /><i /><i /></span>
@@ -311,10 +422,6 @@ export function FanControlWorkbench() {
             inputs={inputs}
             profiles={detectedProfiles}
             onOpenChange={setBenchmarkOpen}
-            onAmbientChange={setAmbientC}
-            onGpuZeroRpmChange={setGpuZeroRpm}
-            onUncertaintiesChange={(changes) => setUncertainties((previous) => ({ ...previous, ...changes }))}
-            onFaultsChange={(changes) => setFaults((previous) => ({ ...previous, ...changes }))}
           />
           <button className="wb-btn" disabled={Boolean(error)} onClick={toggleFastForward}>
             {remainingSec > 0 ? 'Cancel run' : 'Run +60 s'}
@@ -328,24 +435,27 @@ export function FanControlWorkbench() {
           </button>
         </div>
       </header>
-      <div className={`wb-stage${vsMode ? ' wb-stage-compare' : ''}`}>
+      <div id="wb-workspace" role="main" tabIndex={-1} className={`wb-stage${vsMode ? ' wb-stage-compare' : ''}`}>
         <div className="wb-toolbar">
           <div className="wb-btn-row">
-            {(
-              [
-                ['room', 'Room view'],
-                ['assembled', 'Assembled'],
-                ['bottomEdge', 'Bottom fans'],
-                ['screen', 'Screen Cooling'],
-                ['sideIntake', 'Side Intake'],
-                ['interior', 'Interior Hoses'],
-                ['wiring', 'PSU Wiring'],
-              ] as Array<[CameraPresetKey, string]>
-            ).map(([k, label]) => (
-              <button key={k} className="wb-btn" onClick={() => vpRef.current?.applyPreset(k)}>
-                {label}
-              </button>
-            ))}
+            <select
+              className="wb-select wb-toolbar-select"
+              aria-label="Camera angle preset"
+              value={cameraPreset}
+              onChange={(e) => {
+                const next = e.target.value as CameraPresetKey;
+                setCameraPreset(next);
+                vpRef.current?.applyPreset(next);
+              }}
+            >
+              <option value="assembled">Assembled</option>
+              <option value="room">Room view</option>
+              <option value="bottomEdge">{caseLayout === 'verticalAerodeck' ? 'Front / AeroDeck' : 'Bottom fans'}</option>
+              <option value="screen">Screen Cooling</option>
+              <option value="sideIntake">Side Intake</option>
+              <option value="interior">Interior Hoses</option>
+              <option value="wiring">PSU Wiring</option>
+            </select>
           </div>
 
           <div className="wb-btn-row">
@@ -358,7 +468,7 @@ export function FanControlWorkbench() {
               }}
               title="Toggle X-Ray transparency (Z)"
             >
-              X-Ray (Z)
+              X-Ray
             </button>
             <button
               className={`wb-btn ${ortho ? 'active' : ''}`}
@@ -384,18 +494,32 @@ export function FanControlWorkbench() {
               }
               title="Toggle outer panels to view smoke inside"
             >
-              {panelsOpen ? 'Show Panels' : 'Open Interior'}
+              {panelsOpen ? 'Panels' : 'Open Case'}
             </button>
             <button
               className={`wb-btn ${showCfdParticles ? 'active' : ''}`}
               onClick={() => setShowCfdParticles((v) => !v)}
               aria-pressed={showCfdParticles}
             >
-              CFD Smoke
+              Smoke
+            </button>
+            <button
+              className={`wb-btn ${thermalView ? 'active' : ''}`}
+              onClick={() => setThermalView((v) => !v)}
+              aria-pressed={thermalView}
+              title="Color 3D case panels and components by live temperature"
+            >
+              <ThermometerIcon size={13} />
+              <span>Heat</span>
             </button>
             <button
               className={`wb-btn ${probeEnabled ? 'active' : ''}`}
-              onClick={() => setProbeEnabled((enabled) => !enabled)}
+              onClick={() => {
+                setProbeEnabled((enabled) => {
+                  if (!enabled) setSidebarTab('live');
+                  return !enabled;
+                });
+              }}
               aria-pressed={probeEnabled}
               aria-controls={probeEnabled ? 'wb-probe-panel' : undefined}
             >
@@ -403,10 +527,15 @@ export function FanControlWorkbench() {
             </button>
             <button
               className={`wb-btn ${sliceEnabled ? 'active' : ''}`}
-              onClick={() => setSliceEnabled((enabled) => !enabled)}
+              onClick={() => {
+                setSliceEnabled((enabled) => {
+                  if (!enabled) setSidebarTab('live');
+                  return !enabled;
+                });
+              }}
               aria-pressed={sliceEnabled}
             >
-              3D Slice
+              Slice
             </button>
             <button
               className={`wb-btn ${showSchematicArrows ? 'active' : ''}`}
@@ -416,7 +545,7 @@ export function FanControlWorkbench() {
               Arrows
             </button>
             {showCfdParticles && <label className="wb-room-range">
-              Air radius
+              Radius
               <select className="wb-select" value={roomRadius} onChange={(event) => {
                 const radius = Number(event.target.value);
                 setRoomRadius(radius);
@@ -454,9 +583,14 @@ export function FanControlWorkbench() {
           )}
         </div>
 
-        {showCfdParticles && <div className="wb-viewport-footer">
-          {roomRadius > 0 && <span className="wb-exterior-note">Room plumes estimated from vent flow · {roomRadius} mm</span>}
-          <TemperatureLegend />
+        {(showCfdParticles || thermalView) && <div className="wb-viewport-footer">
+          {showCfdParticles && roomRadius > 0 && (
+            <span className="wb-exterior-note">Room plumes estimated from vent flow · {roomRadius} mm</span>
+          )}
+          <div className="wb-legend-group">
+            {thermalView && <ComponentHeatLegend />}
+            {showCfdParticles && <TemperatureLegend />}
+          </div>
         </div>}
       </div>
 
@@ -466,7 +600,7 @@ export function FanControlWorkbench() {
           labels={[getProfile(profileId).label, getProfile(profileIdB).label]}
         />}
         <div className="wb-card">
-          <div className="wb-card-title">
+          <div className="wb-card-title" role="heading" aria-level={2}>
             <span>Profile &amp; Workload</span>
             <span className="wb-sim-clock">{metrics ? metrics.simTimeSec.toFixed(2) + ' s' : '—'}</span>
           </div>
@@ -586,24 +720,89 @@ export function FanControlWorkbench() {
           </div>}
         </div>
 
-        {probeEnabled && <TemperatureProbe point={probePoint} onPointChange={setProbePoint} a={field} b={fieldB} compare={vsMode} />}
+        <div className="wb-sidebar-tabs" role="tablist" aria-label="Workbench sections">
+          {sidebarTabOrder.map((tab, index) => (
+            <button
+              key={tab}
+              id={`wb-sidebar-tab-${tab}`}
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === tab}
+              aria-controls="wb-sidebar-panel"
+              tabIndex={sidebarTab === tab ? 0 : -1}
+              className={`wb-sidebar-tab ${sidebarTab === tab ? 'active' : ''}`}
+              onClick={() => setSidebarTab(tab)}
+              onKeyDown={(event) => handleSidebarTabKeyDown(event, index)}
+            >
+              {tab === 'live' ? 'Live' : tab === 'tuning' ? (
+                <>
+                  <span>Faults &amp; CFD</span>
+                  {tuningActiveCount > 0 && <span className="wb-tab-badge">{tuningActiveCount}</span>}
+                </>
+              ) : 'Inspect'}
+            </button>
+          ))}
+        </div>
 
-        {!vsMode && metrics && livePerformance && (
+        <div className="wb-tab-panel" role="tabpanel" id="wb-sidebar-panel" aria-labelledby={`wb-sidebar-tab-${sidebarTab}`}>
+
+        {sidebarTab === 'live' && sliceEnabled && (
+          <section className="wb-card" aria-label="3D Slice Controls">
+            <div className="wb-card-title" role="heading" aria-level={2}>
+              <span>3D Field Slice</span>
+              <span className="wb-sim-clock">{sliceAxis.toUpperCase()} = {slicePosMm} mm</span>
+            </div>
+            <div className="wb-slice-selects">
+              <select className="wb-select" aria-label="Slice axis" value={sliceAxis} onChange={(e) => setSliceAxis(e.target.value as SliceAxis)}>
+                <option value="z">Z-Plane (Depth)</option>
+                <option value="x">X-Plane (Length)</option>
+                <option value="y">Y-Plane (Height)</option>
+              </select>
+              <select className="wb-select" aria-label="Slice metric" value={sliceMetric} onChange={(e) => setSliceMetric(e.target.value as SliceMetric)}>
+                <option value="temp">Air Temperature (°C)</option>
+                <option value="speed">Airspeed (m/s)</option>
+                <option value="pressure">Static Pressure (Pa)</option>
+              </select>
+            </div>
+            <div className="wb-slider-row">
+              <label htmlFor="wb-slice-pos-slider">Slice Position ({sliceAxis.toUpperCase()})</label>
+              <span>{slicePosMm} mm</span>
+              <input
+                id="wb-slice-pos-slider"
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={sliceFraction}
+                onChange={(e) => setSliceFraction(Number(e.target.value))}
+              />
+            </div>
+          </section>
+        )}
+
+        {sidebarTab === 'live' && probeEnabled && (
+          <TemperatureProbe point={probePoint} onPointChange={setProbePoint} a={field} b={fieldB} compare={vsMode} caseLayout={caseLayout} />
+        )}
+
+        {sidebarTab === 'live' && !vsMode && metrics && livePerformance && (
           <section className="wb-card wb-health-card" aria-labelledby="wb-health-heading">
-            <div className="wb-card-title">
+            <div className="wb-card-title" role="heading" aria-level={2}>
               <span id="wb-health-heading">System Health &amp; Diagnostics</span>
               <span className="wb-health-score-wrap">
                 <span className="wb-grade-badge" data-grade={livePerformance.grade}>{livePerformance.grade}</span>
-                <strong className="wb-health-score">{livePerformance.score.toFixed(1)} <small>/ 100</small></strong>
+                <strong className="wb-health-score" title={`${livePerformance.score.toFixed(5)} / 100`}>
+                  {livePerformance.score.toFixed(2)} <small>/ 100</small>
+                </strong>
               </span>
             </div>
 
             <div className="wb-subscore-list">
               {[
-                ['Thermal protection', livePerformance.subScores.thermal, 'var(--accent)'],
-                ['Acoustics & power', livePerformance.subScores.acousticPower, 'var(--ok)'],
-                ['Airflow & dust', livePerformance.subScores.airflowDust, 'var(--warn)'],
-                ['Control stability', livePerformance.subScores.stability, 'var(--profile-c)'],
+                ['Thermal protection', livePerformance.subScores.thermal, '#ffffff'],
+                ['Heat-up soak', livePerformance.subScores.heatSoak, '#d4d4d4'],
+                ['Acoustics & power', livePerformance.subScores.acousticPower, '#e5e5e5'],
+                ['Airflow & dust', livePerformance.subScores.airflowDust, '#a3a3a3'],
+                ['Control stability', livePerformance.subScores.stability, '#737373'],
               ].map(([label, val, color]) => (
                 <div className="wb-subscore-row" key={String(label)}>
                   <span>{label}</span>
@@ -624,18 +823,21 @@ export function FanControlWorkbench() {
                 <span>Dust ingress</span>
                 <strong className={metrics.diagnostics.unfilteredIntakeCfm >= 0.8 ? 'wb-warn-text' : undefined}>
                   {metrics.diagnostics.dustIngressMgHr.toFixed(2)} mg/h
+                  {metrics.diagnostics.unfilteredIntakeCfm >= 0.8 && <span className="wb-warn-tag">High</span>}
                 </strong>
               </div>
               <div className="wb-kv">
                 <span>Unfiltered air</span>
                 <strong className={metrics.diagnostics.unfilteredIntakeCfm >= 0.8 ? 'wb-warn-text' : undefined}>
                   {metrics.diagnostics.unfilteredIntakeCfm.toFixed(1)} CFM
+                  {metrics.diagnostics.unfilteredIntakeCfm >= 0.8 && <span className="wb-warn-tag">High</span>}
                 </strong>
               </div>
               <div className="wb-kv">
                 <span>Stagnant hot</span>
                 <strong className={metrics.diagnostics.stagnantHotPct >= 6 ? 'wb-warn-text' : undefined}>
                   {metrics.diagnostics.stagnantHotPct.toFixed(1)}%
+                  {metrics.diagnostics.stagnantHotPct >= 6 && <span className="wb-warn-tag">High</span>}
                 </strong>
               </div>
               <div className="wb-kv">
@@ -643,8 +845,8 @@ export function FanControlWorkbench() {
                 <strong>+{Math.max(0, metrics.diagnostics.gpuIntakeTempC - applied.ambientC).toFixed(1)} °C</strong>
               </div>
               <div className="wb-kv">
-                <span>Backflow</span>
-                <strong>{metrics.diagnostics.backflowCfm.toFixed(2)} CFM</strong>
+                <span>Case air soak</span>
+                <strong>+{Math.max(0, metrics.diagnostics.caseAirRiseC).toFixed(1)} °C</strong>
               </div>
             </div>
 
@@ -670,10 +872,10 @@ export function FanControlWorkbench() {
           </section>
         )}
 
-        {metrics && <div className="wb-card">
-          <div className="wb-card-title">
-            <span>Component temperatures{vsMode ? ' · A' : ''}</span>
-            <span>Coolant {metrics.coolantC.toFixed(1)}°C</span>
+        {sidebarTab === 'live' && metrics && <div className="wb-card">
+          <div className="wb-card-title" role="heading" aria-level={2}>
+            <span>Temperatures{vsMode ? ' · A' : ''}</span>
+            <span className="wb-sim-clock">Coolant {metrics.coolantC.toFixed(1)}°C</span>
           </div>
           <div className="wb-kv-grid">
             <div className="wb-kv">
@@ -712,47 +914,88 @@ export function FanControlWorkbench() {
                 {metrics.physicalTemps.dimm1.toFixed(1)} / {metrics.physicalTemps.dimm3.toFixed(1)}°C{applied.faults.loseDimmSensor ? ' (LOST)' : ''}
               </strong>
             </div>
+            <div className="wb-kv">
+              <span>PSU Bay</span>
+              <strong>{metrics.diagnostics.psuC.toFixed(1)}°C</strong>
+            </div>
+            <div className="wb-kv">
+              <span>Case Air / Shell</span>
+              <strong>{metrics.diagnostics.meanAirTempC.toFixed(1)} / {metrics.diagnostics.caseShellTempC.toFixed(1)}°C</strong>
+            </div>
           </div>
+          <details className="wb-thermal-impact wb-disclosure">
+            <summary>Case-air warming &amp; thermal soak details</summary>
+            <div className="wb-kv-grid">
+              <div className="wb-kv">
+                <span>Case Air Peak</span>
+                <strong>{metrics.diagnostics.maxAirTempC.toFixed(1)} °C</strong>
+              </div>
+              <div className="wb-kv">
+                <span>Heat Soak Rate</span>
+                <strong>{metrics.heatBalance.storedW >= 0 ? '+' : ''}{metrics.heatBalance.storedW.toFixed(1)} W</strong>
+              </div>
+              <div className="wb-kv">
+                <span>Radiator Air</span>
+                <strong>+{Math.max(0, metrics.diagnostics.radAirAddedC).toFixed(1)} °C</strong>
+              </div>
+              <div className="wb-kv">
+                <span>SSD / RAM Air</span>
+                <strong>+{Math.max(0, metrics.diagnostics.ssdAirAddedC).toFixed(1)} / +{Math.max(0, metrics.diagnostics.dimmAirAddedC).toFixed(1)} °C</strong>
+              </div>
+            </div>
+          </details>
         </div>}
 
-        {metrics && <div className="wb-card">
-          <div className="wb-card-title">
+        {sidebarTab === 'live' && metrics && <ThermalHistoryChart samples={thermalHistory} profileLabel={vsMode ? 'A' : undefined} />}
+
+        {sidebarTab === 'live' && metrics && <div className="wb-card">
+          <div className="wb-card-title" role="heading" aria-level={2}>
             <span>Fans &amp; resolved airflow{vsMode ? ' · A' : ''}</span>
             <span>Static ΔP / CFM</span>
           </div>
 
           {[
             {
-              label: 'Radiator · 3× RS120',
+              label: `Radiator${(metrics.radiatorDirection ?? 'intake') === 'exhaust' ? ' (exhaust)' : ''} · 3× ${fanHardware?.radiator?.name ?? 'RS120'}`,
               duty: metrics.duties.radiator,
               dutyB: metricsB?.duties.radiator,
               rpm: metrics.rpms.radiator,
               sub: `${metrics.flowsCfm.radiator.toFixed(1)} CFM (R ${metrics.flowsCfm.radiatorRear.toFixed(1)} · M ${metrics.flowsCfm.radiatorMid.toFixed(1)} · F ${metrics.flowsCfm.radiatorFront.toFixed(1)})`,
-              color: '#62d9f7',
+              color: '#ffffff',
             },
             {
-              label: 'Top · 2× 15mm slim',
+              label: `${caseLayout === 'verticalAerodeck' ? 'Back' : 'Top'} · 2× ${fanHardware?.top?.name ?? '15 mm slim'}`,
               duty: metrics.duties.top,
               dutyB: metricsB?.duties.top,
               rpm: metrics.rpms.top,
               sub: `${metrics.flowsCfm.top.toFixed(1)} CFM (Rear ${metrics.flowsCfm.topRear.toFixed(1)} vs Center ${metrics.flowsCfm.topCenter.toFixed(1)})`,
-              color: '#ffb16c',
+              color: '#d4d4d4',
             },
-            {
-              label: 'Bottom · 3× P12 Pro Rev',
+            ...(metrics.duties.bottom !== undefined ? [{
+              label: `${caseLayout === 'verticalAerodeck' ? 'Inner front' : 'Bottom'} · 3× ${fanHardware?.bottom?.name ?? 'P12 Pro Rev'}`,
               duty: metrics.duties.bottom,
               dutyB: metricsB?.duties.bottom,
-              rpm: metrics.rpms.bottom,
-              sub: `${metrics.flowsCfm.bottom.toFixed(1)} CFM (Front bypass ${metrics.flowsCfm.bottomBypass.toFixed(1)} CFM)`,
-              color: '#8aeac3',
-            },
+              rpm: metrics.rpms.bottom ?? 0,
+              sub: `${(metrics.flowsCfm.bottom ?? 0).toFixed(1)} CFM (Front bypass ${metrics.flowsCfm.bottomBypass.toFixed(1)} CFM)`,
+              color: '#a3a3a3',
+            }] : []),
+            ...(metrics.duties.aerodeck !== undefined ? [{
+              label: `AeroDeck · 3× ${fanHardware?.aerodeck?.name ?? 'P12 Pro PST CO'}`,
+              duty: metrics.duties.aerodeck,
+              dutyB: metricsB?.duties.aerodeck,
+              rpm: metrics.rpms.aerodeck ?? 0,
+              sub: metrics.duties.bottom !== undefined
+                ? `${(metrics.flowsCfm.aerodeck ?? 0).toFixed(1)} CFM → gap plenum → inner front`
+                : `${(metrics.flowsCfm.aerodeck ?? 0).toFixed(1)} CFM → open front → GPU (${metrics.flowsCfm.bottomBypass.toFixed(1)} CFM bypass)`,
+              color: '#e5e5e5',
+            }] : []),
             {
               label: 'GPU · 3× WINDFORCE',
               duty: metrics.duties.gpu,
               dutyB: metricsB?.duties.gpu,
               rpm: metrics.rpms.gpu,
               sub: `Screen Cooling ${metrics.flowsCfm.gpuScreenCooling.toFixed(1)} · Side fins ${metrics.flowsCfm.gpuSideFins.toFixed(1)} CFM`,
-              color: '#ff8879',
+              color: '#f87171',
             },
             {
               label: 'Pump · Nautilus 360',
@@ -760,7 +1003,7 @@ export function FanControlWorkbench() {
               dutyB: metricsB?.duties.pump,
               rpm: metrics.rpms.pump,
               sub: `Hose pocket ΔP ${metrics.pressuresPa.hosePocket.toFixed(1)} Pa · GPU ΔP ${metrics.pressuresPa.gpuPlenum.toFixed(1)} Pa`,
-              color: '#c5abf7',
+              color: '#737373',
             },
           ].map((row) => (
             <div key={row.label} className="wb-fan-card">
@@ -783,205 +1026,201 @@ export function FanControlWorkbench() {
           ))}
         </div>}
 
-        {metrics && <ModelChecks a={metrics} b={vsMode ? metricsB : null} />}
-
-        <div className="wb-card">
-          <div className="wb-card-title">
-            <span className="wb-title-with-icon"><FaultIcon size={13} /> Fail Sensors &amp; Hardware Faults</span>
-            {anyFaultActive && (
-              <button className="wb-btn" onClick={() => setFaults(DEFAULT_FAULTS)}>
-                Clear all
-              </button>
-            )}
-          </div>
-          <div className="wb-fault-section-label">Fail Sensors</div>
-          <div className="wb-fault-grid">
-            {SENSOR_FAULT_CONTROLS.map(([k, label]) => (
-              <button
-                key={k}
-                className={`wb-btn danger ${faults[k] ? 'active' : ''}`}
-                aria-pressed={Boolean(faults[k])}
-                onClick={() => setFaults((prev) => ({ ...prev, [k]: !prev[k] }))}
-              >
-                {label}
-              </button>
-            ))}
-            <button
-              className={`wb-btn danger ${allSensorsLost ? 'active' : ''}`}
-              aria-pressed={allSensorsLost}
-              onClick={() =>
-                setFaults((prev) => ({
-                  ...prev,
-                  loseCpuSensor: !allSensorsLost,
-                  loseGpuSensor: !allSensorsLost,
-                  loseGpuHotspotOnly: false,
-                  loseSsdSensor: !allSensorsLost,
-                  loseDimmSensor: !allSensorsLost,
-                }))
-              }
-            >
-              All Sensors Lost
-            </button>
-          </div>
-          <div className="wb-fault-section-label">Hardware Stalls &amp; Transients</div>
-          <div className="wb-fault-grid">
-            {HARDWARE_FAULT_CONTROLS.map(([k, label]) => (
-              <button
-                key={k}
-                className={`wb-btn danger ${faults[k] ? 'active' : ''}`}
-                aria-pressed={Boolean(faults[k])}
-                onClick={() => setFaults((prev) => ({ ...prev, [k]: !prev[k] }))}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="wb-card">
-          <div className="wb-card-title">
-            <span className="wb-title-with-icon"><DustIcon size={13} /> Dust Buildup, 3D Slice &amp; Drag</span>
-          </div>
-          <div className="wb-slider-row">
-            <label htmlFor="wb-dust-slider">Dust Buildup (Filters + Fin Fouling)</label>
-            <span className={dustPct >= 50 ? 'wb-warn-text' : undefined}>
-              {dustPct}% {dustPct === 0 ? '(Clean)' : dustPct < 40 ? '(Light)' : dustPct < 75 ? '(Heavy)' : '(Clogged)'}
-            </span>
-            <input
-              id="wb-dust-slider"
-              type="range"
-              {...DUST_PERCENT_RANGE}
-              value={dustPct}
-              onChange={(e) => setUncertainties((u) => ({ ...u, dustBuildup: Number(e.target.value) / 100 }))}
-            />
-          </div>
-          <div className="wb-slice-selects">
-            <select className="wb-select" aria-label="Slice axis" value={sliceAxis} onChange={(e) => setSliceAxis(e.target.value as SliceAxis)}>
-              <option value="z">Z-Plane (Depth)</option>
-              <option value="x">X-Plane (Length)</option>
-              <option value="y">Y-Plane (Height)</option>
-            </select>
-            <select className="wb-select" aria-label="Slice metric" value={sliceMetric} onChange={(e) => setSliceMetric(e.target.value as SliceMetric)}>
-              <option value="temp">Air Temperature (°C)</option>
-              <option value="speed">Airspeed (m/s)</option>
-              <option value="pressure">Static Pressure (Pa)</option>
-            </select>
-          </div>
-          <div className="wb-slider-row">
-            <label htmlFor="wb-slice-pos-slider">Slice Position ({sliceAxis.toUpperCase()})</label>
-            <span>{slicePosMm} mm</span>
-            <input
-              id="wb-slice-pos-slider"
-              type="range"
-              min={0}
-              max={1}
-              step={0.02}
-              value={sliceFraction}
-              onChange={(e) => setSliceFraction(Number(e.target.value))}
-            />
-          </div>
-          {AIRFLOW_CONTROLS.map(({ key, id, label, ...range }) => (
-            <div className="wb-slider-row" key={key}>
-              <label htmlFor={`wb-${id}-slider`}>{label}</label>
-              <span>{uncertainties[key].toFixed(2)}×</span>
-              <input
-                id={`wb-${id}-slider`}
-                type="range"
-                {...range}
-                value={uncertainties[key]}
-                onChange={(e) => setUncertainties((u) => ({ ...u, [key]: Number(e.target.value) }))}
-              />
-            </div>
-          ))}
-        </div>
-
-        <div className="wb-card">
-          <div className="wb-card-title">
-            <span>Airflow Reasoning &amp; Fixes</span>
-          </div>
-          {REASONING_ITEMS.map((item) => (
-            <button
-              key={item.id}
-              className={`wb-reason-card ${activeReason === item.id ? 'active' : ''}`}
-              style={{ borderLeftColor: item.color }}
-              onClick={() => handleReasonClick(item)}
-            >
-              <div className="wb-reason-title">{item.title}</div>
-              <div className="wb-reason-flow">{item.flow}</div>
-              <div className="wb-reason-fix">{item.fix}</div>
-            </button>
-          ))}
-        </div>
-
-        <div className="wb-card">
-          <div className="wb-card-title">
-            <span>Component Layers &amp; Selection</span>
-            <button className="wb-btn" onClick={() => setVisibleParts(INITIAL_PARTS)}>
-              Show All
-            </button>
-          </div>
-          {selectedSpec && (
-            <div className="wb-part-preview">
-              <div className="wb-part-preview-name" style={{ color: selectedSpec.color }}>{selectedSpec.name}</div>
-              <div className="wb-part-preview-detail">{selectedSpec.detail}</div>
-            </div>
-          )}
-          <div className="wb-layer-list">
-            {COMPONENT_SPECS.map((c) => (
-              <label key={c.id} className="wb-layer-item">
-                <input
-                  type="checkbox"
-                  checked={Boolean(visibleParts[c.id])}
-                  onChange={(e) => setVisibleParts((prev) => ({ ...prev, [c.id]: e.target.checked }))}
-                />
-                <span className="wb-dot" style={{ background: c.color }} />
-                <span
-                  className={selectedPart === c.id ? 'wb-layer-selected' : undefined}
-                  onClick={() => {
-                    setSelectedPart(c.id);
-                    vpRef.current?.focusPart(c.id);
-                  }}
-                >
-                  {c.name}
+        {sidebarTab === 'tuning' && (
+          <>
+            <div className="wb-card">
+              <div className="wb-card-title" role="heading" aria-level={2}>
+                <span className="wb-title-with-icon"><DustIcon size={13} /> Dust &amp; Airflow Uncertainties</span>
+                {uncertaintiesModified && (
+                  <button className="wb-btn" onClick={() => setUncertainties(DEFAULT_UNCERTAINTIES)}>
+                    Reset
+                  </button>
+                )}
+              </div>
+              <div className="wb-slider-row">
+                <label htmlFor="wb-dust-slider">Dust Buildup (Filters + Fin Fouling)</label>
+                <span className={dustPct >= 50 ? 'wb-warn-text' : undefined}>
+                  {dustPct}% {dustPct === 0 ? '(Clean)' : dustPct < 40 ? '(Light)' : dustPct < 75 ? '(Heavy)' : '(Clogged)'}
                 </span>
-              </label>
-            ))}
-          </div>
-        </div>
-
-        <div className="wb-card">
-          <div className="wb-card-title">
-            <span>Build Reference &amp; Repo Files</span>
-            <button className="wb-btn" onClick={() => setShowReference((v) => !v)}>
-              {showReference ? 'Hide Ref Photo' : 'Show Ref Photo'}
-            </button>
-          </div>
-          {showReference && (
-            <img
-              src="/accuratepc3dview.png"
-              alt="Recovered Lian Li B4-mATX Mesh reference layout"
-              className="wb-ref-photo"
-            />
-          )}
-          {profileSources.length > 0 && (
-            <div className="wb-detected-profiles">
-              <div className="wb-detected-heading">Detected Fan Control Profiles</div>
-              {profileSources.map((src) => (
-                <div key={`${src.id}:${src.relPath}`} className="wb-detected-row">
-                  <span>{src.label}</span>
-                  <span>{src.relPath}</span>
+                <input
+                  id="wb-dust-slider"
+                  type="range"
+                  {...DUST_PERCENT_RANGE}
+                  value={dustPct}
+                  onChange={(e) => setUncertainties((u) => ({ ...u, dustBuildup: Number(e.target.value) / 100 }))}
+                />
+              </div>
+              {AIRFLOW_CONTROLS.map(({ key, id, label, ...range }) => (
+                <div className="wb-slider-row" key={key}>
+                  <label htmlFor={`wb-${id}-slider`}>{label}</label>
+                  <span>{uncertainties[key].toFixed(2)}×</span>
+                  <input
+                    id={`wb-${id}-slider`}
+                    type="range"
+                    {...range}
+                    value={uncertainties[key]}
+                    onChange={(e) => setUncertainties((u) => ({ ...u, [key]: Number(e.target.value) }))}
+                  />
                 </div>
               ))}
             </div>
-          )}
-          <div className="wb-repo-list">
-            {repoFiles.map((f) => (
-              <div key={f.relPath} className="wb-repo-row">
-                <span>{f.relPath}</span>
-                <span>{(f.sizeBytes / 1024).toFixed(1)} KB</span>
+
+            <div className="wb-card">
+              <div className="wb-card-title" role="heading" aria-level={2}>
+                <span className="wb-title-with-icon"><FaultIcon size={13} /> Fail Sensors &amp; Hardware Faults</span>
+                {anyFaultActive && (
+                  <button className="wb-btn" onClick={() => setFaults(DEFAULT_FAULTS)}>
+                    Clear all
+                  </button>
+                )}
               </div>
-            ))}
-          </div>
+              <div className="wb-fault-section-label">Fail Sensors</div>
+              <div className="wb-fault-grid">
+                {SENSOR_FAULT_CONTROLS.map(([k, label]) => (
+                  <button
+                    key={k}
+                    className={`wb-btn danger ${faults[k] ? 'active' : ''}`}
+                    aria-pressed={Boolean(faults[k])}
+                    onClick={() => setFaults((prev) => ({ ...prev, [k]: !prev[k] }))}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <button
+                  className={`wb-btn danger ${allSensorsLost ? 'active' : ''}`}
+                  aria-pressed={allSensorsLost}
+                  onClick={() =>
+                    setFaults((prev) => ({
+                      ...prev,
+                      loseCpuSensor: !allSensorsLost,
+                      loseGpuSensor: !allSensorsLost,
+                      loseGpuHotspotOnly: false,
+                      loseSsdSensor: !allSensorsLost,
+                      loseDimmSensor: !allSensorsLost,
+                    }))
+                  }
+                >
+                  All Sensors Lost
+                </button>
+              </div>
+              <div className="wb-fault-section-label">Hardware Stalls &amp; Transients</div>
+              <div className="wb-fault-grid">
+                {HARDWARE_FAULT_CONTROLS.map(([k, label]) => (
+                  <button
+                    key={k}
+                    className={`wb-btn danger ${faults[k] ? 'active' : ''}`}
+                    aria-pressed={Boolean(faults[k])}
+                    onClick={() => setFaults((prev) => ({ ...prev, [k]: !prev[k] }))}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {sidebarTab === 'inspect' && (
+          <>
+            <div className="wb-card">
+              <div className="wb-card-title" role="heading" aria-level={2}>
+                <span>{caseLayout === 'verticalAerodeck' ? 'Vertical AeroDeck Reasoning' : fanHardware ? 'Stock Airflow Reasoning & Fixes' : 'Airflow Reasoning & Fixes'}</span>
+              </div>
+              {specs.reasoning.map((item) => (
+                <button
+                  key={item.id}
+                  className={`wb-reason-card ${activeReason === item.id ? 'active' : ''}`}
+                  onClick={() => handleReasonClick(item)}
+                >
+                  <div className="wb-reason-title">{item.title}</div>
+                  <div className="wb-reason-flow">{item.flow}</div>
+                  <div className="wb-reason-fix">{item.fix}</div>
+                </button>
+              ))}
+            </div>
+
+            <div className="wb-card">
+              <div className="wb-card-title" role="heading" aria-level={2}>
+                <span>{caseLayout === 'verticalAerodeck' ? 'Vertical Component Layers' : fanHardware ? 'Stock Component Layers' : 'Component Layers & Selection'}</span>
+                <button
+                  className="wb-btn"
+                  onClick={() => setVisibleParts(Object.fromEntries(specs.components.map((c) => [c.id, true])))}
+                >
+                  Show All
+                </button>
+              </div>
+              {selectedSpec && (
+                <div className="wb-part-preview">
+                  <div className="wb-part-preview-name">{selectedSpec.name}</div>
+                  <div className="wb-part-preview-detail">{selectedSpec.detail}</div>
+                </div>
+              )}
+              <div className="wb-layer-list">
+                {specs.components.map((c) => (
+                  <div key={c.id} className="wb-layer-item">
+                    <input
+                      type="checkbox"
+                      aria-label={`Show ${c.name}`}
+                      checked={Boolean(visibleParts[c.id])}
+                      onChange={(e) => setVisibleParts((prev) => ({ ...prev, [c.id]: e.target.checked }))}
+                    />
+                    <span className="wb-dot" aria-hidden="true" style={{ background: c.color }} />
+                    <button
+                      type="button"
+                      className={`wb-layer-name${selectedPart === c.id ? ' wb-layer-selected' : ''}`}
+                      aria-current={selectedPart === c.id ? 'true' : undefined}
+                      onClick={() => {
+                        setSelectedPart(c.id);
+                        vpRef.current?.focusPart(c.id);
+                      }}
+                    >
+                      {c.name}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {metrics && <ModelChecks a={metrics} b={vsMode ? metricsB : null} layout={caseLayout} hasBottomFans={hasBottomFans} fanHardware={fanHardware} radiatorDirection={radiatorDirection} />}
+
+            <details className="wb-card wb-disclosure">
+              <summary>Build Reference &amp; Repo Files ({repoFiles.length})</summary>
+              <div style={{ marginBottom: 8 }}>
+                <button className="wb-btn" onClick={() => setShowReference((v) => !v)}>
+                  {showReference ? 'Hide Ref Photo' : 'Show Ref Photo'}
+                </button>
+              </div>
+              {showReference && (
+                <img
+                  src="/accuratepc3dview.png"
+                  alt="Recovered Lian Li B4-mATX Mesh reference layout"
+                  width={541}
+                  height={677}
+                  className="wb-ref-photo"
+                />
+              )}
+              {profileSources.length > 0 && (
+                <div className="wb-detected-profiles">
+                  <div className="wb-detected-heading">Detected Fan Control Profiles</div>
+                  {profileSources.map((src) => (
+                    <div key={`${src.id}:${src.relPath}`} className="wb-detected-row">
+                      <span>{src.label}</span>
+                      <span>{src.relPath}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="wb-repo-list">
+                {repoFiles.map((f) => (
+                  <div key={f.relPath} className="wb-repo-row">
+                    <span>{f.relPath}</span>
+                    <span>{(f.sizeBytes / 1024).toFixed(1)} KB</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          </>
+        )}
         </div>
       </aside>
     </div>

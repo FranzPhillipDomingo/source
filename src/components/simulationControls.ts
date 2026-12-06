@@ -1,7 +1,28 @@
-import type { PhysicsUncertainties, SimulationFaults } from '@/lib/physics/cfdSolver';
+import {
+  DEFAULT_FAULTS,
+  DEFAULT_UNCERTAINTIES,
+  type PhysicsUncertainties,
+  type SimulationFaults,
+  type SimulationInputs,
+} from '@/lib/physics/cfdSolver';
 
 export const ROOM_AMBIENT_RANGE = { min: 18, max: 35, step: 0.5 } as const;
 export const DUST_PERCENT_RANGE = { min: 0, max: 100, step: 5 } as const;
+
+export const BENCHMARK_ROOM_TEMPERATURE_PRESETS = [
+  { label: 'Tropical overnight (24–28 °C)', ambientC: 26 },
+  { label: 'Tropical daytime (28–32 °C)', ambientC: 30 },
+] as const;
+
+export const DEFAULT_BENCHMARK_CONDITIONS: Pick<
+  SimulationInputs,
+  'ambientC' | 'gpuZeroRpm' | 'uncertainties' | 'faults'
+> = {
+  ambientC: BENCHMARK_ROOM_TEMPERATURE_PRESETS[1].ambientC,
+  gpuZeroRpm: true,
+  uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: 0.05 },
+  faults: DEFAULT_FAULTS,
+};
 
 export const AIRFLOW_CONTROLS = [
   { key: 'hoseObstruction', id: 'hose', label: 'S-Fold Hose Obstruction', min: 0.3, max: 2, step: 0.05 },
@@ -21,6 +42,7 @@ export const SENSOR_FAULT_CONTROLS = [
 export const HARDWARE_FAULT_CONTROLS = [
   ['stallTopFans', 'Stall Top Slims'],
   ['stallBottomFans', 'Stall Bottoms'],
+  ['stallAerodeckFans', 'Stall AeroDeck'],
   ['stallRadiatorFans', 'Stall Radiator'],
   ['stallPump', 'Stall Pump'],
   ['burstActive', 'CPU Burst (+42 W)'],

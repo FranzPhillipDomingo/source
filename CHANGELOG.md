@@ -1,5 +1,57 @@
 # Changelog
 
+## 2.0.2-lite-aerodeck · 2026-12-04
+
+Added [2.0.2-lite-aerodeck](stable/2.0.2-lite-aerodeck/fancontrol-b4-matx.json) (`51` curves) combining `2.0.0-lite-aerodeck`'s stock-radiator Vertical AeroDeck chassis/radiator calibration with [`1.7.0-lite-aerodeck`](stable/1.7.0-lite-aerodeck/fancontrol-b4-matx.json)'s **`75%–100%`** (`61–70 °C`) AIO pump curve (`MinimumPercent: 75`, `Nautilus pump · constant floor` `75%`, `Nautilus pump · CPU boost` `25→75, 61→75, 70→100`, and `1.7.0` pump environmental shift `{ room: 0.45, dust: 4.0 }` in [`environment.mjs`](stable/2.0.2-lite-aerodeck/environment.mjs)), plus companion [Smart Fan 6 BIOS curves](stable/2.0.2-lite-aerodeck/bios-smart-fan-6.md). Achieves `25 °C` `full` **`77.99 [A]`**, `30 °C / 0%` **`71.06 [C]`**, `30 °C / 5%` **`70.70 [C]`**, and passes the `32 °C` CPU-burst gate.
+
+## 2.0.0-aerodeck & 2.0.0-lite-aerodeck · 2026-12-02
+
+Refined the **B4-mATX Vertical AeroDeck** stock-radiator calibration (`3 × Corsair RS120` radiator, `3 × ARCTIC P12 Pro PST CO` inside the Vertical AeroDeck, `3 × ARCTIC P12 Pro Reverse` inner front, and the **stock `2 × Lian Li B4 120 × 15 mm slim` top/back exhaust fans**) in [2.0.0-aerodeck](stable/2.0.0-aerodeck/fancontrol-b4-matx.json) (`83` curves) and [2.0.0-lite-aerodeck](stable/2.0.0-lite-aerodeck/fancontrol-b4-matx.json) (`51` curves), pushing **`2.0.0-aerodeck`** to **`71.68 [C]`** / **`71.49 [C]`** (lite) at `30 °C / 5%` dust and **`79.35 [A]`** / **`78.95 [A]`** (`80.01`–`85.17` across standard/sustained/gaming suites) at `25 °C`. The `30 °C / 5%` diagnostic is radiator-capacity limited — an all-fans-`100%` oracle still holds `CPU 94.8–95.2 °C` on the combined-load stages (`90 °C` target), so `80` is unreachable on the stock `RS120` radiator; the practical ceiling is `~71.7–72.8` (evidence in [results.md](testing/aerodeck-2.0.0/results.md)).
+
+### Highlights
+- **Stock Top-Exhaust Fan Model (`lianLiB4StockSlim`):** Both profiles now model the two stock Lian Li `120 × 15 mm` slim back/top exhaust fans from the installed PWM→RPM calibration (`277 RPM` at `10%` … `2,009 RPM` at `100%`, stops below `10%`) and Lian Li's published `64.2 CFM` / `2.4 mmH₂O` endpoints, replacing the never-installed `ARCTIC P12 Slim PWM PST` assumption. Exhaust floors stay at `10%` (`277 RPM`) and the control/sensor labels now read `Lian Li B4 Stock Slim Fans`.
+- **Removed `28%` Floor Pinning & Tamed Exhaust Scream:** Lowered `radGpuEdge` / `radGpuVram` / `radDimm` floors from `28%` to `20%`, capped `topCpu` (`≤ 36%`), `topHarshFilter` (`≤ 22%`), `topSimCpu`/`topSimGpu` (`≤ 24%`), and `Exhaust · CPU high-temperature hold` (`28%`), keeping warm/dusty combined noise at `~42–43 dBA` peak while preserving `30 °C` `standard`/`stress`/`environment` efficiency.
+- **High-Threshold Pump Floor (`0%` up to `65.5 °C`, Boost `65.5–71.0 °C`) & Burst Immunity:** Keeps `Nautilus pump` idle at `1,554 RPM` through desktop, `valorant`, `dota2`, `gaming`, and `gaming4k` loads (`acousticPower` up to `66.29` / `66.85` vs `58.25` / `58.42` in `1.1.5`) while holding `32 °C` CPU burst deltas to `5.5 RPM` / `0.0 RPM` and tightening `radHarshFilter` (`87.8–89.2 °C`, `room: 1.05, dust: 14.0`).
+- **Series GPU Fallback Separation (`50% / 45% / 45%`) & Lead Floor (`8%` vs `5%`):** Leads inner `P12 Pro Reverse` (`500 RPM`) with outer `P12 Pro PST CO` (`630 RPM`, `+130` to `+482 RPM` lead) and separates GPU fallback duties (`1,720 RPM` AeroDeck `50%` vs `1,538 RPM` bottom `45%` + `45%` top, `98% / 50%` CPU loss) to clear series-fan beat penalties.
+- **`25 °C` & `30 °C` Results:** `25 °C` `full` **`79.35 / 78.95 [A]`** (`standard 80.03`, `sustained 79.84`, `gaming1080p 85.17`, `gamingMarathon 80.75`, `gamingMarathon1080p 83.81`, `9.3 s` over target, `30.1 / 42.1 dBA`) and `30 °C / 5%` dust `full` **`71.68 / 71.49 [C]`** (`30 °C` clean `71.98 / 71.90`, up from the saved pre-stock-fan reference `71.81 / 71.69`). [Benchmark report](testing/aerodeck-2.0.0/results.md)
+
+## 1.7.0-aerodeck & 1.7.0-lite-aerodeck · 2026-12-01
+
+Refined the swapped-radiator AeroDeck calibration (`ARCTIC P12 Pro PST CO` on side 360 mm radiator, `Corsair RS120` on Vertical AeroDeck) in [1.7.0-aerodeck](stable/1.7.0-aerodeck/fancontrol-b4-matx.json) (`79` curves) and [1.7.0-lite-aerodeck](stable/1.7.0-lite-aerodeck/fancontrol-b4-matx.json) (`45` curves), clearing **70.0+** across the `30 °C` 36-stage full diagnostic and every `25 °C` focused suite.
+
+### Highlights
+- **Three-Zone `P12 Pro PST CO` Radiator Knee:** Runs `650–1,040 RPM` during desktop/gaming, holds `1,550–2,170 RPM` (`< 39.5 dBA`) through `85.5 °C` to clear `1.5.0`'s `critical:high-noise` on `standard` (`78.91` / `79.06` `[A]`), and opens `2,888–3,000 RPM` above `87.2 °C` for `30 °C` 142 W CPU and combined loads.
+- **Lower Series Intake Floors (`27%` RS120 → `6%` P12 Pro Reverse):** Leads inner `P12 Pro Reverse` (`519 RPM`) with outer `Corsair RS120` (`563 RPM`, `+44` to `+245 RPM`) while staying safely above `RS120`'s `20%` spin limit.
+- **≥ 70 Benchmark Sweep:** Achieves **`70.27`** (`1.7.0-aerodeck`, `33.9 dBA` mean) and **`70.39`** (`1.7.0-lite-aerodeck`) on the `30 °C` (`5%` dust) full suite (`+10.56` / `+10.61` over `1.1.5`), `84.01 [S]` (`gaming1080p`), `81.09` / `81.08 [A]` (`gamingMarathon1080p`, `0` findings), `70.10` / `70.14 [B]` (`environment`, `0.00 s` over-target), and `70.84` / `71.03 [B]` (`stress`).
+
+## 1.5.0-aerodeck & 1.5.0-lite-aerodeck · 2026-12-01
+
+Introduced the zero-cost owned-fan swap (`3 × ARCTIC P12 Pro PST CO` moved to `control/0` radiator, `3 × Corsair RS120` moved to `control/3` Vertical AeroDeck) in [1.5.0-aerodeck](stable/1.5.0-aerodeck/fancontrol-b4-matx.json) (`79` curves) and [1.5.0-lite-aerodeck](stable/1.5.0-lite-aerodeck/fancontrol-b4-matx.json) (`45` curves) after proving `Corsair RS120` on the radiator physically floors at `91.11 °C` on `142 W` CPU at `30 °C`.
+
+### Highlights
+- **Owned-Fan Static-Pressure Upgrade (`6.9 mmH₂O` Rad):** Recalibrated all radiator sub-curves (`10%` floor, `100%` CPU telemetry fallback, `24%` / `45 s` cooldown recovery) and kept `Corsair RS120` (`32%`, `670 RPM`) leading `P12 Pro Reverse` (`8%`, `556 RPM`) by `+114` to `+379 RPM`.
+- **≥ 65 Milestone Exceeded (`~70` Achieved):** Lifted `30 °C` (`5%` dust) full benchmark scores from `59.71 / 59.78` (`1.1.5`) to **`70.00`** (`1.5.0-aerodeck`) and **`69.98`** (`1.5.0-lite-aerodeck`), raised `environment` (`25 °C`) from `61.71 [D]` to **`69.16–69.17 [B]`** (`0.00 s` over-target), and earned `gaming1080p` Grade **`S` (`84.03`)** plus `#1` on `gamingMarathon` (`77.63`).
+
+## 1.1.5-aerodeck (Stable AeroDeck) & 1.1.5-lite-aerodeck (Stable Lite AeroDeck) · 2026-12-01
+
+Calibrated the **B4-mATX Vertical AeroDeck** 3D/CFD alignment and dual-stage series intake coordination between the outer `3 × ARCTIC P12 Pro PST CO` (`control/3`) and inner `3 × ARCTIC P12 Pro Reverse` (`control/2`), releasing [1.1.5-aerodeck](stable/1.1.5-aerodeck/fancontrol-b4-matx.json) (79 curves) and [1.1.5-lite-aerodeck](stable/1.1.5-lite-aerodeck/fancontrol-b4-matx.json) (45 curves).
+
+### Highlights
+- **3D/CFD Vertical AeroDeck Alignment:** Mounted the modeled AeroDeck shell (`387.6 mm` scaled from `407 mm`) top-flush at `y = 12.381..400 mm` with unscaled `3 × 120 mm` fans staggered `+32.381 mm` above the inner bottom intake (`[77.381, 197.381, 317.381] mm`), relocated roof I/O at `377.381..400 mm`, porous upper front inner mesh above `y = 345 mm` in `cfdSolver.ts`, and aligned `TemperatureProbe.tsx` sensor coordinates.
+- **`ARCTIC P12 Pro Reverse` Hardware Model (`fanHardware.ts`):** Added `arcticP12ProReverse` (`500–3,000 RPM`, `4.5 mmH₂O`, `73 CFM`, `0.40 A`) so FanControl and CFD simulations compute accurate series RPM/flow physics for both intake stages.
+- **Series RPM Lead & Dust Compensation:** Kept `aerodeck` leading `bottom` by `+139 RPM` at idle/1080p (`733` vs `594 RPM`) through `+228..+245 RPM` at gaming/4K/combined (`856–930` vs `611–702 RPM`), with stronger upstream environmental compensation (`room: 0.30, dust: 5.5` on GPU curves) and flat CPU assist below `87 °C` to prevent radiator back-pressure.
+- **Zero-Warning Lite 1080p Marathon:** Gentle `RS120` (`61.5 °C → 42%`) and back-exhaust (`64 °C → 19%`) mid-band airflow in `1.1.5-lite-aerodeck` cut `gamingMarathon1080p` SSD peak from `62.1 °C` (`warn:low-margin`) to `60.8 °C` (`0` findings), while beating `1.1.0-aerodeck` across `standard`, `gamingMarathon`, `gamingMarathon1080p`, `environment`, and `stress` (promoting Lite to Grade `A` `74.04` in `stress`).
+
+## 1.1.0-aerodeck (Stable AeroDeck) & 1.1.0-lite-aerodeck (Stable Lite AeroDeck) · 2026-12-01
+
+- Graduated the Lian Li Vertical Mode + Vertical AeroDeck profiles into [`stable/1.1.0-aerodeck/`](stable/1.1.0-aerodeck/README.md) (`79` curves) and [`stable/1.1.0-lite-aerodeck/`](stable/1.1.0-lite-aerodeck/README.md) (`45` curves), explicitly marked as AeroDeck releases (`stable110Aerodeck` / `stable110LiteAerodeck`, `layout: "verticalAerodeck"`).
+- Places `3 × ARCTIC P12 Pro PST CO` on the outer Vertical AeroDeck (`control/3`, `6.9 mmH₂O`, `10%` floor), keeping `3 × ARCTIC P12 Pro Reverse` (`control/2`) in series, `2 × ARCTIC P12 Slim PWM PST` (`control/1`) on back exhaust, and `3 × Corsair RS120` (`control/0`) on the side radiator.
+- Registered both AeroDeck profiles under **Stable releases** in [`BenchmarkDialog.tsx`](src/components/BenchmarkDialog.tsx) (separating canonical `stable` hardware builds from `test-profiles/` **Fan swaps**) and added dedicated [`environment.mjs`](stable/1.1.0-aerodeck/environment.mjs) compensation curves. [Benchmark report](testing/aerodeck-vertical/results.md)
+
+## 1.1.0 (Stable) & 1.1.0-lite (Stable Lite)
+
+- Added an RS120 radiator recovery curve to both profiles. It activates at 75 °C CPU temperature with a 40% minimum radiator duty and releases after 60 seconds at or below 60 °C. See the [71-curve stable release](stable/1.1.0/README.md) and [39-curve lite release](stable/1.1.0-lite/README.md).
+
 [Compare 1.0.0 (Stable) & 1.0.0-lite (Stable Lite) results](testing/1.0.0/results.md)
 
 [Compare beta.3 across the 35 °C full suite and room warming](testing/0.1.0-beta.3/results.md)

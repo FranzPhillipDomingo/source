@@ -1,8 +1,88 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PROFILES } from '@/lib/fanProfiles';
+import { FanControlRuntime, PROFILES, hasEnvironmentCompensation, profileCategory, type ProfileDefinition } from '@/lib/fanProfiles';
 import { GET } from './route';
 
 describe('GET /api/profiles', () => {
+  it.each([
+    ['1.1.0', 'stable110', 71],
+    ['1.1.0-lite', 'stable110Lite', 39],
+  ])('loads the %s Arctic fan swap and its inherited controls', async (version, baseId, curveCount) => {
+    const { profiles } = (await (await GET()).json()) as { profiles: ProfileDefinition[] };
+    const profile = profiles.find(({ id }) => id === `custom:test-profiles/${version}-arctic/fancontrol-b4-matx.json`)!;
+    const base = profiles.find(({ id }) => id === baseId)!;
+    expect(profile.baseProfileId).toBe(base.id);
+    expect(base.fanHardware).toBeUndefined();
+    expect(profile.curves).toHaveLength(curveCount);
+    expect(profile.controls.pump).toEqual(base.controls.pump);
+    expect(profile.controls.bottom).toEqual(base.controls.bottom);
+    expect(profile.fanHardware?.top).toMatchObject({ name: 'ARCTIC P12 Slim PWM PST', ratedCurrentA: 0.12 });
+    expect(profile.fanHardware?.radiator).toMatchObject({ name: 'ARCTIC P12 Pro PST CO', ratedCurrentA: 0.33 });
+    expect(profile.fanHardware?.bottom).toBeUndefined();
+
+    const idle = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    const runtime = new FanControlRuntime();
+    expect(runtime.step(profile, idle, 1, true)).toMatchObject({ radiator: 16, top: 24, pump: 75 });
+    runtime.step(profile, { ...idle, cpu: 75 }, 1);
+    for (let second = 0; second < 60; second++) {
+      expect(runtime.step(profile, idle, 1).radiator).toBeGreaterThanOrEqual(24);
+    }
+    expect(runtime.step(profile, idle, 1).radiator).toBeLessThan(24);
+    expect(runtime.step(profile, { ...idle, cpu: null }, 1, true)).toMatchObject({ radiator: 100, top: 74, pump: 100 });
+
+    const load = { ...idle, cpu: 68, hotspot: 78 };
+    const clean = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 25, dustBuildup: 0 });
+    const dusty = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 25, dustBuildup: 0.55 });
+    expect(dusty.radiator).toBeGreaterThan(clean.radiator);
+  });
+
+  it.each([
+    ['stable110', '1.1.0'],
+    ['stable110Lite', '1.1.0-lite'],
+  ])('exposes %s with a timed radiator cooldown floor', async (id, label) => {
+    const response = await GET();
+    const body = (await response.json()) as {
+      profiles: ProfileDefinition[];
+      profileSources: Array<{ id: string; relPath: string }>;
+    };
+    expect(body.profileSources.find((source) => source.id === id)?.relPath)
+      .toBe(`stable/${label}/fancontrol-b4-matx.json`);
+    const profile = body.profiles.find((candidate) => candidate.id === id);
+    if (!profile) throw new Error(`Missing benchmark profile ${id}`);
+    expect(profile.label).toBe(label);
+
+    const runtime = new FanControlRuntime();
+    const idle = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    expect(runtime.step(profile, idle, 1, true).radiator).toBe(28);
+    runtime.step(profile, { ...idle, cpu: 75 }, 1);
+    for (let second = 0; second < 60; second++) {
+      expect(runtime.step(profile, idle, 1).radiator).toBeGreaterThanOrEqual(40);
+    }
+    expect(runtime.step(profile, idle, 1).radiator).toBeLessThan(40);
+  });
+
+  it.each([
+    'stable1001', 'stable1001Lite', 'stable1002', 'stable1002Lite', 'stable110', 'stable110Lite',
+  ])('applies independent room and dust compensation to the %s curves', async (id) => {
+    const response = await GET();
+    const { profiles } = (await response.json()) as { profiles: ProfileDefinition[] };
+    const profile = profiles.find((candidate) => candidate.id === id);
+    if (!profile) throw new Error(`Missing benchmark profile ${id}`);
+
+    const readings = { cpu: 68, edge: 35, hotspot: 78, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    const clean = new FanControlRuntime().step(profile, readings, 1, true, { ambientC: 25, dustBuildup: 0 });
+    const warm = new FanControlRuntime().step(profile, readings, 1, true, { ambientC: 30, dustBuildup: 0 });
+    const dusty = new FanControlRuntime().step(profile, readings, 1, true, { ambientC: 25, dustBuildup: 0.55 });
+
+    expect(clean.radiator).toBeCloseTo(59.2);
+    expect(warm.radiator).toBeCloseTo(73.24);
+    expect(dusty.radiator).toBeCloseTo(80.4);
+    expect(clean.bottom).toBeCloseTo(22.1);
+    expect(warm.bottom).toBeCloseTo(22.4);
+    expect(dusty.bottom).toBeCloseTo(22.6775);
+  });
+
   it('detects both beta releases, deeper documentation, and baseline configs', async () => {
     const response = await GET();
     expect(response.status).toBe(200);
@@ -41,5 +121,359 @@ describe('GET /api/profiles', () => {
 
     const detectedBeta = body.profileSources.find((s) => s.relPath === 'beta/0.1.0-beta.1/fancontrol-b4-matx.json');
     expect(detectedBeta?.id).toBe('profileAlpha');
+  });
+
+  it.each([
+    ['stable110Aerodeck', '1.1.0-aerodeck', 'stable110', 79],
+    ['stable110LiteAerodeck', '1.1.0-lite-aerodeck', 'stable110Lite', 45],
+  ])('loads %s (%s) as a canonical AeroDeck stable release with P12 Pro PST CO on the AeroDeck', async (id, label, baseId, curveCount) => {
+    const { profiles, profileSources } = (await (await GET()).json()) as {
+      profiles: ProfileDefinition[];
+      profileSources: Array<{ id: string; relPath: string }>;
+    };
+    expect(profileSources.find((source) => source.id === id)?.relPath)
+      .toBe(`stable/${label}/fancontrol-b4-matx.json`);
+    expect(profiles.some((candidate) => candidate.id === `custom:test-profiles/${label}/fancontrol-b4-matx.json`)).toBe(false);
+
+    const profile = profiles.find((candidate) => candidate.id === id)!;
+    const base = profiles.find((candidate) => candidate.id === baseId)!;
+    expect(profile).toBeDefined();
+    expect(profile.label).toBe(label);
+    expect(profileCategory(profile)).toBe('Stable releases');
+    expect(profile.baseProfileId).toBe(base.id);
+    expect(profile.caseLayout).toBe('verticalAerodeck');
+    expect(profile.curves).toHaveLength(curveCount);
+    expect(profile.controls.aerodeck).toMatchObject({ minPercent: 10, maxPercent: 100 });
+    expect(profile.fanHardware?.top).toMatchObject({ name: 'ARCTIC P12 Slim PWM PST', ratedCurrentA: 0.12 });
+    expect(profile.fanHardware?.aerodeck).toMatchObject({ name: 'ARCTIC P12 Pro PST CO', ratedCurrentA: 0.33 });
+    expect(profile.fanHardware?.bottom).toBeUndefined();
+    expect(profile.fanHardware?.radiator).toBeUndefined();
+    expect(hasEnvironmentCompensation(profile.id)).toBe(true);
+
+    const swap = profiles.find((candidate) => candidate.id === 'custom:test-profiles/1.1.0-arctic/fancontrol-b4-matx.json');
+    if (swap) expect(profileCategory(swap)).toBe('Fan swaps');
+
+    const rawConfig = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), 'stable', label, 'fancontrol-b4-matx.json'), 'utf8'),
+    ) as {
+      FanControl: {
+        Controls: Array<{ Identifier: string; NickName: string; Enable: boolean; IsHidden: boolean; SelectedFanCurve: { Name: string } | null; PairedFanSensor: { Identifier: string } | null }>;
+        FanSensors: Array<{ Identifier: string; NickName: string; IsHidden: boolean }>;
+      };
+    };
+    expect(rawConfig.FanControl.Controls.find((c) => c.Identifier === '/lpc/it8696e/control/3')).toMatchObject({
+      NickName: 'Vertical AeroDeck Intake - ARCTIC P12 Pro PST CO',
+      Enable: true,
+      IsHidden: false,
+      SelectedFanCurve: { Name: 'Vertical AeroDeck intake' },
+      PairedFanSensor: { Identifier: '/lpc/it8696e/fan/3' },
+    });
+    expect(rawConfig.FanControl.FanSensors.find((f) => f.Identifier === '/lpc/it8696e/fan/3')).toMatchObject({
+      NickName: 'Vertical AeroDeck 3x P12 Pro PST CO RPM',
+      IsHidden: false,
+    });
+
+    const idle = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    const runtime = new FanControlRuntime();
+    expect(runtime.step(profile, idle, 1, true)).toEqual({ radiator: 28, top: 13, bottom: 14, aerodeck: 10, pump: 75 });
+    runtime.step(profile, { ...idle, cpu: 75 }, 1);
+    for (let second = 0; second < 60; second++) {
+      expect(runtime.step(profile, idle, 1).radiator).toBeGreaterThanOrEqual(40);
+    }
+    expect(runtime.step(profile, idle, 1).radiator).toBeLessThan(40);
+    expect(runtime.step(profile, { ...idle, cpu: null }, 1, true)).toMatchObject({ radiator: 100, top: 60, pump: 100 });
+    expect(runtime.step(profile, { ...idle, hotspot: null }, 1, true)).toMatchObject({ top: 48, bottom: 48, aerodeck: 48 });
+
+    const load = { ...idle, cpu: 68, hotspot: 86 };
+    const clean = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 25, dustBuildup: 0 });
+    const dusty = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 30, dustBuildup: 0.55 });
+    expect(dusty.radiator).toBeGreaterThan(clean.radiator);
+    expect(dusty.aerodeck!).toBeGreaterThan(clean.aerodeck!);
+  });
+
+  it.each([
+    ['stable115Aerodeck', '1.1.5-aerodeck', 'stable110', 79],
+    ['stable115LiteAerodeck', '1.1.5-lite-aerodeck', 'stable110Lite', 45],
+  ])('loads %s (%s) with coordinated P12 Pro Reverse inner intake and P12 Pro PST CO AeroDeck', async (id, label, baseId, curveCount) => {
+    const { profiles, profileSources } = (await (await GET()).json()) as {
+      profiles: ProfileDefinition[];
+      profileSources: Array<{ id: string; relPath: string }>;
+    };
+    expect(profileSources.find((source) => source.id === id)?.relPath)
+      .toBe(`stable/${label}/fancontrol-b4-matx.json`);
+
+    const profile = profiles.find((candidate) => candidate.id === id)!;
+    const base = profiles.find((candidate) => candidate.id === baseId)!;
+    expect(profile).toBeDefined();
+    expect(profile.label).toBe(label);
+    expect(profileCategory(profile)).toBe('Stable releases');
+    expect(profile.baseProfileId).toBe(base.id);
+    expect(profile.caseLayout).toBe('verticalAerodeck');
+    expect(profile.curves).toHaveLength(curveCount);
+    expect(profile.controls.bottom).toMatchObject({ minPercent: 10, maxPercent: 100 });
+    expect(profile.controls.aerodeck).toMatchObject({ minPercent: 13, maxPercent: 100 });
+    expect(profile.fanHardware?.top).toMatchObject({ name: 'ARCTIC P12 Slim PWM PST', ratedCurrentA: 0.12 });
+    expect(profile.fanHardware?.bottom).toMatchObject({ name: 'ARCTIC P12 Pro Reverse', ratedCurrentA: 0.4 });
+    expect(profile.fanHardware?.aerodeck).toMatchObject({ name: 'ARCTIC P12 Pro PST CO', ratedCurrentA: 0.33 });
+    expect(profile.fanHardware?.radiator).toBeUndefined();
+    expect(hasEnvironmentCompensation(profile.id)).toBe(true);
+
+    const rawConfig = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), 'stable', label, 'fancontrol-b4-matx.json'), 'utf8'),
+    ) as {
+      FanControl: {
+        Controls: Array<{ Identifier: string; NickName: string; Enable: boolean; IsHidden: boolean; MinimumPercent?: number; SelectedFanCurve: { Name: string } | null; PairedFanSensor: { Identifier: string } | null }>;
+        FanSensors: Array<{ Identifier: string; NickName: string; IsHidden: boolean }>;
+      };
+    };
+    expect(rawConfig.FanControl.Controls.find((c) => c.Identifier === '/lpc/it8696e/control/2')).toMatchObject({
+      NickName: 'Inner Front Intake - ARCTIC P12 Pro Reverse',
+      Enable: true,
+      IsHidden: false,
+      MinimumPercent: 10,
+    });
+    expect(rawConfig.FanControl.Controls.find((c) => c.Identifier === '/lpc/it8696e/control/3')).toMatchObject({
+      NickName: 'Vertical AeroDeck Intake - ARCTIC P12 Pro PST CO',
+      Enable: true,
+      IsHidden: false,
+      MinimumPercent: 13,
+      SelectedFanCurve: { Name: 'Vertical AeroDeck intake' },
+      PairedFanSensor: { Identifier: '/lpc/it8696e/fan/3' },
+    });
+    expect(rawConfig.FanControl.FanSensors.find((f) => f.Identifier === '/lpc/it8696e/fan/3')).toMatchObject({
+      NickName: 'Vertical AeroDeck 3x P12 Pro PST CO RPM',
+      IsHidden: false,
+    });
+
+    const idle = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    const runtime = new FanControlRuntime();
+    expect(runtime.step(profile, idle, 1, true)).toEqual({ radiator: 28, top: 13, bottom: 10, aerodeck: 13, pump: 75 });
+    runtime.step(profile, { ...idle, cpu: 75 }, 1);
+    for (let second = 0; second < 60; second++) {
+      expect(runtime.step(profile, idle, 1).radiator).toBeGreaterThanOrEqual(40);
+    }
+    expect(runtime.step(profile, idle, 1).radiator).toBeLessThan(40);
+    expect(runtime.step(profile, { ...idle, cpu: null }, 1, true)).toMatchObject({ radiator: 100, top: 60, pump: 100 });
+    expect(runtime.step(profile, { ...idle, hotspot: null }, 1, true)).toMatchObject({ top: 48, bottom: 48, aerodeck: 48 });
+    expect(runtime.step(profile, { ...idle, ssd: null }, 1, true)).toMatchObject({ top: 47, bottom: 28, aerodeck: 34 });
+
+    const load = { ...idle, cpu: 68, hotspot: 86 };
+    const clean = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 25, dustBuildup: 0 });
+    const dusty = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 30, dustBuildup: 0.55 });
+    expect(dusty.radiator).toBeGreaterThan(clean.radiator);
+    expect(dusty.aerodeck!).toBeGreaterThan(clean.aerodeck!);
+    expect(dusty.aerodeck! - clean.aerodeck!).toBeGreaterThan(dusty.bottom! - clean.bottom!);
+  });
+
+  it.each([
+    { id: 'stable150Aerodeck', label: '1.5.0-aerodeck', baseId: 'stable110', curveCount: 79, minTop: 13, minBot: 8, minAd: 32, idleRad55: 10 + 2 * 30 / 31, cpuFallbackTop: 60, recoveryHoldSec: 45, recoveryDuty: 24 },
+    { id: 'stable150LiteAerodeck', label: '1.5.0-lite-aerodeck', baseId: 'stable110Lite', curveCount: 45, minTop: 13, minBot: 8, minAd: 32, idleRad55: 13, cpuFallbackTop: 60, recoveryHoldSec: 45, recoveryDuty: 24 },
+    { id: 'stable170Aerodeck', label: '1.7.0-aerodeck', baseId: 'stable110', curveCount: 79, minTop: 12, minBot: 6, minAd: 27, idleRad55: 10 + 30 / 31, cpuFallbackTop: 64, recoveryHoldSec: 30, recoveryDuty: 20 },
+    { id: 'stable170LiteAerodeck', label: '1.7.0-lite-aerodeck', baseId: 'stable110Lite', curveCount: 45, minTop: 12, minBot: 6, minAd: 27, idleRad55: 12, cpuFallbackTop: 64, recoveryHoldSec: 30, recoveryDuty: 20 },
+  ])('loads $id ($label) with swapped P12 Pro PST CO radiator and Corsair RS120 AeroDeck', async ({
+    id, label, baseId, curveCount, minTop, minBot, minAd, idleRad55, cpuFallbackTop, recoveryHoldSec, recoveryDuty,
+  }) => {
+    const { profiles, profileSources } = (await (await GET()).json()) as {
+      profiles: ProfileDefinition[];
+      profileSources: Array<{ id: string; relPath: string }>;
+    };
+    expect(profileSources.find((source) => source.id === id)?.relPath)
+      .toBe(`stable/${label}/fancontrol-b4-matx.json`);
+
+    const profile = profiles.find((candidate) => candidate.id === id)!;
+    const base = profiles.find((candidate) => candidate.id === baseId)!;
+    expect(profile).toBeDefined();
+    expect(profile.label).toBe(label);
+    expect(profileCategory(profile)).toBe('Stable releases');
+    expect(profile.baseProfileId).toBe(base.id);
+    expect(profile.caseLayout).toBe('verticalAerodeck');
+    expect(profile.curves).toHaveLength(curveCount);
+    expect(profile.controls.radiator).toMatchObject({ minPercent: 10, maxPercent: 100 });
+    expect(profile.controls.top).toMatchObject({ minPercent: minTop, maxPercent: 100 });
+    expect(profile.controls.bottom).toMatchObject({ minPercent: minBot, maxPercent: 100 });
+    expect(profile.controls.aerodeck).toMatchObject({ minPercent: minAd, maxPercent: 100 });
+    expect(profile.fanHardware?.radiator).toMatchObject({ name: 'ARCTIC P12 Pro PST CO', ratedCurrentA: 0.33 });
+    expect(profile.fanHardware?.top).toMatchObject({ name: 'ARCTIC P12 Slim PWM PST', ratedCurrentA: 0.12 });
+    expect(profile.fanHardware?.bottom).toMatchObject({ name: 'ARCTIC P12 Pro Reverse', ratedCurrentA: 0.4 });
+    expect(profile.fanHardware?.aerodeck).toMatchObject({ name: 'Corsair RS120', ratedCurrentA: 0.4 });
+    expect(hasEnvironmentCompensation(profile.id)).toBe(true);
+
+    const rawConfig = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), 'stable', label, 'fancontrol-b4-matx.json'), 'utf8'),
+    ) as {
+      FanControl: {
+        Controls: Array<{ Identifier: string; NickName: string; Enable: boolean; IsHidden: boolean; MinimumPercent?: number; SelectedFanCurve: { Name: string } | null; PairedFanSensor: { Identifier: string } | null }>;
+        FanSensors: Array<{ Identifier: string; NickName: string; IsHidden: boolean }>;
+      };
+    };
+    expect(rawConfig.FanControl.Controls.find((c) => c.Identifier === '/lpc/it8696e/control/0')).toMatchObject({
+      NickName: 'Side Intake - ARCTIC P12 Pro PST CO',
+      Enable: true,
+      MinimumPercent: 10,
+    });
+    expect(rawConfig.FanControl.Controls.find((c) => c.Identifier === '/lpc/it8696e/control/3')).toMatchObject({
+      NickName: 'Vertical AeroDeck Intake - Corsair RS120',
+      Enable: true,
+      IsHidden: false,
+      MinimumPercent: minAd,
+      SelectedFanCurve: { Name: 'Vertical AeroDeck intake' },
+      PairedFanSensor: { Identifier: '/lpc/it8696e/fan/3' },
+    });
+    expect(rawConfig.FanControl.FanSensors.find((f) => f.Identifier === '/lpc/it8696e/fan/3')).toMatchObject({
+      NickName: 'Vertical AeroDeck 3x Corsair RS120 RPM',
+      IsHidden: false,
+    });
+
+    const idle = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    const runtime = new FanControlRuntime();
+    const idleStep = runtime.step(profile, idle, 1, true);
+    expect(idleStep).toMatchObject({ top: minTop, bottom: minBot, aerodeck: minAd, pump: 75 });
+    expect(idleStep.radiator).toBeCloseTo(idleRad55, 5);
+    runtime.step(profile, { ...idle, cpu: 75 }, 1);
+    for (let second = 0; second < recoveryHoldSec; second++) {
+      expect(runtime.step(profile, idle, 1).radiator).toBeGreaterThanOrEqual(recoveryDuty);
+    }
+    expect(runtime.step(profile, idle, 1).radiator).toBeLessThan(recoveryDuty);
+    expect(runtime.step(profile, { ...idle, cpu: null }, 1, true)).toMatchObject({ radiator: 100, top: cpuFallbackTop, pump: 100 });
+    expect(runtime.step(profile, { ...idle, hotspot: null }, 1, true)).toMatchObject({ top: 48, bottom: 48, aerodeck: 48 });
+    expect(runtime.step(profile, { ...idle, ssd: null }, 1, true)).toMatchObject({ top: 47, bottom: 28, aerodeck: 34 });
+
+    const load = { ...idle, cpu: 68, hotspot: 86 };
+    const clean = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 25, dustBuildup: 0 });
+    const dusty = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 30, dustBuildup: 0.55 });
+    expect(dusty.radiator).toBeGreaterThan(clean.radiator);
+    expect(dusty.aerodeck!).toBeGreaterThan(clean.aerodeck!);
+  });
+
+  it.each([
+    {
+      id: 'stable200Aerodeck',
+      label: '2.0.0-aerodeck',
+      baseId: 'stable110',
+      curveCount: 83,
+      idleRad55: 20 + 8 * 10 / 25.5,
+      idleTop55: 10 + 4 * 10 / 25.5,
+      idleAd55: 8,
+      minPump: 0,
+      cpuFallbackRad: 98,
+      adIdleLeadRpm: 130,
+    },
+    {
+      id: 'stable200LiteAerodeck',
+      label: '2.0.0-lite-aerodeck',
+      baseId: 'stable110Lite',
+      curveCount: 51,
+      idleRad55: 20,
+      idleTop55: 10,
+      idleAd55: 8,
+      minPump: 0,
+      cpuFallbackRad: 98,
+      adIdleLeadRpm: 130,
+    },
+    {
+      id: 'stable202LiteAerodeck',
+      label: '2.0.2-lite-aerodeck',
+      baseId: 'stable110Lite',
+      curveCount: 51,
+      idleRad55: 20,
+      idleTop55: 10,
+      idleAd55: 8,
+      minPump: 75,
+      cpuFallbackRad: 98,
+      adIdleLeadRpm: 130,
+    },
+  ])('loads $id ($label) with 2.0.0 stock RS120 radiator and ARCTIC P12 Pro PST CO AeroDeck', async ({
+    id, label, baseId, curveCount, idleRad55, idleTop55, idleAd55, minPump, cpuFallbackRad, adIdleLeadRpm,
+  }) => {
+    const { profiles, profileSources } = (await (await GET()).json()) as {
+      profiles: ProfileDefinition[];
+      profileSources: Array<{ id: string; relPath: string }>;
+    };
+    expect(profileSources.find((source) => source.id === id)?.relPath)
+      .toBe(`stable/${label}/fancontrol-b4-matx.json`);
+
+    const profile = profiles.find((candidate) => candidate.id === id)!;
+    const base = profiles.find((candidate) => candidate.id === baseId)!;
+    expect(profile).toBeDefined();
+    expect(profile.label).toBe(label);
+    expect(profileCategory(profile)).toBe('Stable releases');
+    expect(profile.baseProfileId).toBe(base.id);
+    expect(profile.caseLayout).toBe('verticalAerodeck');
+    expect(profile.curves).toHaveLength(curveCount);
+    expect(profile.controls.radiator).toMatchObject({ minPercent: 20, maxPercent: 100 });
+    expect(profile.controls.top).toMatchObject({ minPercent: 10, maxPercent: 100 });
+    expect(profile.controls.bottom).toMatchObject({ minPercent: 5, maxPercent: 100 });
+    expect(profile.controls.aerodeck).toMatchObject({ minPercent: 8, maxPercent: 100 });
+    expect(profile.controls.pump).toMatchObject({ minPercent: minPump, maxPercent: 100 });
+    expect(profile.fanHardware?.top).toMatchObject({ name: 'Lian Li B4 stock 120×15 mm slim', ratedCurrentA: 0.18 });
+    expect(profile.fanHardware?.bottom).toMatchObject({ name: 'ARCTIC P12 Pro Reverse', ratedCurrentA: 0.4 });
+    expect(profile.fanHardware?.aerodeck).toMatchObject({ name: 'ARCTIC P12 Pro PST CO', ratedCurrentA: 0.33 });
+    expect(profile.fanHardware?.radiator).toBeUndefined();
+    expect(hasEnvironmentCompensation(profile.id)).toBe(true);
+    expect(adIdleLeadRpm).toBeGreaterThan(100);
+
+    const idle = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    const coolIdle = { ...idle, cpu: 50, ssd: 25 };
+    const runtime = new FanControlRuntime();
+    const idleStep = runtime.step(profile, idle, 1, true);
+    expect(idleStep).toMatchObject({ bottom: 5, pump: minPump });
+    if (id === 'stable202LiteAerodeck') {
+      expect(new FanControlRuntime().step(profile, { ...idle, cpu: 61 }, 1, true).pump).toBe(75);
+      expect(new FanControlRuntime().step(profile, { ...idle, cpu: 70 }, 1, true).pump).toBe(100);
+      expect(new FanControlRuntime().step(profile, idle, 1, true, { ambientC: 32, dustBuildup: 0 }).pump).toBe(75);
+    }
+    expect(idleStep.radiator).toBeCloseTo(idleRad55, 5);
+    expect(idleStep.top).toBeCloseTo(idleTop55, 5);
+    expect(idleStep.aerodeck!).toBeCloseTo(idleAd55, 5);
+    runtime.step(profile, { ...coolIdle, cpu: 75 }, 1);
+    for (let second = 0; second < 8; second++) {
+      expect(runtime.step(profile, coolIdle, 1).radiator).toBeGreaterThanOrEqual(22);
+    }
+    expect(runtime.step(profile, { ...coolIdle, cpu: null }, 1, true)).toMatchObject({
+      radiator: cpuFallbackRad, top: 50, pump: 100,
+    });
+    expect(runtime.step(profile, { ...idle, hotspot: null }, 1, true)).toMatchObject({ top: 45, bottom: 45, aerodeck: 50 });
+    expect(runtime.step(profile, { ...idle, ssd: null }, 1, true)).toMatchObject({ top: 47, bottom: 28, aerodeck: 34 });
+
+    const load = { ...idle, cpu: 68, hotspot: 86 };
+    const clean = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 25, dustBuildup: 0 });
+    const dusty = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 30, dustBuildup: 0.55 });
+    expect(dusty.radiator).toBeGreaterThan(clean.radiator);
+    expect(dusty.aerodeck!).toBeGreaterThan(clean.aerodeck!);
+    expect(dusty.aerodeck! - clean.aerodeck!).toBeGreaterThan(dusty.bottom! - clean.bottom!);
+  });
+
+  it('loads 2.0.2-lite-aerodeck-rad-exhaust under Test profiles with exhaust radiator metadata and compensation', async () => {
+    const { profiles, profileSources } = (await (await GET()).json()) as {
+      profiles: ProfileDefinition[];
+      profileSources: Array<{ id: string; relPath: string }>;
+    };
+    const id = 'custom:test-profiles/2.0.2-lite-aerodeck-rad-exhaust/fancontrol-b4-matx.json';
+    expect(profileSources.find((source) => source.id === id)?.relPath)
+      .toBe('test-profiles/2.0.2-lite-aerodeck-rad-exhaust/fancontrol-b4-matx.json');
+
+    const profile = profiles.find((candidate) => candidate.id === id)!;
+    expect(profile).toBeDefined();
+    expect(profile.label).toBe('2.0.2-lite-aerodeck (Rad Exhaust)');
+    expect(profileCategory(profile)).toBe('Test profiles');
+    expect(profile.baseProfileId).toBe('stable202LiteAerodeck');
+    expect(profile.caseLayout).toBe('verticalAerodeck');
+    expect(profile.radiatorDirection).toBe('exhaust');
+    expect(profile.controls.pump).toMatchObject({ minPercent: 75, maxPercent: 100 });
+    expect(hasEnvironmentCompensation(profile.id)).toBe(true);
+
+    const idle = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    const runtime = new FanControlRuntime();
+    expect(runtime.step(profile, idle, 1, true)).toEqual({ radiator: 20, top: 10, bottom: 5, aerodeck: 8, pump: 75 });
+    expect(runtime.step(profile, { ...idle, cpu: null }, 1, true)).toMatchObject({
+      radiator: 74, top: 50, bottom: 58, aerodeck: 76, pump: 100,
+    });
+    expect(runtime.step(profile, { ...idle, hotspot: null }, 1, true)).toMatchObject({ top: 45, bottom: 45, aerodeck: 50 });
+
+    const load = { ...idle, cpu: 72, hotspot: 82 };
+    const clean = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 25, dustBuildup: 0 });
+    const dusty = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 30, dustBuildup: 0.55 });
+    expect(dusty.radiator).toBeGreaterThan(clean.radiator);
+    expect(dusty.aerodeck!).toBeGreaterThan(clean.aerodeck!);
   });
 });

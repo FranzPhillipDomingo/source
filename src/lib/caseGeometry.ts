@@ -1,3 +1,6 @@
+import type { CaseLayoutId, FanHardwareOverrides, RadiatorDirection } from './fanHardware';
+export type { CaseLayoutId, RadiatorDirection };
+
 export type Vec3 = [number, number, number];
 
 export interface ComponentSpec {
@@ -24,9 +27,60 @@ export interface ReasoningItem {
   fix: string;
 }
 
+export type MaterialKey =
+  | 'chassisAnodized'
+  | 'chassisAccent'
+  | 'steelMesh'
+  | 'dustFilter'
+  | 'temperedGlass'
+  | 'pcbDark'
+  | 'heatsinkBrushed'
+  | 'copperHeatpipe'
+  | 'radiatorCore'
+  | 'gpuShroud'
+  | 'pumpCap'
+  | 'braidedHose'
+  | 'braidedCable'
+  | 'velcroStrap'
+  | 'fanShroud'
+  | 'fanBlade'
+  | 'fanHub'
+  | 'psuBody'
+  | 'psuLabel'
+  | 'dimmBody'
+  | 'dimmDiffuser'
+  | 'ssdHeatsink'
+  | 'deskWalnut'
+  | 'walnutWood'
+  | 'roomSlate';
+
+export interface MaterialSpan {
+  material: MaterialKey;
+  startVert: number;
+  count: number;
+}
+
+export interface FanRotorSpec {
+  id: string;
+  partId: 'side' | 'top' | 'bottom' | 'aerodeck' | 'gpu' | 'psu';
+  bank: 'radiator' | 'top' | 'bottom' | 'aerodeck' | 'gpu' | 'psu';
+  center: Vec3;
+  axis: Vec3;
+  spinSign: 1 | -1;
+  radiusMm: number;
+  hubVertices: number[];
+  hubUvs: number[];
+  bladeVertices: number[];
+  bladeUvs: number[];
+  hubMaterial: MaterialKey;
+  bladeMaterial: MaterialKey;
+}
+
 export interface MeshGroup extends ComponentSpec {
   index: number;
   vertices: number[];
+  uvs: number[];
+  materialSpans: MaterialSpan[];
   min: Vec3;
   max: Vec3;
 }
@@ -62,9 +116,44 @@ export const TABLE_Y_MM = -DESK_GAP_MM;
 export const TABLE_HEIGHT_MM = 750; // Illustrative table height for the room view.
 export const ROOM_FLOOR_Y_MM = TABLE_Y_MM - TABLE_HEIGHT_MM;
 
-export function nearestFloorEdge(x: number, z: number) {
+// Vertical mode rotates the horizontal B4-mATX 90° onto its rear feet (52 mm I/O clearance)
+// and bolts the 407 × 191 × 41.2 mm Vertical AeroDeck onto the front (+X) intake face.
+export const VERTICAL_CASE_DEPTH_MM = 288;
+export const VERTICAL_CASE_HEIGHT_MM = CASE_FRONT_MM;
+export const AERODECK_DEPTH_MM = 41.2;
+export const AERODECK_HEIGHT_MM = 407;
+export const AERODECK_MODELED_HEIGHT_MM = AERODECK_HEIGHT_MM * CASE_X_SCALE;
+export const AERODECK_Y1 = VERTICAL_CASE_HEIGHT_MM;
+export const AERODECK_Y0 = AERODECK_Y1 - AERODECK_MODELED_HEIGHT_MM;
+export const AERODECK_BOTTOM_RAIL_MM = 5;
+export const AERODECK_FAN_START_MM = AERODECK_Y0 + AERODECK_BOTTOM_RAIL_MM;
+export const AERODECK_ROOF_IO_Y = AERODECK_FAN_START_MM + 3 * BOTTOM_FAN_WIDTH_MM;
+export const AERODECK_FAN_CENTERS = [0.5, 1.5, 2.5].map((slot) => AERODECK_FAN_START_MM + slot * BOTTOM_FAN_WIDTH_MM);
+export const VERTICAL_DESK_GAP_MM = 52;
+export const VERTICAL_STAND_HEIGHT_MM = 22;
+export const VERTICAL_TABLE_Y_MM = -VERTICAL_STAND_HEIGHT_MM;
+export const VERTICAL_ROOM_FLOOR_Y_MM = VERTICAL_TABLE_Y_MM - TABLE_HEIGHT_MM;
+export const VERTICAL_CASE_CENTER: Vec3 = [(VERTICAL_CASE_DEPTH_MM + AERODECK_DEPTH_MM) / 2, VERTICAL_CASE_HEIGHT_MM / 2, 95.5];
+
+export function toVerticalCoords([x, y, z]: Vec3): Vec3 {
+  return [VERTICAL_CASE_DEPTH_MM - y, x, z];
+}
+
+export function toHorizontalCoords([x, y, z]: Vec3): Vec3 {
+  return [y, VERTICAL_CASE_DEPTH_MM - x, z];
+}
+
+export function layoutTableYMm(layout: CaseLayoutId = 'horizontal'): number {
+  return layout === 'verticalAerodeck' ? VERTICAL_TABLE_Y_MM : TABLE_Y_MM;
+}
+
+export function layoutRoomFloorYMm(layout: CaseLayoutId = 'horizontal'): number {
+  return layout === 'verticalAerodeck' ? VERTICAL_ROOM_FLOOR_Y_MM : ROOM_FLOOR_Y_MM;
+}
+
+export function nearestFloorEdge(x: number, z: number, maxX = CASE_FRONT_MM) {
   const rear = Math.max(0, x);
-  const front = Math.max(0, CASE_FRONT_MM - x);
+  const front = Math.max(0, maxX - x);
   const farSide = Math.max(0, z);
   const nearSide = Math.max(0, 191 - z);
   const distanceMm = Math.min(rear, front, farSide, nearSide);
@@ -315,37 +404,422 @@ function smooth(points: Vec3[]): Vec3[] {
   return [...result, points[points.length - 1]];
 }
 
-export function buildCaseGeometry(): {
+export const VERTICAL_COMPONENT_SPECS: ComponentSpec[] = [
+  {
+    id: 'case',
+    name: 'Case rails & 52 mm rear feet',
+    color: '#a7b6c1',
+    detail:
+      'B4-mATX rotated 90° into Lian Li Vertical Mode (288 × 400 × 191 mm body) standing on integrated rear feet with 52 mm under-chassis I/O cable clearance and swiveling cable bracket.',
+  },
+  {
+    id: 'frame',
+    name: 'Inner frame and back fan tray',
+    color: '#a4a9be',
+    detail:
+      'Perforated steel deck (x = 5..8) behind the dropped two-fan back exhaust tray (x = 5..28). Rear I/O and PCIe brackets face downward into the 52 mm foot clearance; SFX PSU cage moves to the top.',
+  },
+  {
+    id: 'shell',
+    name: 'Top, back, far-side & bottom vents',
+    color: '#8b9bab',
+    detail:
+      'Perforated steel mesh on top roof, back exhaust, motherboard side, and bottom cable bay. Original I/O bezel becomes a dummy blank as the I/O module relocates into the Vertical AeroDeck roof.',
+  },
+  {
+    id: 'sideMesh',
+    name: 'Radiator-side mesh',
+    color: '#829aaf',
+    detail:
+      'Stamped outer side mesh behind the vertical 360 × 120 mm filter and Corsair RS120 intake bank.',
+  },
+  {
+    id: 'sideFilter',
+    name: 'External 360×120 side filter',
+    color: '#5e859c',
+    detail:
+      'Vertical 360 × 120 mm external dust filter over the radiator side intake (y = 30..390, x = 41..161).',
+  },
+  {
+    id: 'floor',
+    name: 'Inner front mesh & filter',
+    color: '#a2afbc',
+    detail:
+      'Original case bottom vent and magnetic filter rotated to the vertical front wall (x = 284..288) behind the Vertical AeroDeck.',
+  },
+  {
+    id: 'aerodeck',
+    name: 'Vertical AeroDeck · 3× P12 Pro PST CO',
+    color: '#5eead4',
+    detail:
+      'Lian Li B4-mATX Vertical AeroDeck (407 × 191 × 41.2 mm, B4-1X/B4-1W) bolted onto the front face flush with the top bezel, with PVC magnetic filter, tempered glass side strips, relocated roof I/O, and 3 × ARCTIC P12 Pro PST CO (ITE 3, 600–3,000 RPM, 6.9 mmH₂O) staggered above the inner front bank.',
+  },
+  {
+    id: 'side',
+    name: '360 mm radiator + 3 RS120s',
+    color: '#62d9f7',
+    detail:
+      'Corsair Nautilus 360 RS vertical on +Z (ITE 0) with three 25 mm RS120 fans pulling outside air inward through external filter → side mesh → 20-FPI radiator.',
+  },
+  {
+    id: 'top',
+    name: '2× ARCTIC P12 Slim PWM PST (back)',
+    color: '#ffb16c',
+    detail:
+      'Two swapped ARCTIC P12 Slim PWM PST (120 × 120 × 15 mm, 200–2,100 RPM, 1.33 mmH₂O, 0.12 A each) in the back exhaust tray (ITE 1), evacuating Screen Cooling and hose-pocket heat horizontally (-X).',
+  },
+  {
+    id: 'bottom',
+    name: '3× ARCTIC P12 Pro Reverse (inner front)',
+    color: '#8aeac3',
+    detail:
+      'Existing three touching 120 × 120 × 27 mm ARCTIC P12 Pro Reverse fans inside the vertical front wall (ITE 2, x = 257..284), operating in series behind the Vertical AeroDeck gap (~15 mm spacing) to pressurize the GPU plenum.',
+  },
+  {
+    id: 'gpu',
+    name: 'Gigabyte RX 9070 GRE GAMING OC',
+    color: '#a8b9df',
+    detail:
+      'Vertical GPU (x = 192..243, y = 12..300) fed straight from the AeroDeck + P12 Pro Reverse dual intake; Screen Cooling cutout (y = 237..286) jets -X toward the upper P12 Slim exhaust.',
+  },
+  {
+    id: 'pump',
+    name: '9800X3D + Nautilus block & hoses',
+    color: '#c5abf7',
+    detail:
+      'Nautilus 360 RS pump block (ITE 4) with S-fold tubes routing downward toward the vertical radiator fittings, shadowing the lower back P12 Slim fan.',
+  },
+  {
+    id: 'board',
+    name: 'X870M AORUS ELITE WIFI7',
+    color: '#80b8a4',
+    detail:
+      '244 × 244 mm mATX motherboard rotated vertically with rear I/O facing downward into the 52 mm foot clearance; 6 hybrid 2 A fan headers (ITE 0–4 populated).',
+  },
+  {
+    id: 'ram',
+    name: 'DDR5 · A2 and B2',
+    color: '#91c4f5',
+    detail:
+      'Two DDR5-6000 modules stacked horizontally above the CPU socket in the mid-tower RS120 and upper-intake crossflow.',
+  },
+  {
+    id: 'ssd',
+    name: '9100 PRO · M2A_CPU',
+    color: '#c3d59b',
+    detail:
+      'Samsung 9100 PRO NVMe SSD sitting between the vertical GPU backplate and CPU block.',
+  },
+  {
+    id: 'psu',
+    name: 'LIAN LI SP850 V2 (SFX, top)',
+    color: '#efcf88',
+    detail:
+      '125 × 100 × 63.5 mm SFX PSU sitting at the top of the vertical tower (y = 324..389): 92 mm fan draws cool ambient air downward from the roof mesh (+Y) and exhausts out the upper-back mesh (-X).',
+  },
+  {
+    id: 'cables',
+    name: 'ATX, EPS, 2 PCIe leads & AC',
+    color: '#98a6b6',
+    detail:
+      '24-pin ATX, 8-pin EPS, dual 8-pin PCIe leads, and internal AC cord routed down from the top-mounted SP850 V2 to the bottom AC inlet and rear cable bracket.',
+  },
+];
+
+export const VERTICAL_FLOW_SPECS: FlowSpec[] = [
+  { id: 'aerodeck', name: 'Vertical AeroDeck intake (3× P12 Pro PST CO)', color: '#5eead4' },
+  { id: 'bottom', name: 'Inner front intake (3× P12 Pro Reverse) & bypass', color: '#8aeac3' },
+  { id: 'side', name: 'Side intake through filter & vertical radiator', color: '#62d9f7' },
+  { id: 'gpu', name: 'GPU Screen Cooling jet toward back exhaust', color: '#ff8879' },
+  { id: 'gpuSide', name: 'GPU lateral fin-edge discharge', color: '#f7ad91' },
+  { id: 'gpuRear', name: 'Bottom GPU I/O slot exchange (52 mm clearance)', color: '#e0a7e7' },
+  { id: 'top', name: 'Back exhaust (2× ARCTIC P12 Slim PWM PST)', color: '#ffb16c' },
+  { id: 'warm', name: 'Rising buoyancy & hose-deflected warm paths', color: '#f2a1ab' },
+  { id: 'vents', name: 'Passive top/bottom/side vent exchange', color: '#c5a7fa' },
+  { id: 'psu', name: 'Top SP850 V2 downward intake & back exhaust', color: '#efcf88' },
+];
+
+export const VERTICAL_REASONING_ITEMS: ReasoningItem[] = [
+  {
+    id: 'r-aerodeck',
+    color: '#5eead4',
+    title: 'Dual series intake: AeroDeck (P12 Pro PST CO) + P12 Pro Reverse',
+    focus: 'aerodeck',
+    preset: 'bottomEdge',
+    flows: ['aerodeck', 'bottom'],
+    flow: 'Rotating the case vertically frees the front intake from the 8 mm tabletop squeeze. The 41.2 mm Vertical AeroDeck feeds filtered room air via 3× P12 Pro PST CO across a ~15 mm gap into the 3× P12 Pro Reverse.',
+    fix: 'Matched series curves let both 3-fan banks share static-pressure load at quiet low-to-mid RPMs, avoiding inter-fan mismatch, excess noise, and power draw.',
+  },
+  {
+    id: 'r-back-slim',
+    color: '#ffb16c',
+    title: 'Swapped 2× ARCTIC P12 Slim PWM PST back exhaust',
+    focus: 'top',
+    preset: 'screen',
+    flows: ['top', 'gpu', 'warm'],
+    flow: 'ARCTIC P12 Slim PWM PST (1.33 mmH₂O, 34.51 CFM) replaces the stock 15 mm slim fans behind the perforated deck + mesh, clearing horizontal GPU Screen Cooling and buoyant warm air.',
+    fix: 'Recalibrated exhaust curves compensate for the P12 Slim lower free-flow curve above 70 °C GPU / CPU load while holding a quiet 24% (~648 RPM) idle floor.',
+  },
+  {
+    id: 'r-side',
+    color: '#62d9f7',
+    title: 'Vertical 360 mm radiator + 3× RS120 intake',
+    focus: 'sideFilter',
+    preset: 'sideIntake',
+    flows: ['side', 'warm'],
+    flow: 'Stock 3× Corsair RS120 remain on the external filter + side mesh + 20-FPI radiator, supplying cool crossflow to RAM A2/B2 and M2A_CPU SSD.',
+    fix: 'Retains 1.1.0 / 1.1.0-lite 75 °C post-load recovery cooldown and harsh-filter protection while balancing positive pressure against the expanded front intake.',
+  },
+  {
+    id: 'r-feet',
+    color: '#e0a7e7',
+    title: '52 mm bottom rear-I/O clearance & top SP850 V2',
+    focus: 'case',
+    preset: 'wiring',
+    flows: ['gpuRear', 'psu', 'vents'],
+    flow: 'Standing on 52 mm rear feet gives DisplayPort/HDMI cables and GPU slot vents clear desk breathing room while the top-mounted SP850 V2 draws cool top air and exhausts backward.',
+    fix: 'Keep positive chassis pressure gentle so bottom GPU slots and top vents do not ingest unfiltered dust.',
+  },
+];
+
+export function getCaseSpecs(
+  layout: CaseLayoutId = 'horizontal',
+  hasBottomFans = true,
+  fanHardware?: FanHardwareOverrides,
+  radiatorDirection: RadiatorDirection = 'intake',
+) {
+  const isRadExhaust = radiatorDirection === 'exhaust';
+  if (layout === 'verticalAerodeck') {
+    const deckName = fanHardware?.aerodeck?.name ?? 'ARCTIC P12 Pro PST CO';
+    const radName = fanHardware?.radiator?.name ?? 'Corsair RS120';
+    const topName = fanHardware?.top?.name ?? 'ARCTIC P12 Slim PWM PST';
+    const hasCustomDeck = Boolean(fanHardware?.aerodeck && fanHardware.aerodeck.name !== 'ARCTIC P12 Pro PST CO');
+    const hasCustomRad = Boolean(fanHardware?.radiator && fanHardware.radiator.name !== 'Corsair RS120');
+
+    const components = VERTICAL_COMPONENT_SPECS.filter((c) =>
+      (hasBottomFans || c.id !== 'bottom') && (!isRadExhaust || c.id !== 'sideFilter'),
+    ).map((c) => {
+      if (c.id === 'aerodeck' && hasCustomDeck) {
+        return {
+          ...c,
+          name: `Vertical AeroDeck · 3× ${deckName}`,
+          detail: `Lian Li B4-mATX Vertical AeroDeck (407 × 191 × 41.2 mm, B4-1X/B4-1W) bolted onto the front face with PVC magnetic filter, side tempered glass strips, relocated roof I/O, and 3 × ${deckName} (ITE 3) feeding unobstructed room air into the inner front bank.`,
+        };
+      }
+      if (c.id === 'side' && (hasCustomRad || isRadExhaust)) {
+        return {
+          ...c,
+          name: `360 mm radiator + 3× ${radName}`,
+          detail: isRadExhaust
+            ? `Corsair Nautilus 360 RS vertical on +Z (ITE 0) with three 25 mm ${radName} fans pushing warm internal case air outward through the 20-FPI radiator → side mesh.`
+            : `Corsair Nautilus 360 RS vertical on +Z (ITE 0) with three 25 mm ${radName} fans pulling outside air inward through external filter → side mesh → 20-FPI radiator.`,
+        };
+      }
+      if (c.id === 'sideMesh' && (hasCustomRad || isRadExhaust)) {
+        return {
+          ...c,
+          detail: isRadExhaust
+            ? `Stamped outer side mesh behind the vertical ${radName} radiator exhaust bank (external side filter removed).`
+            : `Stamped outer side mesh behind the vertical 360 × 120 mm filter and ${radName} intake bank.`,
+        };
+      }
+      return c;
+    });
+    const flows = VERTICAL_FLOW_SPECS.filter((f) => hasBottomFans || f.id !== 'bottom').map((f) => {
+      if (f.id === 'aerodeck' && hasCustomDeck) {
+        return { ...f, name: `Vertical AeroDeck intake (3× ${deckName})` };
+      }
+      if (f.id === 'side' && isRadExhaust) {
+        return { ...f, name: 'Side exhaust through vertical radiator' };
+      }
+      return f;
+    });
+    const reasoning = VERTICAL_REASONING_ITEMS.map((item) => {
+      if (item.id === 'r-aerodeck') {
+        if (!hasBottomFans) {
+          return {
+            ...item,
+            title: `Single Vertical AeroDeck intake (3× ${deckName})`,
+            flows: ['aerodeck'],
+            flow: `With the 3 inner-front/bottom fans removed, the 41.2 mm Vertical AeroDeck draws room air via 3× ${deckName} straight through the open front frame into the vertical GPU.`,
+            fix: 'Single-bank high-static-pressure curves feed the GPU and M2A_CPU SSD directly without series fan drag, saving power and cutting idle/gaming noise.',
+          };
+        }
+        if (hasCustomDeck) {
+          return {
+            ...item,
+            title: `Dual series intake: AeroDeck (${deckName}) + P12 Pro Reverse`,
+            flow: `Rotating the case vertically frees the front intake from the 8 mm tabletop squeeze. The 41.2 mm Vertical AeroDeck feeds filtered room air via 3× ${deckName} across a ~15 mm gap into the 3× P12 Pro Reverse.`,
+          };
+        }
+      }
+      if (item.id === 'r-side' && isRadExhaust) {
+        return {
+          ...item,
+          title: `Vertical 360 mm radiator + 3× ${radName} exhaust`,
+          focus: 'side',
+          flow: `3× ${radName} exhaust warm internal air outward through the 20-FPI radiator and stamped side mesh (external side filter removed).`,
+          fix: 'Front AeroDeck + inner bottom intakes carry all filtered room-air supply for positive pressure while the side radiator and back slim fans share exhaust load.',
+        };
+      }
+      if (item.id === 'r-side' && hasCustomRad) {
+        return {
+          ...item,
+          title: `Vertical 360 mm radiator + 3× ${radName} intake`,
+          flow: `Swapped 3× ${radName} push outside air through the external filter + side mesh + 20-FPI radiator, supplying cool crossflow to RAM A2/B2 and M2A_CPU SSD.`,
+        };
+      }
+      if (item.id === 'r-back-slim' && fanHardware?.top && topName !== 'ARCTIC P12 Slim PWM PST') {
+        const topMaxH2o = fanHardware.top.pressureByCfm[0]?.[1];
+        const topMaxCfm = fanHardware.top.pressureByCfm.at(-1)?.[0];
+        return {
+          ...item,
+          title: `Back exhaust · 2× ${topName}`,
+          flow: `2 × ${topName} in the dropped top tray behind the steel deck and roof mesh (${topMaxH2o?.toFixed(2)} mmH₂O shutoff, ${topMaxCfm?.toFixed(1)} CFM free flow), clearing horizontal GPU Screen Cooling and buoyant warm air.`,
+          fix: 'Exhaust curves are calibrated to the installed fan’s live PWM→RPM map and published pressure–airflow curve.',
+        };
+      }
+      return item;
+    });
+    return {
+      components,
+      flows,
+      reasoning,
+      tableYMm: VERTICAL_TABLE_Y_MM,
+      deskGapMm: VERTICAL_DESK_GAP_MM,
+      center: VERTICAL_CASE_CENTER,
+    };
+  }
+  if (isRadExhaust) {
+    return {
+      components: COMPONENT_SPECS.filter((c) => c.id !== 'sideFilter').map((c) => {
+        if (c.id === 'side') {
+          return {
+            ...c,
+            detail: 'Corsair Nautilus 360 RS (396 × 120 × 27 mm, 20 FPI) + three 25 mm RS120s exhausting warm case air outward through radiator → side mesh (52 mm stack, ITE 0).',
+          };
+        }
+        if (c.id === 'sideMesh') {
+          return { ...c, detail: 'Stamped outer side mesh behind the Corsair RS120 radiator exhaust bank (external side filter removed).' };
+        }
+        return c;
+      }),
+      flows: FLOW_SPECS.map((f) => (f.id === 'side' ? { ...f, name: 'Side exhaust through radiator' } : f)),
+      reasoning: REASONING_ITEMS.map((item) =>
+        item.id === 'r-side'
+          ? {
+              ...item,
+              title: 'Side radiator exhaust through 20-FPI core & mesh',
+              focus: 'side',
+              flow: '3× RS120 push internal case air outward through the 20-FPI radiator and stamped side mesh (external side filter removed).',
+              fix: 'Bottom intake supplies filtered cool air for positive pressure while the side radiator and top fans share exhaust heat rejection.',
+            }
+          : item,
+      ),
+      tableYMm: TABLE_Y_MM,
+      deskGapMm: DESK_GAP_MM,
+      center: CASE_CENTER,
+    };
+  }
+  return {
+    components: COMPONENT_SPECS,
+    flows: FLOW_SPECS,
+    reasoning: REASONING_ITEMS,
+    tableYMm: TABLE_Y_MM,
+    deskGapMm: DESK_GAP_MM,
+    center: CASE_CENTER,
+  };
+}
+
+export function buildCaseGeometry(
+  layout: CaseLayoutId = 'horizontal',
+  hasBottomFans = true,
+  radiatorDirection: RadiatorDirection = 'intake',
+): {
   groups: MeshGroup[];
   obj: Record<string, MeshGroup>;
   flows: FlowGroup[];
   air: Record<string, FlowGroup>;
+  rotors: FanRotorSpec[];
 } {
-  const groups: MeshGroup[] = COMPONENT_SPECS.map((spec, i) => ({
+  const isVertical = layout === 'verticalAerodeck';
+  const isRadExhaust = radiatorDirection === 'exhaust';
+  const specs = getCaseSpecs(layout, hasBottomFans, undefined, radiatorDirection);
+  const tableY = specs.tableYMm;
+  const roomFloorY = layoutRoomFloorYMm(layout);
+  const groups: MeshGroup[] = specs.components.map((spec, i) => ({
     ...spec,
     index: i + 1,
     vertices: [],
+    uvs: [],
+    materialSpans: [],
     min: [Infinity, Infinity, Infinity],
     max: [-Infinity, -Infinity, -Infinity],
   }));
-  groups.push({ id: 'desk', name: 'Tabletop', detail: '', color: '#263747', index: 0,
-    vertices: [], min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
-  groups.push({ id: 'roomFloor', name: 'Room floor', detail: '', color: '#35414a', index: 0,
-    vertices: [], min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
+  groups.push({
+    id: 'desk',
+    name: 'Tabletop',
+    detail: '',
+    color: '#2d241e',
+    index: 0,
+    vertices: [],
+    uvs: [],
+    materialSpans: [],
+    min: [Infinity, Infinity, Infinity],
+    max: [-Infinity, -Infinity, -Infinity],
+  });
+  groups.push({
+    id: 'roomFloor',
+    name: 'Room floor',
+    detail: '',
+    color: '#161a1f',
+    index: 0,
+    vertices: [],
+    uvs: [],
+    materialSpans: [],
+    min: [Infinity, Infinity, Infinity],
+    max: [-Infinity, -Infinity, -Infinity],
+  });
   const obj = Object.fromEntries(groups.map((g) => [g.id, g]));
-  const flows: FlowGroup[] = FLOW_SPECS.map((spec) => ({ ...spec, paths: [] }));
+  const flows: FlowGroup[] = specs.flows.map((spec) => ({ ...spec, paths: [] }));
   const air = Object.fromEntries(flows.map((f) => [f.id, f]));
+  const rotors: FanRotorSpec[] = [];
 
   const light = unit([0.4, 1, 0.75]);
   const chassisGroups = new Set(['case', 'frame', 'shell', 'sideMesh', 'floor']);
-  function poly(id: string, referencePoints: Vec3[], hex: string) {
-    const points = referencePoints.map(([x, y, z]): Vec3 => {
-      if (id === 'side' || id === 'sideFilter') x += RADIATOR_X_SHIFT_MM;
-      else if (id === 'psu') x += PSU_X_SHIFT_MM;
-      else if (id === 'cables') x += PSU_X_SHIFT_MM * clamp((x - 285) / 55, 0, 1);
-      else if (chassisGroups.has(id)) x *= CASE_X_SCALE;
-      return [x, y, z];
-    });
+  const worldGroups = new Set(['desk', 'roomFloor', 'aerodeck']);
+
+  function appendTri(
+    verts: number[],
+    uvsOut: number[],
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    uv0: readonly [number, number],
+    uv1: readonly [number, number],
+    uv2: readonly [number, number],
+    color: Vec3,
+  ) {
+    verts.push(p0[0], p0[1], p0[2], color[0], color[1], color[2]);
+    verts.push(p1[0], p1[1], p1[2], color[0], color[1], color[2]);
+    verts.push(p2[0], p2[1], p2[2], color[0], color[1], color[2]);
+    uvsOut.push(uv0[0], uv0[1], uv1[0], uv1[1], uv2[0], uv2[1]);
+  }
+
+  function planarUv(p: Vec3, normal: Vec3, scaleMm: number): [number, number] {
+    const uAxis = unit(Math.abs(normal[1]) > 0.9 ? [1, 0, 0] : cross([0, 1, 0], normal));
+    const vAxis = cross(normal, uAxis);
+    return [dot(p, uAxis) / scaleMm, dot(p, vAxis) / scaleMm];
+  }
+
+  function emitPoly(
+    id: string,
+    points: Vec3[],
+    hex: string,
+    material: MaterialKey = 'chassisAnodized',
+    explicitUvs?: readonly [number, number][],
+    uvScaleMm = 96,
+  ) {
     const g = obj[id];
     const normal = unit(cross(sub(points[1], points[0]), sub(points[2], points[0])));
     const shade = 0.63 + Math.max(0, dot(normal, light)) * 0.34;
@@ -356,13 +830,72 @@ export function buildCaseGeometry(): {
         g.max[i] = Math.max(g.max[i], p[i]);
       }
     }
+    const ptsUvs = explicitUvs ?? points.map((p) => planarUv(p, normal, uvScaleMm));
+    const startVert = g.vertices.length / 6;
     for (let i = 1; i < points.length - 1; i++) {
-      for (const p of [points[0], points[i], points[i + 1]]) {
-        g.vertices.push(p[0], p[1], p[2], color[0], color[1], color[2]);
+      appendTri(g.vertices, g.uvs, points[0], points[i], points[i + 1], ptsUvs[0], ptsUvs[i], ptsUvs[i + 1], color);
+    }
+    const count = g.vertices.length / 6 - startVert;
+    if (count > 0) {
+      const last = g.materialSpans[g.materialSpans.length - 1];
+      if (last && last.material === material) {
+        last.count += count;
+      } else {
+        g.materialSpans.push({ material, startVert, count });
       }
     }
   }
-  function box(id: string, [x, y, z]: Vec3, [a, b, c]: Vec3, hex: string) {
+
+  function transformPoint(id: string, [x, y, z]: Vec3, worldSpace = false): Vec3 {
+    if (!worldSpace) {
+      if (id === 'side' || id === 'sideFilter') x += RADIATOR_X_SHIFT_MM;
+      else if (id === 'psu') x += PSU_X_SHIFT_MM;
+      else if (id === 'cables') x += PSU_X_SHIFT_MM * clamp((x - 285) / 55, 0, 1);
+      else if (chassisGroups.has(id)) x *= CASE_X_SCALE;
+    }
+    const pt: Vec3 = [x, y, z];
+    return isVertical && !worldSpace && !worldGroups.has(id) ? toVerticalCoords(pt) : pt;
+  }
+
+  function poly(
+    id: string,
+    referencePoints: Vec3[],
+    hex: string,
+    material: MaterialKey = 'chassisAnodized',
+    explicitUvs?: readonly [number, number][],
+    uvScaleMm = 96,
+  ) {
+    const points = referencePoints.map((pt) => transformPoint(id, pt));
+    emitPoly(id, points, hex, material, explicitUvs, uvScaleMm);
+  }
+
+  function worldBox(
+    id: string,
+    [x, y, z]: Vec3,
+    [a, b, c]: Vec3,
+    hex: string,
+    material: MaterialKey = 'chassisAnodized',
+    uvScaleMm = 96,
+  ) {
+    const p: Vec3[] = [
+      [x, y, z], [x + a, y, z], [x + a, y + b, z], [x, y + b, z],
+      [x, y, z + c], [x + a, y, z + c], [x + a, y + b, z + c], [x, y + b, z + c],
+    ];
+    for (const face of [
+      [3, 2, 1, 0], [4, 5, 6, 7], [0, 1, 5, 4], [7, 6, 2, 3], [4, 7, 3, 0], [1, 2, 6, 5],
+    ]) {
+      emitPoly(id, face.map((idx) => p[idx]), hex, material, undefined, uvScaleMm);
+    }
+  }
+
+  function box(
+    id: string,
+    [x, y, z]: Vec3,
+    [a, b, c]: Vec3,
+    hex: string,
+    material: MaterialKey = 'chassisAnodized',
+    uvScaleMm = 96,
+  ) {
     const p: Vec3[] = [
       [x, y, z],
       [x + a, y, z],
@@ -381,9 +914,10 @@ export function buildCaseGeometry(): {
       [4, 7, 3, 0],
       [1, 2, 6, 5],
     ]) {
-      poly(id, face.map((idx) => p[idx]), hex);
+      poly(id, face.map((idx) => p[idx]), hex, material, undefined, uvScaleMm);
     }
   }
+
   function meshPanel(
     id: string,
     origin: Vec3,
@@ -391,77 +925,288 @@ export function buildCaseGeometry(): {
     v: Vec3,
     width: number,
     height: number,
-    pitch: number,
-    bar: number,
-    rimColor = '#667782',
-    barColor = '#576874',
+    _pitch: number,
+    _bar: number,
+    rimColor = '#252a32',
+    panelColor = '#3a424d',
     rim = 4,
+    panelMaterial?: MaterialKey,
   ) {
     const at = (x: number, y: number): Vec3 => add(origin, add(mul(u, x), mul(v, y)));
-    const strip = (x: number, y: number, a: number, b: number, color: string) =>
-      poly(id, [at(x, y), at(x + a, y), at(x + a, y + b), at(x, y + b)], color);
+    const strip = (x: number, y: number, a: number, b: number, color: string) => {
+      const p0 = at(x, y);
+      const p1 = at(x + a, y);
+      const p2 = at(x + a, y + b);
+      const p3 = at(x, y + b);
+      poly(id, [p0, p1, p2, p3], color, 'chassisAnodized', undefined, 96);
+      poly(id, [p0, p3, p2, p1], color, 'chassisAnodized', undefined, 96);
+    };
     for (const y of [0, height - rim]) strip(0, y, width, rim, rimColor);
     for (const x of [0, width - rim]) strip(x, rim, rim, height - rim * 2, rimColor);
-    for (let x = rim; x < width - rim; x += pitch) strip(x, rim, Math.min(bar, width - rim - x), height - rim * 2, barColor);
-    for (let y = rim + pitch; y < height - rim; y += pitch) strip(rim, y, width - rim * 2, Math.min(bar, height - rim - y), barColor);
+
+    const innerW = Math.max(1, width - rim * 2);
+    const innerH = Math.max(1, height - rim * 2);
+    const mat: MaterialKey = panelMaterial ?? (id === 'sideFilter' || id === 'floor' ? 'dustFilter' : 'steelMesh');
+    const tileMm = mat === 'dustFilter' ? 48 : 64;
+    const uRep = innerW / tileMm;
+    const vRep = innerH / tileMm;
+    poly(
+      id,
+      [at(rim, rim), at(width - rim, rim), at(width - rim, height - rim), at(rim, height - rim)],
+      panelColor,
+      mat,
+      [[0, 0], [uRep, 0], [uRep, vRep], [0, vRep]],
+    );
   }
-  function fan(id: string, c: Vec3, size: number, axis: 'x' | 'y' | 'z', depth: number, color: string, square = true) {
+
+  function pushLocalPoly(
+    verts: number[],
+    uvsOut: number[],
+    points: Vec3[],
+    hex: string,
+    explicitUvs?: readonly [number, number][],
+  ) {
+    const n = unit(cross(sub(points[1], points[0]), sub(points[2], points[0])));
+    const shade = 0.68 + Math.max(0, dot(n, light)) * 0.28;
+    const col = mul(rgb(hex), shade);
+    const ptsUvs = explicitUvs ?? points.map((p) => planarUv(p, n, 48));
+    for (let i = 1; i < points.length - 1; i++) {
+      appendTri(verts, uvsOut, points[0], points[i], points[i + 1], ptsUvs[0], ptsUvs[i], ptsUvs[i + 1], col);
+    }
+  }
+
+  function fanAssembly(opts: {
+    id: 'side' | 'top' | 'bottom' | 'aerodeck' | 'gpu' | 'psu';
+    bank: 'radiator' | 'top' | 'bottom' | 'aerodeck' | 'gpu' | 'psu';
+    rotorIndex: number;
+    c: Vec3;
+    size: number;
+    axis: 'x' | 'y' | 'z';
+    depth: number;
+    hubColor: string;
+    bladeColor?: string;
+    square?: boolean;
+    bladeCount?: number;
+    reverseBlades?: boolean;
+    spinSign?: 1 | -1;
+    worldSpace?: boolean;
+  }) {
+    const {
+      id,
+      bank,
+      rotorIndex,
+      c,
+      size,
+      axis,
+      depth,
+      hubColor,
+      bladeColor = '#272d36',
+      square = true,
+      bladeCount = 9,
+      reverseBlades = false,
+      spinSign = 1,
+      worldSpace = false,
+    } = opts;
     const r = size / 2;
     const n = 32;
     const place = (x: number, y: number, d: number): Vec3 => add(c, axis === 'z' ? [x, y, d] : axis === 'x' ? [d, y, x] : [x, d, y]);
+    const emitFanPoly = (pts: Vec3[], hex: string, mat: MaterialKey) => {
+      if (worldSpace) emitPoly(id, pts, hex, mat, undefined, 64);
+      else poly(id, pts, hex, mat, undefined, 64);
+    };
     const ring = (a: number, s: number, d: number): Vec3 => place(Math.cos(a) * r * s, Math.sin(a) * r * s, d);
     const border = (a: number, d: number): Vec3 => ring(a, square ? 1 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a))) : 1, d);
     const d = depth / 2;
+
+    // Static beveled shroud ring + corner damper accents + rear stator struts
     for (let i = 0; i < n; i++) {
       const a = (i * 2 * Math.PI) / n;
       const b = ((i + 1) * 2 * Math.PI) / n;
-      for (const q of [d, -d]) poly(id, [border(a, q), border(b, q), ring(b, 0.89, q), ring(a, 0.89, q)], '#4d606e');
-      poly(id, [border(a, d), border(a, -d), border(b, -d), border(b, d)], '#34444f');
-      poly(id, [ring(a, 0.89, d), ring(b, 0.89, d), ring(b, 0.89, -d), ring(a, 0.89, -d)], '#394c58');
+      for (const q of [d, -d]) emitFanPoly([border(a, q), border(b, q), ring(b, 0.9, q), ring(a, 0.9, q)], '#242931', 'fanShroud');
+      emitFanPoly([border(a, d), border(a, -d), border(b, -d), border(b, d)], '#1b2027', 'fanShroud');
+      emitFanPoly([ring(a, 0.9, d), ring(b, 0.9, d), ring(b, 0.9, -d), ring(a, 0.9, -d)], '#1e242c', 'fanShroud');
     }
-    for (let i = 0; i < 7; i++) {
-      const a = (i * 2 * Math.PI) / 7;
-      poly(
-        id,
-        [
-          [0.2, 0.12],
-          [0.42, -0.04],
-          [0.83, 0.11],
-          [0.82, 0.34],
-          [0.61, 0.58],
-          [0.38, 0.49],
-        ].map(([rad, ang]) => ring(a + ang, rad, 0)),
-        '#829cac',
+    // 4 thin rear stator struts connecting shroud to motor frame
+    for (let s = 0; s < 4; s++) {
+      const sa = (s * Math.PI) / 2 + 0.35;
+      const w = 0.04;
+      const sd = -d * 0.72;
+      emitFanPoly(
+        [ring(sa - w, 0.24, sd), ring(sa + w, 0.24, sd), ring(sa + w, 0.9, sd), ring(sa - w, 0.9, sd)],
+        '#1a1f26',
+        'fanShroud',
       );
     }
-    for (const q of [Math.min(d, 2), -Math.min(d, 2)]) {
-      poly(
-        id,
-        Array.from({ length: 20 }, (_, i) => ring((i * Math.PI) / 10, 0.22, q)),
-        color,
+
+    // Build local [0, 0, 0]-centered 3D rotor spinning around local +Y
+    const hubVertices: number[] = [];
+    const hubUvs: number[] = [];
+    const bladeVertices: number[] = [];
+    const bladeUvs: number[] = [];
+    const hubR = r * (bladeCount <= 5 ? 0.245 : 0.225);
+    const hubHalfH = Math.min(d * 0.78, 5.2);
+    const hubSegs = 24;
+
+    for (let i = 0; i < hubSegs; i++) {
+      const a0 = (i * 2 * Math.PI) / hubSegs;
+      const a1 = ((i + 1) * 2 * Math.PI) / hubSegs;
+      const c0 = Math.cos(a0);
+      const s0 = Math.sin(a0);
+      const c1 = Math.cos(a1);
+      const s1 = Math.sin(a1);
+      const pTop0: Vec3 = [c0 * hubR, hubHalfH, s0 * hubR];
+      const pTop1: Vec3 = [c1 * hubR, hubHalfH, s1 * hubR];
+      const pBot0: Vec3 = [c0 * hubR, -hubHalfH, s0 * hubR];
+      const pBot1: Vec3 = [c1 * hubR, -hubHalfH, s1 * hubR];
+      pushLocalPoly(
+        hubVertices,
+        hubUvs,
+        [[0, hubHalfH, 0], pTop1, pTop0],
+        hubColor,
+        [[0.5, 0.5], [0.5 + c1 * 0.48, 0.5 + s1 * 0.48], [0.5 + c0 * 0.48, 0.5 + s0 * 0.48]],
+      );
+      pushLocalPoly(
+        hubVertices,
+        hubUvs,
+        [[0, -hubHalfH, 0], pBot0, pBot1],
+        hubColor,
+        [[0.5, 0.5], [0.5 + c0 * 0.48, 0.5 + s0 * 0.48], [0.5 + c1 * 0.48, 0.5 + s1 * 0.48]],
+      );
+      pushLocalPoly(
+        hubVertices,
+        hubUvs,
+        [pTop0, pTop1, pBot1, pBot0],
+        '#252b34',
+        [[i / hubSegs, 1], [(i + 1) / hubSegs, 1], [(i + 1) / hubSegs, 0], [i / hubSegs, 0]],
       );
     }
+
+    // Multi-segment cambered & swept 3D fan blades
+    const rStart = hubR * 0.94;
+    const rEnd = r * 0.89;
+    const maxBladeHalfY = Math.min(d * 0.72, 6.2);
+    const bladeSlices = 4;
+    const thick = Math.min(1.3, Math.max(0.75, depth * 0.08));
+    const dirPitch = reverseBlades ? -1 : 1;
+
+    for (let bIdx = 0; bIdx < bladeCount; bIdx++) {
+      const baseAngle = (bIdx * 2 * Math.PI) / bladeCount;
+      const sections: Array<{ leTop: Vec3; teTop: Vec3; leBot: Vec3; teBot: Vec3; t: number }> = [];
+      for (let k = 0; k <= bladeSlices; k++) {
+        const t = k / bladeSlices;
+        const rad = rStart + (rEnd - rStart) * t;
+        const sweep = dirPitch * (0.22 * t + 0.36 * t * t);
+        const angle = baseAngle + sweep;
+        const radial: Vec3 = [Math.cos(angle), 0, Math.sin(angle)];
+        const tang: Vec3 = [-Math.sin(angle), 0, Math.cos(angle)];
+        const chordHalf = r * (bladeCount <= 5 ? 0.21 - 0.03 * t : 0.145 - 0.025 * t);
+        const pitchRad = dirPitch * (0.68 - 0.28 * t);
+        const dy = Math.min(maxBladeHalfY, Math.sin(pitchRad) * chordHalf);
+        const dx = Math.cos(pitchRad) * chordHalf;
+        const centerPt = mul(radial, rad);
+        const leCenter = add(centerPt, add(mul(tang, dx), [0, dy, 0]));
+        const teCenter = add(centerPt, add(mul(tang, -dx), [0, -dy, 0]));
+        const camberOffset: Vec3 = [0, thick * 0.5, 0];
+        sections.push({
+          leTop: add(leCenter, camberOffset),
+          teTop: add(teCenter, camberOffset),
+          leBot: sub(leCenter, camberOffset),
+          teBot: sub(teCenter, camberOffset),
+          t,
+        });
+      }
+      for (let k = 0; k < bladeSlices; k++) {
+        const sA = sections[k];
+        const sB = sections[k + 1];
+        pushLocalPoly(bladeVertices, bladeUvs, [sA.leTop, sB.leTop, sB.teTop, sA.teTop], bladeColor, [
+          [sA.t, 0], [sB.t, 0], [sB.t, 1], [sA.t, 1],
+        ]);
+        pushLocalPoly(bladeVertices, bladeUvs, [sA.teBot, sB.teBot, sB.leBot, sA.leBot], bladeColor, [
+          [sA.t, 1], [sB.t, 1], [sB.t, 0], [sA.t, 0],
+        ]);
+        pushLocalPoly(bladeVertices, bladeUvs, [sA.leBot, sB.leBot, sB.leTop, sA.leTop], bladeColor, [
+          [sA.t, 0], [sB.t, 0], [sB.t, 0.2], [sA.t, 0.2],
+        ]);
+        pushLocalPoly(bladeVertices, bladeUvs, [sA.teTop, sB.teTop, sB.teBot, sA.teBot], bladeColor, [
+          [sA.t, 0.8], [sB.t, 0.8], [sB.t, 1], [sA.t, 1],
+        ]);
+      }
+      const tip = sections[bladeSlices];
+      pushLocalPoly(bladeVertices, bladeUvs, [tip.leTop, tip.leBot, tip.teBot, tip.teTop], bladeColor);
+    }
+
+    const finalCenter = transformPoint(id, c, worldSpace);
+    const rawAxis: Vec3 = axis === 'x' ? [1, 0, 0] : axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+    const finalAxis: Vec3 =
+      isVertical && !worldSpace && !worldGroups.has(id)
+        ? [-rawAxis[1], rawAxis[0], rawAxis[2]]
+        : rawAxis;
+
+    // Expand parent MeshGroup bounds around rotor disc plane without exceeding casing boundaries
+    const g = obj[id];
+    const discR = r * 0.9;
+    const halfTh = Math.min(d * 0.8, 6.5);
+    for (let i = 0; i < 3; i++) {
+      const ext = discR * Math.sqrt(Math.max(0, 1 - finalAxis[i] * finalAxis[i])) + halfTh * Math.abs(finalAxis[i]);
+      g.min[i] = Math.min(g.min[i], finalCenter[i] - ext);
+      g.max[i] = Math.max(g.max[i], finalCenter[i] + ext);
+    }
+
+    rotors.push({
+      id: `${id}-${rotorIndex}`,
+      partId: id,
+      bank,
+      center: finalCenter,
+      axis: finalAxis,
+      spinSign,
+      radiusMm: r,
+      hubVertices,
+      hubUvs,
+      bladeVertices,
+      bladeUvs,
+      hubMaterial: 'fanHub',
+      bladeMaterial: 'fanBlade',
+    });
   }
-  function tube(id: string, points: Vec3[], r: number, color: string) {
+
+  function tube(id: string, points: Vec3[], r: number, color: string, material: MaterialKey = 'braidedHose', radialSegs = 14) {
     const p = smooth(points);
+    let cumLen = 0;
+    const lengths: number[] = [0];
+    for (let i = 1; i < p.length; i++) {
+      cumLen += Math.hypot(...sub(p[i], p[i - 1]));
+      lengths.push(cumLen);
+    }
     const rings = p.map((point, i) => {
       const normal = unit(sub(p[Math.min(i + 1, p.length - 1)], p[Math.max(0, i - 1)]));
       const a = unit(cross(normal, Math.abs(normal[1]) > 0.95 ? [1, 0, 0] : [0, 1, 0]));
       const b = cross(normal, a);
-      return Array.from({ length: 8 }, (_, j) =>
-        add(point, add(mul(a, r * Math.cos((j * Math.PI) / 4)), mul(b, r * Math.sin((j * Math.PI) / 4)))),
-      );
+      return Array.from({ length: radialSegs }, (_, j) => {
+        const ang = (j * 2 * Math.PI) / radialSegs;
+        return add(point, add(mul(a, r * Math.cos(ang)), mul(b, r * Math.sin(ang))));
+      });
     });
+    const ringCircum = Math.max(12, 2 * Math.PI * r);
     for (let i = 1; i < rings.length; i++) {
-      for (let j = 0; j < 8; j++) {
-        const k = (j + 1) % 8;
-        poly(id, [rings[i - 1][j], rings[i - 1][k], rings[i][k], rings[i][j]], color);
+      const u0 = lengths[i - 1] / ringCircum;
+      const u1 = lengths[i] / ringCircum;
+      for (let j = 0; j < radialSegs; j++) {
+        const k = (j + 1) % radialSegs;
+        const v0 = j / radialSegs;
+        const v1 = (j + 1) / radialSegs;
+        poly(id, [rings[i - 1][j], rings[i - 1][k], rings[i][k], rings[i][j]], color, material, [
+          [u0, v0], [u0, v1], [u1, v1], [u1, v0],
+        ]);
       }
     }
   }
-  function airflow(id: string, points: Vec3[]) {
+
+  function airflow(id: string, points: Vec3[], worldSpace = false) {
     const shift = id === 'side' ? RADIATOR_X_SHIFT_MM : id === 'psu' ? PSU_X_SHIFT_MM : 0;
-    const world = shift ? points.map(([x, y, z]): Vec3 => [x + shift, y, z]) : points;
+    const world = points.map(([x, y, z]): Vec3 => {
+      const shifted: Vec3 = [x + shift, y, z];
+      return isVertical && !worldSpace ? toVerticalCoords(shifted) : shifted;
+    });
     const p = world.length > 2 ? smooth(world) : world;
     let total = 0;
     const segments: FlowSegment[] = p.slice(1).map((end, i) => {
@@ -473,167 +1218,223 @@ export function buildCaseGeometry(): {
     });
     air[id].paths.push({ p, segments, total });
   }
+
   function cableRibbon(pathPts: Vec3[], strands: number, spacing: number, direction: Vec3, color: string) {
     for (let wire = 0; wire < strands; wire++) {
       const offset = mul(direction, (wire - (strands - 1) / 2) * spacing);
-      tube('cables', pathPts.map((pt) => add(pt, offset)), 1.15, color);
+      tube('cables', pathPts.map((pt) => add(pt, offset)), 1.15, color, 'braidedCable', 8);
     }
   }
 
   // Case rails & feet
-  for (const y of [0, 284]) for (const z of [0, 187]) box('case', [0, y, z], [420, 4, 4], '#8a9da9');
-  for (const x of [0, 416]) for (const y of [0, 284]) box('case', [x, y, 0], [4, 4, 191], '#8a9da9');
-  for (const x of [0, 416]) for (const z of [0, 187]) box('case', [x, 0, z], [4, 288, 4], '#718491');
-  for (const x of [28, 369]) for (const z of [16, 153]) box('case', [x, TABLE_Y_MM, z], [23, DESK_GAP_MM, 20], '#3f4b52');
-  box('desk', [-365, TABLE_Y_MM - 12, -350], [1150, 12, 890], '#253545');
-  for (const x of [-305, 679]) for (const z of [-290, 434]) {
-    box('desk', [x, ROOM_FLOOR_Y_MM, z], [46, TABLE_HEIGHT_MM - 12, 46], '#344857');
+  for (const y of [0, 284]) for (const z of [0, 187]) box('case', [0, y, z], [420, 4, 4], '#292e36', 'chassisAnodized');
+  for (const x of [0, 416]) for (const y of [0, 284]) box('case', [x, y, 0], [4, 4, 191], '#292e36', 'chassisAnodized');
+  for (const x of [0, 416]) for (const z of [0, 187]) box('case', [x, 0, z], [4, 288, 4], '#242931', 'chassisAnodized');
+  if (!isVertical) {
+    for (const x of [28, 369]) for (const z of [16, 153]) box('case', [x, TABLE_Y_MM, z], [23, DESK_GAP_MM, 20], '#1b1f25', 'chassisAccent');
+  } else {
+    for (const x of [16, 248]) for (const z of [16, 155]) {
+      worldBox('case', [x - 1, -7, z - 1], [26, 7, 22], '#2c333d', 'chassisAccent');
+      worldBox('case', [x + 1, tableY, z + 1], [22, VERTICAL_STAND_HEIGHT_MM - 7, 18], '#15181e', 'chassisAnodized');
+    }
+    worldBox('case', [182, tableY, 34], [62, VERTICAL_STAND_HEIGHT_MM, 5], '#363d47', 'chassisAccent');
+    worldBox('case', [182, tableY, 134], [62, VERTICAL_STAND_HEIGHT_MM, 5], '#363d47', 'chassisAccent');
+    worldBox('case', [182, tableY, 39], [5, 5, 95], '#47505c', 'chassisAccent');
   }
-  box('roomFloor', [-690, ROOM_FLOOR_Y_MM - 24, -655], [1800, 24, 1500], '#35414a');
+
+  // Walnut desk & slate room floor
+  box('desk', [-365, tableY - 12, -350], [1150, 12, 890], '#342922', 'deskWalnut', 280);
+  for (const x of [-305, 679]) for (const z of [-290, 434]) {
+    box('desk', [x, roomFloorY, z], [46, TABLE_HEIGHT_MM - 12, 46], '#1a1e24', 'chassisAnodized', 180);
+  }
+  box('roomFloor', [-690, roomFloorY - 24, -655], [1800, 24, 1500], '#161a1f', 'roomSlate', 360);
   for (let x = -540; x < 1110; x += 150) {
-    box('roomFloor', [x, ROOM_FLOOR_Y_MM, -655], [1, 0.08, 1500], '#46545d');
+    box('roomFloor', [x, roomFloorY, -655], [1, 0.08, 1500], '#222830', 'roomSlate', 360);
   }
   for (let z = -505; z < 845; z += 150) {
-    box('roomFloor', [-690, ROOM_FLOOR_Y_MM, z], [1800, 0.08, 1], '#46545d');
+    box('roomFloor', [-690, roomFloorY, z], [1800, 0.08, 1], '#222830', 'roomSlate', 360);
   }
-  for (const x of [28, 369]) for (const z of [16, 153]) {
-    poly('desk', [[(x - 2) * CASE_X_SCALE, TABLE_Y_MM + 0.05, z - 2], [(x - 2) * CASE_X_SCALE, TABLE_Y_MM + 0.05, z + 22],
-      [(x + 25) * CASE_X_SCALE, TABLE_Y_MM + 0.05, z + 22], [(x + 25) * CASE_X_SCALE, TABLE_Y_MM + 0.05, z - 2]], '#111c25');
+  if (!isVertical) {
+    for (const x of [28, 369]) for (const z of [16, 153]) {
+      poly('desk', [[(x - 2) * CASE_X_SCALE, tableY + 0.05, z - 2], [(x - 2) * CASE_X_SCALE, tableY + 0.05, z + 22],
+        [(x + 25) * CASE_X_SCALE, tableY + 0.05, z + 22], [(x + 25) * CASE_X_SCALE, tableY + 0.05, z - 2]], '#0c0f14', 'chassisAnodized');
+    }
+  } else {
+    for (const x of [16, 248]) for (const z of [16, 155]) {
+      emitPoly('desk', [[x - 2, tableY + 0.05, z - 2], [x - 2, tableY + 0.05, z + 22],
+        [x + 26, tableY + 0.05, z + 22], [x + 26, tableY + 0.05, z - 2]], '#0c0f14', 'chassisAnodized');
+    }
   }
-  box('case', [2, 30, 13], [5, 68, 12], '#647682');
-  for (const y of [34, 51, 92]) box('case', [2, y, 25], [3, 4, 125], '#647682');
+  box('case', [2, 30, 13], [5, 68, 12], '#3c444f', 'chassisAccent');
+  for (const y of [34, 51, 92]) box('case', [2, y, 25], [3, 4, 125], '#3c444f', 'chassisAccent');
 
   // Inner steel deck & dropped removable top tray
-  for (const z of [5, 179]) box('frame', [8, 280, z], [382, 3, 8], '#596773');
-  box('frame', [8, 280, 13], [16, 3, 166], '#53616b');
-  box('frame', [387, 280, 13], [8, 3, 166], '#53616b');
+  for (const z of [5, 179]) box('frame', [8, 280, z], [382, 3, 8], '#2b313a', 'chassisAnodized');
+  box('frame', [8, 280, 13], [16, 3, 166], '#262c34', 'chassisAnodized');
+  box('frame', [387, 280, 13], [8, 3, 166], '#262c34', 'chassisAnodized');
   meshPanel('frame', [24, 281, 13], [1, 0, 0], [0, 0, 1], 266, 18, 7, 2.4);
   meshPanel('frame', [24, 281, 156], [1, 0, 0], [0, 0, 1], 363, 23, 7, 2.4);
   meshPanel('frame', [24, 281, 31], [1, 0, 0], [0, 0, 1], 14, 125, 7, 2.4);
   meshPanel('frame', [290, 281, 13], [1, 0, 0], [0, 0, 1], 97, 143, 7, 2.4);
   for (const z of [27, 157]) {
-    box('frame', [32, 260, z], [256, 21, 4], '#475461');
-    box('frame', [32, 280, z], [256, 3, 8], '#71808b');
-    for (const x of [38, 151, 171, 282]) box('frame', [x, 283, z + 3], [4, 1, 4], '#82929f');
+    box('frame', [32, 260, z], [256, 21, 4], '#232830', 'chassisAnodized');
+    box('frame', [32, 280, z], [256, 3, 8], '#3b434e', 'chassisAccent');
+    for (const x of [38, 151, 171, 282]) box('frame', [x, 283, z + 3], [4, 1, 4], '#85909d', 'heatsinkBrushed');
   }
-  box('frame', [32, 280, 32], [8, 3, 125], '#53616b');
-  box('frame', [281, 280, 32], [8, 3, 125], '#667582');
-  box('frame', [158, 281, 35], [5, 2.4, 120], '#697783');
+  box('frame', [32, 280, 32], [8, 3, 125], '#262c34', 'chassisAnodized');
+  box('frame', [281, 280, 32], [8, 3, 125], '#343b45', 'chassisAccent');
+  box('frame', [158, 281, 35], [5, 2.4, 120], '#343b45', 'chassisAccent');
 
   // Side radiator bracket, floor rails, front/rear mounts, PSU cage, GPU anti-sag, mobo tray
   for (const y of [110, 249]) {
-    for (const edge of [y, y + 7, y + 14]) box('frame', [16, edge, 182], [388, 2.4, 2], '#627683');
-    for (const x of [17, 48, 112, 205, 298, 381, 400]) box('frame', [x, y, 182], [4, 16, 2], '#728895');
+    for (const edge of [y, y + 7, y + 14]) box('frame', [16, edge, 182], [388, 2.4, 2], '#333b46', 'chassisAccent');
+    for (const x of [17, 48, 112, 205, 298, 381, 400]) box('frame', [x, y, 182], [4, 16, 2], '#3d4652', 'chassisAccent');
   }
   for (const x of [12, 398]) {
-    box('frame', [x, 110, 182], [8, 155, 2], '#657884');
-    for (const y of [124, 248]) box('frame', [x, y, 182], [12, 4, 2], '#657884');
+    box('frame', [x, 110, 182], [8, 155, 2], '#323943', 'chassisAnodized');
+    for (const y of [124, 248]) box('frame', [x, y, 182], [12, 4, 2], '#323943', 'chassisAnodized');
   }
-  for (const z of [19, 166]) box('frame', [8, 4, z], [404, 4, 4], '#536773');
+  for (const z of [19, 166]) box('frame', [8, 4, z], [404, 4, 4], '#2a3038', 'chassisAnodized');
   for (const z of [25, 145]) {
-    for (const edge of [z, z + 18]) box('frame', [8, 3, edge], [402, 2, 3], '#687987');
-    for (let x = 9; x < 405; x += 25) box('frame', [x, 3, z + 3], [5, 2, 15], '#687987');
+    for (const edge of [z, z + 18]) box('frame', [8, 3, edge], [402, 2, 3], '#39414c', 'chassisAccent');
+    for (let x = 9; x < 405; x += 25) box('frame', [x, 3, z + 3], [5, 2, 15], '#39414c', 'chassisAccent');
   }
-  for (const x of [11, 105, 225, 345, 397]) box('frame', [x, 3, 42], [4, 1, 102], '#485762');
-  for (const z of [32, 152]) box('frame', [411, 16, z], [3, 128, 6], '#607282');
-  for (const y of [16, 138]) box('frame', [411, y, 32], [3, 6, 126], '#607282');
-  for (const y of [22, 133]) for (const z of [38, 146]) box('frame', [413, y, z], [1, 4, 4], '#7e909b');
+  for (const x of [11, 105, 225, 345, 397]) box('frame', [x, 3, 42], [4, 1, 102], '#242a32', 'chassisAnodized');
+  for (const z of [32, 152]) box('frame', [411, 16, z], [3, 128, 6], '#333b46', 'chassisAccent');
+  for (const y of [16, 138]) box('frame', [411, y, 32], [3, 6, 126], '#333b46', 'chassisAccent');
+  for (const y of [22, 133]) for (const z of [38, 146]) box('frame', [413, y, z], [1, 4, 4], '#808b98', 'heatsinkBrushed');
   meshPanel('frame', [414, 149, 27], [0, 0, 1], [0, 1, 0], 132, 114, 8, 2.2);
-  for (const z of [22, 167]) box('frame', [406, 13, z], [5, 249, 6], '#4a6170');
-  for (const y of [120, 251]) box('frame', [3, y, 47], [6, 5, 135], '#627482');
-  for (const y of [93, 114]) box('frame', [3, y, 28], [6, 4, 148], '#475762');
+  for (const z of [22, 167]) box('frame', [406, 13, z], [5, 249, 6], '#29313b', 'chassisAnodized');
+  for (const y of [120, 251]) box('frame', [3, y, 47], [6, 5, 135], '#343b45', 'chassisAccent');
+  for (const y of [93, 114]) box('frame', [3, y, 28], [6, 4, 148], '#262b33', 'chassisAnodized');
   meshPanel('frame', [2.8, 96, 31], [0, 0, 1], [0, 1, 0], 140, 18, 7, 2);
-  for (const y of [29, 48, 87, 96]) box('frame', [4, y, 27], [6, 2, 145], '#758694');
-  box('frame', [6, 27, 170], [6, 93, 6], '#778a96');
-  box('frame', [259, 25, 9], [10, 232, 4], '#425b62');
+  for (const y of [29, 48, 87, 96]) box('frame', [4, y, 27], [6, 2, 145], '#3b434e', 'chassisAccent');
+  box('frame', [6, 27, 170], [6, 93, 6], '#3d4652', 'chassisAccent');
+  box('frame', [259, 25, 9], [10, 232, 4], '#283039', 'chassisAnodized');
   for (const z of [4, 126]) {
-    for (const y of [162, 266]) box('frame', [341, y, z], [70, 4, 4], '#6a7986');
-    box('frame', [341, 166, z], [3.5, 100, 4], '#556c7d');
+    for (const y of [162, 266]) box('frame', [341, y, z], [70, 4, 4], '#39424d', 'chassisAccent');
+    box('frame', [341, 166, z], [3.5, 100, 4], '#2e353f', 'chassisAnodized');
   }
-  for (const y of [162, 266]) box('frame', [408, y, 4], [3.5, 4, 126], '#5c7182');
+  for (const y of [162, 266]) box('frame', [408, y, 4], [3.5, 4, 126], '#343b46', 'chassisAccent');
   for (const y of [175, 208, 240]) {
-    box('frame', [333, y, 95], [7, 3, 13], '#758794');
-    box('frame', [333, y + 3, 95], [3, 6, 3], '#758794');
+    box('frame', [333, y, 95], [7, 3, 13], '#3d4652', 'chassisAccent');
+    box('frame', [333, y + 3, 95], [3, 6, 3], '#3d4652', 'chassisAccent');
   }
-  box('frame', [272, 34, 12], [8, 68, 5], '#6a7e8d');
-  box('frame', [273, 41, 17], [12, 6, 36], '#687e91');
-  box('frame', [274, 47, 45], [10, 2, 8], '#263440');
-  box('frame', [12, 29, 5], [313, 25, 2], '#455862');
-  box('frame', [12, 54, 5], [313, 92, 2], '#455862');
-  box('frame', [12, 240, 5], [313, 30, 2], '#455862');
+  box('frame', [272, 34, 12], [8, 68, 5], '#3a424d', 'chassisAccent');
+  box('frame', [273, 41, 17], [12, 6, 36], '#3b4450', 'chassisAccent');
+  box('frame', [274, 47, 45], [10, 2, 8], '#171b21', 'chassisAnodized');
+  box('frame', [12, 29, 5], [313, 25, 2], '#252b33', 'chassisAnodized');
+  box('frame', [12, 54, 5], [313, 92, 2], '#252b33', 'chassisAnodized');
+  box('frame', [12, 240, 5], [313, 30, 2], '#252b33', 'chassisAnodized');
   for (const [x, width] of [
     [12, 45],
     [186, 81],
     [300, 25],
   ])
-    box('frame', [x, 146, 5], [width, 94, 2], '#455862');
-  box('frame', [267, 146, 5], [33, 51, 2], '#455862');
-  for (const x of [57, 186, 267, 300]) box('frame', [x - 1, 146, 7], [2, 94, 1], '#52646e');
+    box('frame', [x, 146, 5], [width, 94, 2], '#252b33', 'chassisAnodized');
+  box('frame', [267, 146, 5], [33, 51, 2], '#252b33', 'chassisAnodized');
+  for (const x of [57, 186, 267, 300]) box('frame', [x - 1, 146, 7], [2, 94, 1], '#323943', 'chassisAccent');
   for (const x of [44, 97, 219, 274]) {
-    box('frame', [x, 42, 7], [13, 3, 3], '#6e808b');
-    box('frame', [x, 42, 7], [3, 9, 3], '#6e808b');
+    box('frame', [x, 42, 7], [13, 3, 3], '#3d4652', 'chassisAccent');
+    box('frame', [x, 42, 7], [3, 9, 3], '#3d4652', 'chassisAccent');
   }
-  for (const y of [48, 90, 128, 251]) for (const x of [25, 148, 241]) box('frame', [x, y, 7], [4, 4, 2], '#81919b');
-  for (const z of [46, 177]) box('frame', [2, 124, z], [3, 133, 4], '#647582');
+  for (const y of [48, 90, 128, 251]) for (const x of [25, 148, 241]) box('frame', [x, y, 7], [4, 4, 2], '#7f8997', 'heatsinkBrushed');
+  for (const z of [46, 177]) box('frame', [2, 124, z], [3, 133, 4], '#363e48', 'chassisAccent');
 
   // Mesh shell, side filter, floor filter
   meshPanel('shell', [419, 8, 5], [0, 0, 1], [0, 1, 0], 181, 271, 4.8, 0.8);
   meshPanel('shell', [8, 287, 5], [1, 0, 0], [0, 0, 1], 381, 181, 4.8, 0.8);
   meshPanel('shell', [6, 7, 1], [1, 0, 0], [0, 1, 0], 408, 274, 4.8, 0.8);
   meshPanel('sideMesh', [6, 7, 190], [1, 0, 0], [0, 1, 0], 408, 274, 4.8, 0.8);
-  meshPanel('sideFilter', [30, 127, 192], [1, 0, 0], [0, 1, 0], 360, 120, 4.2, 1.15, '#648ca4', '#476a7f', 3.2);
+  if (!isRadExhaust) meshPanel('sideFilter', [30, 127, 192], [1, 0, 0], [0, 1, 0], 360, 120, 4.2, 1.15, '#20262e', '#1e242c', 3.2, 'dustFilter');
   meshPanel('shell', [1, 124, 50], [0, 0, 1], [0, 1, 0], 130, 133, 8.5, 1.6);
-  meshPanel('floor', [8, 1, 24], [1, 0, 0], [0, 0, 1], 404, 142, 4.5, 0.65);
-  box('shell', [389, 284, 5], [27, 4, 181], '#54636e');
+  meshPanel('floor', [8, 1, 24], [1, 0, 0], [0, 0, 1], 404, 142, 4.5, 0.65, '#20262e', '#1e242c', 4, 'dustFilter');
+  box('shell', [389, 284, 5], [27, 4, 181], '#2a3039', 'chassisAnodized');
   for (const [z, width] of [
     [78, 9],
     [96, 5],
     [122, 13],
     [141, 13],
   ])
-    box('shell', [399, 287.6, z], [5, 0.6, width], '#111a24');
-  box('shell', [398, 287.7, 108], [7, 0.5, 7], '#9cacb8');
-  box('shell', [1, 145, 9], [4, 119, 34], '#8494a1');
-  for (const y of [153, 169, 193, 208, 234, 250]) box('shell', [0.7, y, 16], [1, 7, 18], '#19242e');
-  box('shell', [1, 263, 125], [5, 17, 36], '#697d8a');
-  box('shell', [0.7, 266, 131], [1, 11, 25], '#17212b');
+    box('shell', [399, 287.6, z], [5, 0.6, width], '#0b0e12', 'chassisAnodized');
+  box('shell', [398, 287.7, 108], [7, 0.5, 7], '#9da8b5', 'heatsinkBrushed');
+  box('shell', [1, 145, 9], [4, 119, 34], '#3e4652', 'chassisAccent');
+  for (const y of [153, 169, 193, 208, 234, 250]) box('shell', [0.7, y, 16], [1, 7, 18], '#0e1217', 'chassisAnodized');
+  box('shell', [1, 263, 125], [5, 17, 36], '#3a424d', 'chassisAccent');
+  box('shell', [0.7, 266, 131], [1, 11, 25], '#0c1015', 'chassisAnodized');
 
-  // Motherboard, RAM, M2A_CPU SSD
-  box('board', [14, 27, 7], [244, 244, 4], '#4d7666');
-  box('board', [17, 160, 11], [29, 101, 20], '#819ca8');
-  box('board', [58, 235, 11], [76, 17, 17], '#7f9aa8');
-  box('board', [219, 102, 11], [26, 25, 13], '#627b89');
-  box('board', [29, 90, 11], [169, 5, 13], '#9bacb8');
-  for (let i = 0; i < 4; i++) box('board', [165 + i * 11, 143, 11], [4, 98, 6], '#354254');
+  // Motherboard (X870M AORUS ELITE WIFI7), RAM (DDR5), SSD (9100 PRO)
+  // Front PCB face with explicit [0..1] UVs so the procedural PCB trace layout spans the 244x244 board cleanly
+  box('board', [14, 27, 7], [244, 244, 3.6], '#171f21', 'pcbDark');
+  poly('board', [[14, 27, 11], [258, 27, 11], [258, 271, 11], [14, 271, 11]], '#182224', 'pcbDark', [
+    [0, 0], [1, 0], [1, 1], [0, 1],
+  ]);
+  // VRM heatsinks + fin grooves + I/O armor
+  box('board', [17, 160, 11], [29, 101, 20], '#373f4a', 'heatsinkBrushed');
+  for (let y = 166; y < 254; y += 8) box('board', [19, y, 31], [24, 3, 1.5], '#586270', 'heatsinkBrushed');
+  box('board', [58, 235, 11], [76, 17, 17], '#373f4a', 'heatsinkBrushed');
+  for (let x = 64; x < 128; x += 8) box('board', [x, 237, 28], [3, 13, 1.5], '#586270', 'heatsinkBrushed');
+  // Chipset heatsink & AM5 socket retention plate
+  box('board', [219, 102, 11], [26, 25, 13], '#303742', 'heatsinkBrushed');
+  box('board', [100, 182, 11], [56, 54, 2], '#85909d', 'heatsinkBrushed');
+  // Reinforced steel PCIe x16 slot
+  box('board', [29, 90, 11], [169, 5, 13], '#8f9aa6', 'heatsinkBrushed');
+  // 4 DDR5 DIMM slots
+  for (let i = 0; i < 4; i++) box('board', [165 + i * 11, 143, 11], [4, 98, 6], '#1b2028', 'chassisAnodized');
+  // VRM power chokes
+  for (let y = 170; y < 232; y += 10) box('board', [62, y, 11], [7, 7, 5], '#2a303a', 'chassisAccent');
   for (const x of [176, 198]) {
-    box('ram', [x, 146, 15], [5, 93, 25], '#739aca');
-    box('ram', [x - 0.2, 154, 35], [5.4, 78, 5.5], '#a5cfff');
+    box('ram', [x, 146, 15], [5, 93, 25], '#282f39', 'dimmBody');
+    box('ram', [x - 0.2, 154, 35], [5.4, 78, 5.5], '#9eb0c4', 'dimmDiffuser');
   }
-  box('ssd', [121, 111, 13], [70, 20, 8], '#869f83');
-  for (let x = 127; x < 187; x += 8) box('ssd', [x, 114, 21], [3, 14, 1.5], '#bdd0a6');
+  box('ssd', [121, 111, 13], [70, 20, 8], '#262d36', 'ssdHeatsink');
+  for (let x = 127; x < 187; x += 8) box('ssd', [x, 114, 21], [3, 14, 1.5], '#7f8b99', 'heatsinkBrushed');
 
-  // Nautilus 360 RS block, left-exit (-X) hoses, radiator + 3x RS120
-  box('pump', [102, 184, 12], [52, 50, 58], '#6c5789');
-  box('pump', [104, 188, 70], [48, 42, 9], '#9a7bc0');
-  box('pump', [117, 199, 79], [22, 5, 1], '#d5baf4');
+  // Nautilus 360 RS block, left-exit (-X) braided hoses, 20-FPI radiator + 3x RS120
+  box('pump', [102, 184, 12], [52, 50, 58], '#1f242c', 'chassisAnodized');
+  box('pump', [104, 188, 70], [48, 42, 8.2], '#181c24', 'pumpCap');
+  poly('pump', [[104, 188, 79], [152, 188, 79], [152, 230, 79], [104, 230, 79]], '#1d222b', 'pumpCap', [
+    [0, 0], [1, 0], [1, 1], [0, 1],
+  ]);
+  box('pump', [117, 199, 79.2], [22, 5, 1], '#95a1b0', 'heatsinkBrushed');
   for (const [height, color] of [
-    [9.5, '#899ba8'],
-    [-9.5, '#617482'],
+    [9.5, '#252b34'],
+    [-9.5, '#1e232b'],
   ] as [number, string][]) {
-    box('pump', [96, 204 + height, 44], [7, 9, 10], '#aab9c4');
+    box('pump', [96, 204 + height, 44], [7, 9, 10], '#7f8a96', 'heatsinkBrushed');
     const route: Vec3[] = HOSE_PATH.map(([x, y, z]) => [x, y + height, z]);
-    tube('pump', route, 7.2, color);
-    box('pump', [14, 167 + height, 125], [11, 10, 6], '#a6b4be');
+    tube('pump', route, 7.2, color, 'braidedHose', 14);
+    box('pump', [14, 167 + height, 125], [11, 10, 6], '#7f8a96', 'heatsinkBrushed');
   }
-  box('side', [12, 127, 130], [396, 120, 27], '#536874');
-  for (let x = 20; x < 401; x += 8) box('side', [x, 133, 129], [2, 108, 1.4], '#8496a5');
-  for (const x of [90, 210, 330]) {
-    fan('side', [x, 187, 169.5], 118, 'z', 25, '#62d9f7');
-    airflow('side', [
+  // Radiator end tanks + louvered 20-FPI core
+  box('side', [12, 127, 130], [14, 120, 27], '#1e232a', 'chassisAnodized');
+  box('side', [394, 127, 130], [14, 120, 27], '#1e232a', 'chassisAnodized');
+  box('side', [26, 127, 130], [368, 4, 27], '#1e232a', 'chassisAnodized');
+  box('side', [26, 243, 130], [368, 4, 27], '#1e232a', 'chassisAnodized');
+  box('side', [26, 131, 130.5], [368, 112, 26], '#29303a', 'radiatorCore', 36);
+  for (let x = 20; x < 401; x += 8) box('side', [x, 133, 129], [2, 108, 1.4], '#353d47', 'heatsinkBrushed');
+  [90, 210, 330].forEach((x, idx) => {
+    fanAssembly({
+      id: 'side',
+      bank: 'radiator',
+      rotorIndex: idx,
+      c: [x, 187, 169.5],
+      size: 118,
+      axis: 'z',
+      depth: 25,
+      hubColor: '#2c333d',
+      bladeColor: '#252b34',
+      bladeCount: 9,
+      spinSign: isRadExhaust ? -1 : 1,
+    });
+    airflow('side', isRadExhaust ? [
+      [x, 187, 122],
+      [x, 187, 228],
+    ] : [
       [x, 187, 228],
       [x, 187, 122],
     ]);
-  }
+  });
   airflow('warm', [
     [158, 176, 118],
     [174, 191, 106],
@@ -642,47 +1443,68 @@ export function buildCaseGeometry(): {
     [104, 250, 94],
   ]);
 
-  // Gigabyte RX 9070 GRE GAMING OC
-  for (const z of [12, 131]) box('gpu', [12, 47, z], [288, 7, 13], '#526581');
-  for (const x of [12, 106, 197, 292]) box('gpu', [x, 47, 25], [8, 7, 106], '#526581');
-  box('gpu', [13, 88, 16], [213, 4, 125], '#425463');
-  for (let x = 20; x < 287; x += 4.6) box('gpu', [x, 54, 14], [1.65, 33, 129], '#9baebc');
-  for (const x of [13, 106, 236, 291]) for (const z of [12, 139]) box('gpu', [x, 51, z], [7, 38, 5], '#526581');
-  box('gpu', [290, 51, 25], [10, 41, 106], '#697e96');
-  for (const z of [12, 141]) box('gpu', [15, 86, z], [277, 3, 3], '#6d8191');
-  const plate = '#77879c';
-  box('gpu', [13, 92, 13], [224, 4, 102], plate);
-  box('gpu', [13, 92, 115], [155, 4, 28], plate);
-  box('gpu', [208, 92, 115], [29, 4, 28], plate);
-  box('gpu', [237, 92, 13], [49, 4, 25], plate);
-  box('gpu', [237, 92, 121], [49, 4, 22], plate);
-  box('gpu', [286, 92, 13], [14, 4, 130], plate);
+  // Gigabyte RX 9070 GRE GAMING OC (charcoal shroud, brushed gunmetal backplate, copper heatpipes, Screen Cooling)
+  for (const z of [12, 131]) box('gpu', [12, 47, z], [288, 7, 13], '#222730', 'gpuShroud');
+  for (const x of [12, 106, 197, 292]) box('gpu', [x, 47, 25], [8, 7, 106], '#222730', 'gpuShroud');
+  box('gpu', [13, 88, 16], [213, 4, 125], '#1b2028', 'pcbDark');
+  for (let x = 20; x < 287; x += 4.6) box('gpu', [x, 54, 14], [1.65, 33, 129], '#828e9c', 'heatsinkBrushed');
+  // 4 longitudinal copper heatpipes visible along fin edge and Screen Cooling cutout
+  for (const [py, pz] of [[60, 42], [60, 112], [75, 58], [75, 96]]) {
+    box('gpu', [36, py, pz], [248, 5, 5], '#c2784a', 'copperHeatpipe');
+  }
+  for (const x of [13, 106, 236, 291]) for (const z of [12, 139]) box('gpu', [x, 51, z], [7, 38, 5], '#222730', 'gpuShroud');
+  box('gpu', [290, 51, 25], [10, 41, 106], '#2b323d', 'gpuShroud');
+  for (const z of [12, 141]) box('gpu', [15, 86, z], [277, 3, 3], '#4c5664', 'chassisAccent');
+  const plate = '#3a424d';
+  box('gpu', [13, 92, 13], [224, 4, 102], plate, 'heatsinkBrushed');
+  box('gpu', [13, 92, 115], [155, 4, 28], plate, 'heatsinkBrushed');
+  box('gpu', [208, 92, 115], [29, 4, 28], plate, 'heatsinkBrushed');
+  box('gpu', [237, 92, 13], [49, 4, 25], plate, 'heatsinkBrushed');
+  box('gpu', [237, 92, 121], [49, 4, 22], plate, 'heatsinkBrushed');
+  box('gpu', [286, 92, 13], [14, 4, 130], plate, 'heatsinkBrushed');
   for (const [x, z, sx, sz] of [
     [237, 38, 1, 1],
     [286, 38, -1, 1],
     [237, 121, 1, -1],
     [286, 121, -1, -1],
   ]) {
-    poly('gpu', [[x, 96, z], [x, 96, z + sz * 7], [x + sx * 7, 96, z]], plate);
+    const pts: Vec3[] = sx * sz > 0
+      ? [[x, 96, z], [x, 96, z + sz * 7], [x + sx * 7, 96, z]]
+      : [[x, 96, z], [x + sx * 7, 96, z], [x, 96, z + sz * 7]];
+    poly('gpu', pts, plate, 'heatsinkBrushed');
   }
-  const bracket = '#9badbc';
-  box('gpu', [0, 51, 24], [2, 4, 119], bracket);
-  box('gpu', [0, 73, 24], [2, 15, 119], bracket);
-  for (const z of [24, 53, 82, 111, 140]) box('gpu', [0, 55, z], [2, 18, 3], bracket);
+  const bracket = '#98a4b0';
+  box('gpu', [0, 51, 24], [2, 4, 119], bracket, 'heatsinkBrushed');
+  box('gpu', [0, 73, 24], [2, 15, 119], bracket, 'heatsinkBrushed');
+  for (const z of [24, 53, 82, 111, 140]) box('gpu', [0, 55, z], [2, 18, 3], bracket, 'heatsinkBrushed');
   for (const z of [27, 56, 85, 114]) {
     for (const offset of [2, 10]) {
       const at = z + offset;
-      poly('gpu', [[0, 55, at], [0, 73, at + 12], [0, 73, at + 15], [0, 55, at + 3]], bracket);
+      poly('gpu', [[0, 55, at], [0, 73, at + 12], [0, 73, at + 15], [0, 55, at + 3]], bracket, 'heatsinkBrushed');
     }
   }
-  for (const z of [34, 62, 91, 119]) box('gpu', [-0.35, 77, z], [0.65, 6, 13], '#16232d');
-  for (const [x, d] of [
+  for (const z of [34, 62, 91, 119]) box('gpu', [-0.35, 77, z], [0.65, 6, 13], '#0d1116', 'chassisAnodized');
+  ([
     [60, 90],
     [153, 85],
     [246, 90],
-  ])
-    fan('gpu', [x, 46, 78], d, 'y', 3, '#b4c5e4', false);
-  for (const x of GPU_POWER_X) box('gpu', [x - 7.5, 91, 128], [15, 8, 13], '#343f4e');
+  ] as Array<[number, number]>).forEach(([x, d], idx) =>
+    fanAssembly({
+      id: 'gpu',
+      bank: 'gpu',
+      rotorIndex: idx,
+      c: [x, 46, 78],
+      size: d,
+      axis: 'y',
+      depth: 3,
+      hubColor: '#3a424d',
+      bladeColor: '#21262e',
+      square: false,
+      bladeCount: 9,
+      spinSign: idx === 1 ? -1 : 1,
+    }),
+  );
+  for (const x of GPU_POWER_X) box('gpu', [x - 7.5, 91, 128], [15, 8, 13], '#161a20', 'chassisAnodized');
   airflow('gpu', [
     [253, 44, 80],
     [253, 85, 80],
@@ -716,10 +1538,26 @@ export function buildCaseGeometry(): {
     [222, 248, 94],
   ]);
 
-  // Lian Li SP850 V2 & Cables
-  box('psu', [344.5, 166, 5], [63.5, 100, 125], '#687985');
-  fan('psu', [408.8, 216, 67.5], 86, 'x', 1.5, '#efcf88', false);
-  for (let i = 0; i < 8; i++) box('psu', [350 + i * 6, 266, 34], [2, 1.3, 88], '#a8aea5');
+  // Lian Li SP850 V2 & Braided Cables
+  box('psu', [344.5, 166, 5], [63.5, 100, 125], '#1e2228', 'psuBody');
+  // Brushed side spec badge plate (normal pointing -X toward interior)
+  poly('psu', [[344.2, 186, 112], [344.2, 246, 112], [344.2, 246, 22], [344.2, 186, 22]], '#cbd3dc', 'psuLabel', [
+    [1, 0], [1, 1], [0, 1], [0, 0],
+  ]);
+  fanAssembly({
+    id: 'psu',
+    bank: 'psu',
+    rotorIndex: 0,
+    c: [408.8, 216, 67.5],
+    size: 86,
+    axis: 'x',
+    depth: 1.5,
+    hubColor: '#48525e',
+    bladeColor: '#232932',
+    square: false,
+    bladeCount: 9,
+  });
+  for (let i = 0; i < 8; i++) box('psu', [350 + i * 6, 266, 34], [2, 1.3, 88], '#6e7885', 'heatsinkBrushed');
   for (const [x, z, w, d] of [
     [349, 88, 15, 28],
     [368, 94, 11, 19],
@@ -727,10 +1565,10 @@ export function buildCaseGeometry(): {
     [379, 78, 10, 12],
     [391, 100, 10, 12],
   ]) {
-    box('psu', [x, 162, z], [w, 4, d], '#26343f');
+    box('psu', [x, 162, z], [w, 4, d], '#13161b', 'chassisAnodized');
   }
-  box('board', [240, 173, 12], [16, 40, 8], '#263642');
-  box('cables', [241, 175, 20], [14, 36, 8], '#455667');
+  box('board', [240, 173, 12], [16, 40, 8], '#161a20', 'chassisAnodized');
+  box('cables', [241, 175, 20], [14, 36, 8], '#232932', 'braidedCable');
   cableRibbon(
     [
       [357, 162, 102],
@@ -745,7 +1583,7 @@ export function buildCaseGeometry(): {
     10,
     2.05,
     [0, 1, 0],
-    '#5d6b7c',
+    '#2a303a',
   );
   cableRibbon(
     [
@@ -757,10 +1595,10 @@ export function buildCaseGeometry(): {
     4,
     1.9,
     [0, 0, 1],
-    '#4c5c6e',
+    '#232831',
   );
-  box('board', [53, 255, 12], [19, 10, 8], '#283942');
-  box('cables', [55, 255, 20], [15, 10, 7], '#435566');
+  box('board', [53, 255, 12], [19, 10, 8], '#161a20', 'chassisAnodized');
+  box('cables', [55, 255, 20], [15, 10, 7], '#232932', 'braidedCable');
   cableRibbon(
     [
       [366, 162, 62],
@@ -777,13 +1615,13 @@ export function buildCaseGeometry(): {
     5,
     1.65,
     [0, 0, 1],
-    '#7a8898',
+    '#2f3641',
   );
-  for (const x of [309, 326]) box('cables', [x, 171, 84], [2, 10, 26], '#8e8472');
-  for (const z of [84, 108]) box('cables', [309, 171, z], [19, 10, 2], '#8e8472');
-  box('cables', [309, 172, 110], [13, 8, 1.5], '#bbb09c');
+  for (const x of [309, 326]) box('cables', [x, 171, 84], [2, 10, 26], '#5c5347', 'velcroStrap');
+  for (const z of [84, 108]) box('cables', [309, 171, z], [19, 10, 2], '#5c5347', 'velcroStrap');
+  box('cables', [309, 172, 110], [13, 8, 1.5], '#7a7062', 'velcroStrap');
   GPU_POWER_X.forEach((x, i) => {
-    box('cables', [x - 6, 99, 132], [12, 7, 11], '#344658');
+    box('cables', [x - 6, 99, 132], [12, 7, 11], '#171b22', 'chassisAnodized');
     const socketX = 384 + i * 12;
     const socketZ = 84 + i * 22;
     const drop = i * 9;
@@ -801,10 +1639,10 @@ export function buildCaseGeometry(): {
       5,
       1.7,
       [0, 0, 1],
-      i ? '#8798aa' : '#566b83',
+      i ? '#343c47' : '#252b34',
     );
   });
-  box('cables', [4, 266, 128], [10, 12, 24], '#2e3c46');
+  box('cables', [4, 266, 128], [10, 12, 24], '#1a1f26', 'chassisAnodized');
   tube(
     'cables',
     [
@@ -819,10 +1657,12 @@ export function buildCaseGeometry(): {
       [356, 273, 25],
     ],
     3.2,
-    '#4e5c68',
+    '#252b34',
+    'braidedCable',
+    10,
   );
-  box('cables', [350, 266, 18], [13, 8, 14], '#435566');
-  box('psu', [348, 264.5, 16], [17, 2, 18], '#25333f');
+  box('cables', [350, 266, 18], [13, 8, 14], '#232932', 'braidedCable');
+  box('psu', [348, 264.5, 16], [17, 2, 18], '#14181e', 'chassisAnodized');
   airflow('psu', [
     [451, 216, 67.5],
     [409, 216, 67.5],
@@ -833,33 +1673,120 @@ export function buildCaseGeometry(): {
   ]);
 
   // Top exhaust & touching bottom intake fans + passive vents
-  for (const x of [99, 222]) {
-    fan('top', [x, 275.5, 94], 118, 'y', 15, '#ffb16c');
+  [99, 222].forEach((x, idx) => {
+    fanAssembly({
+      id: 'top',
+      bank: 'top',
+      rotorIndex: idx,
+      c: [x, 275.5, 94],
+      size: 118,
+      axis: 'y',
+      depth: 15,
+      hubColor: '#3a414c',
+      bladeColor: '#252b34',
+      bladeCount: 9,
+    });
     airflow('top', [
       [x, 248, 94],
       [x, 337, 94],
     ]);
-  }
-  const bottomHeight = 27;
-  for (const x of BOTTOM_FAN_CENTERS) {
-    fan('bottom', [x, 4 + bottomHeight / 2, 95], BOTTOM_FAN_WIDTH_MM, 'y', bottomHeight, '#8aeac3');
+  });
+  if (hasBottomFans) {
+    const bottomHeight = 27;
+    BOTTOM_FAN_CENTERS.forEach((x, idx) => {
+      fanAssembly({
+        id: 'bottom',
+        bank: 'bottom',
+        rotorIndex: idx,
+        c: [x, 4 + bottomHeight / 2, 95],
+        size: BOTTOM_FAN_WIDTH_MM,
+        axis: 'y',
+        depth: bottomHeight,
+        hubColor: '#363d47',
+        bladeColor: '#222730',
+        bladeCount: 5,
+        reverseBlades: true,
+      });
+      if (!isVertical) {
+        airflow('bottom', [
+          [x, TABLE_Y_MM + 3, -32],
+          [x, TABLE_Y_MM + 3, 95],
+          [x, 42, 95],
+        ]);
+      } else {
+        airflow('bottom', [
+          [x, -8, 95],
+          [x, 42, 95],
+        ]);
+      }
+    });
     airflow('bottom', [
-      [x, TABLE_Y_MM + 3, -32],
-      [x, TABLE_Y_MM + 3, 95],
-      [x, 42, 95],
+      [BOTTOM_FAN_CENTERS[2], 33, 95],
+      [BOTTOM_FAN_CENTERS[2], 122, 95],
     ]);
   }
-  airflow('bottom', [
-    [BOTTOM_FAN_CENTERS[2], 33, 95],
-    [BOTTOM_FAN_CENTERS[2], 122, 95],
-  ]);
+  if (isVertical) {
+    // Lian Li B4-mATX Vertical AeroDeck (407 × 191 × 41.2 mm real -> scaled to match 400/420 chassis top-flush)
+    const adX0 = VERTICAL_CASE_DEPTH_MM;
+    const adX1 = adX0 + AERODECK_DEPTH_MM;
+    const adY0 = AERODECK_Y0;
+    const adY1 = AERODECK_Y1;
+    const bottomRailH = AERODECK_BOTTOM_RAIL_MM;
+    const roofBezelH = adY1 - AERODECK_ROOF_IO_Y;
+    const fanSpanH = AERODECK_ROOF_IO_Y - AERODECK_FAN_START_MM;
+    for (const z of [0, 187]) {
+      worldBox('aerodeck', [adX0, adY0, z], [AERODECK_DEPTH_MM, bottomRailH, 4], '#272d35', 'chassisAnodized');
+      worldBox('aerodeck', [adX0, AERODECK_ROOF_IO_Y, z], [AERODECK_DEPTH_MM, roofBezelH, 4], '#272d35', 'chassisAnodized');
+      worldBox('aerodeck', [adX0, AERODECK_FAN_START_MM, z], [8, fanSpanH, 4], '#222830', 'chassisAnodized');
+      worldBox('aerodeck', [adX1 - 5, AERODECK_FAN_START_MM, z], [5, fanSpanH, 4], '#313944', 'chassisAccent');
+      worldBox('aerodeck', [adX0 + 8, AERODECK_FAN_START_MM, z + 1.5], [AERODECK_DEPTH_MM - 13, 3, 1], '#4c6070', 'temperedGlass');
+      worldBox('aerodeck', [adX0 + 8, AERODECK_FAN_START_MM + 3, z + 1.5], [AERODECK_DEPTH_MM - 13, fanSpanH - 6, 1], '#4c6070', 'temperedGlass');
+      worldBox('aerodeck', [adX0 + 8, AERODECK_ROOF_IO_Y - 3, z + 1.5], [AERODECK_DEPTH_MM - 13, 3, 1], '#4c6070', 'temperedGlass');
+    }
+    worldBox('aerodeck', [adX0, adY0, 4], [AERODECK_DEPTH_MM, bottomRailH, 183], '#222830', 'chassisAnodized');
+    worldBox('aerodeck', [adX0, AERODECK_ROOF_IO_Y, 4], [AERODECK_DEPTH_MM, roofBezelH, 183], '#2a3039', 'chassisAnodized');
+    for (const [zOff, w] of [[78, 9], [96, 5], [122, 13], [141, 13]]) {
+      worldBox('aerodeck', [adX0 + 16, adY1 - 0.5, zOff], [6, 0.7, w], '#0b0e12', 'chassisAnodized');
+    }
+    worldBox('aerodeck', [adX0 + 15, adY1 - 0.4, 108], [8, 0.6, 7], '#9da8b5', 'heatsinkBrushed');
+    meshPanel('aerodeck', [adX1 - 4.0, AERODECK_FAN_START_MM, 5], [0, 0, 1], [0, 1, 0], 181, fanSpanH, 5.2, 1.0, '#1c222a', '#161b22', 3.5, 'dustFilter');
+    meshPanel('aerodeck', [adX1 - 1.8, AERODECK_FAN_START_MM, 5], [0, 0, 1], [0, 1, 0], 181, fanSpanH, 5.2, 1.0, '#2a313b', '#38404c', 3.5, 'steelMesh');
+    const woodSlatCount = 13;
+    const woodSlatW = 5.4;
+    const woodSlatPitch = 14.0;
+    const woodFirstCenterZ = 11.5;
+    for (let i = 0; i < woodSlatCount; i++) {
+      const z0 = woodFirstCenterZ + i * woodSlatPitch - woodSlatW / 2;
+      worldBox('aerodeck', [adX1 - 1.4, AERODECK_FAN_START_MM, z0], [4.4, fanSpanH, woodSlatW], '#a26d47', 'walnutWood', 90);
+    }
+    AERODECK_FAN_CENTERS.forEach((y, idx) => {
+      fanAssembly({
+        id: 'aerodeck',
+        bank: 'aerodeck',
+        rotorIndex: idx,
+        c: [adX0 + 21.5, y, 95],
+        size: BOTTOM_FAN_WIDTH_MM,
+        axis: 'x',
+        depth: 25,
+        hubColor: '#363d47',
+        bladeColor: '#222730',
+        bladeCount: 5,
+        worldSpace: true,
+      });
+      airflow('aerodeck', [
+        [adX1 + 52, y, 95],
+        [adX0 + 2, y, 95],
+        ...(!hasBottomFans ? [[adX0 - 48, y, 95] as Vec3] : []),
+      ], true);
+    });
+  }
   airflow('vents', [
     [211, 99, 167],
     [211, 99, 221],
   ]);
   airflow('vents', [
     [23, 181, 123],
-    [-33, 181, 123],
+    [isVertical ? -28 : -33, 181, 123],
   ]);
   airflow('vents', [
     [391, 93, 82],
@@ -870,5 +1797,5 @@ export function buildCaseGeometry(): {
     [333, 68, -28],
   ]);
 
-  return { groups, obj, flows, air };
+  return { groups, obj, flows, air, rotors };
 }

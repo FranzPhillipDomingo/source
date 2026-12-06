@@ -1,4 +1,5 @@
 import { clamp } from '@/lib/caseGeometry';
+import { FAN_BANK_COUNTS, ratedFanRpm, type ChassisFanBank, type FanHardwareOverrides } from '@/lib/fanHardware';
 import type { CFDMetrics, SimulationFaults } from './cfdSolver';
 
 // Shared fan-control targets from the case profile audit, in Celsius.
@@ -14,7 +15,7 @@ export const COOLING_TARGETS = [
 
 export const COOLING_COOLANT_LIMIT_C = 50;
 
-// Whole-bank estimates at reference RPM. The same assumptions apply to both runs.
+// Stock bank estimates at reference RPM.
 export const COOLING_BANKS = [
   ['radiator', 'Radiator fans', 2100, 14.4],
   ['top', 'Top fans', 2015, 6],
@@ -24,7 +25,7 @@ export const COOLING_BANKS = [
   ['psu', 'PSU fan', 3000, 3],
 ] as const;
 const FULL_SPEED_W = COOLING_BANKS.reduce((sum, [, , , watts]) => sum + watts, 0);
-export const SCORE_TIE_POINTS = 0.5;
+export const SCORE_TIE_POINTS = 1e-5;
 
 const STALL_FAULTS = [
   ['radiator', 'stallRadiatorFans'],
@@ -32,6 +33,23 @@ const STALL_FAULTS = [
   ['bottom', 'stallBottomFans'],
   ['pump', 'stallPump'],
 ] as const;
+
+const BANK_LABELS: Record<keyof CFDMetrics['rpms'], string> = {
+  radiator: 'Radiator fans',
+  top: 'Top fans',
+  bottom: 'Bottom fans',
+  aerodeck: 'Vertical AeroDeck fans',
+  gpu: 'GPU fans',
+  pump: 'AIO pump',
+  psu: 'PSU fan',
+};
+
+function bankWattageAtRpm(bank: ChassisFanBank, rpm: number, stockRpm: number, stockWatts: number, fans?: FanHardwareOverrides): number {
+  const model = fans?.[bank];
+  const ratio = Math.max(0, rpm / (model ? ratedFanRpm(model) : stockRpm));
+  const watts = model ? 12 * FAN_BANK_COUNTS[bank] * model.ratedCurrentA : stockWatts;
+  return watts * (0.18 * ratio + 0.82 * ratio ** 3);
+}
 
 export type ScoreGrade = 'S' | 'A' | 'B' | 'C' | 'D' | 'F';
 
@@ -45,16 +63,24 @@ export interface CoolingIssue {
 
 export interface ScoreSubScores {
   thermal: number;
+  heatSoak: number;
   acousticPower: number;
   airflowDust: number;
   stability: number;
 }
 
-export const COOLING_SCORE_WEIGHTS = { thermal: 0.40, acousticPower: 0.24, airflowDust: 0.20, stability: 0.16 } as const;
+export const COOLING_SCORE_WEIGHTS = {
+  thermal: 0.34,
+  heatSoak: 0.12,
+  acousticPower: 0.22,
+  airflowDust: 0.18,
+  stability: 0.14,
+} as const;
 
 export function scoreCooling(scores: ScoreSubScores, deductions: number) {
   return clamp(
     COOLING_SCORE_WEIGHTS.thermal * scores.thermal +
+      COOLING_SCORE_WEIGHTS.heatSoak * scores.heatSoak +
       COOLING_SCORE_WEIGHTS.acousticPower * scores.acousticPower +
       COOLING_SCORE_WEIGHTS.airflowDust * scores.airflowDust +
       COOLING_SCORE_WEIGHTS.stability * scores.stability - deductions,
@@ -65,6 +91,7 @@ export function scoreCooling(scores: ScoreSubScores, deductions: number) {
 
 export interface CoolingPenalties {
   thermal: number;
+  heatSoak: number;
   noise: number;
   power: number;
   dustIngress: number;
@@ -77,20 +104,31 @@ export interface CoolingPenalties {
   directDeductions: number;
 }
 
+const GRADE_TIERS: readonly ScoreGrade[] = ['S', 'A', 'B', 'C', 'D', 'F'];
+
 export function scoreToGrade(score: number, overTargetCount = 0, criticalFaultCount = 0): ScoreGrade {
   if (overTargetCount > 1 || criticalFaultCount > 0 || score < 38) return 'F';
-  if (overTargetCount === 1 || score < 52) return 'D';
-  if (score < 64) return 'C';
-  if (score < 74) return 'B';
-  if (score < 84) return 'A';
-  return 'S';
+  const baseIdx =
+    score >= 84 ? 0 :
+    score >= 74 ? 1 :
+    score >= 64 ? 2 :
+    score >= 52 ? 3 : 4;
+  return GRADE_TIERS[Math.min(GRADE_TIERS.length - 1, baseIdx + (overTargetCount === 1 ? 1 : 0))];
+}
+
+export function estimateCoolingPower(rpms: CFDMetrics['rpms'], fans?: FanHardwareOverrides): number {
+  let total = COOLING_BANKS.reduce((sum, [key, , stockRpm, stockWatts]) => {
+    const rpm = rpms[key];
+    return rpm === undefined ? sum : sum + bankWattageAtRpm(key as ChassisFanBank, rpm, stockRpm, stockWatts, fans);
+  }, 0);
+  if (rpms.aerodeck !== undefined) {
+    total += bankWattageAtRpm('aerodeck', rpms.aerodeck, 3000, 11.88, fans);
+  }
+  return total;
 }
 
 export function coolingPerformance(metrics: CFDMetrics, ambientC: number, activeFaults?: Partial<SimulationFaults>) {
-  const powerW = COOLING_BANKS.reduce((total, [key, , referenceRpm, watts]) => {
-    const ratio = Math.max(0, metrics.rpms[key] / referenceRpm);
-    return total + watts * (0.18 * ratio + 0.82 * ratio ** 3);
-  }, 0);
+  const powerW = estimateCoolingPower(metrics.rpms, metrics.fanHardware);
 
   let burden = -Infinity;
   let mostLimited: string = COOLING_TARGETS[0][1];
@@ -98,6 +136,7 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
   let burdenSqSum = 0;
   let overshootC = 0;
   const overTarget: string[] = [];
+  const overTargetExcesses: number[] = [];
   const lowMarginSensors: string[] = [];
 
   for (const [key, label, limit] of COOLING_TARGETS) {
@@ -110,8 +149,10 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
       mostLimited = label;
     }
     if (temp >= limit) {
+      const excess = temp - limit;
       overTarget.push(label);
-      overshootC += temp - limit;
+      overTargetExcesses.push(excess);
+      overshootC += excess;
     } else if (limit - temp < 4) {
       lowMarginSensors.push(label);
     }
@@ -120,11 +161,28 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
   const rmsBurden = Math.sqrt(burdenSqSum / COOLING_TARGETS.length);
   const coolantBurden = Math.max(0, (metrics.coolantC - ambientC) / Math.max(1, COOLING_COOLANT_LIMIT_C - ambientC));
   const compositeBurden = 0.55 * Math.max(0, burden) + 0.30 * rmsBurden + 0.15 * coolantBurden;
-  const marginPenalty = lowMarginSensors.length > 0 ? clamp((4 - Math.max(0, headroomC)) * 3.5, 0, 14) : 0;
-  const overshootPenalty = overTarget.length > 0 ? 22 + overshootC * 4.5 + (overTarget.length - 1) * 6 : 0;
+  const marginPenalty = headroomC < 4 ? clamp((4 - Math.max(0, headroomC)) * 3.5, 0, 14) : 0;
+  const sortedExcesses = [...overTargetExcesses].sort((a, b) => b - a);
+  const multiSensorScale = sortedExcesses.slice(1).reduce((sum, excess) => sum + Math.min(1, excess), 0);
+  const overshootPenalty = overTarget.length > 0
+    ? overshootC * 8 + (overshootC ** 1.5) * 2.5 + multiSensorScale * 4
+    : 0;
   const thermalScore = clamp(100 * (1 - 0.52 * compositeBurden) - marginPenalty - overshootPenalty, 0, 100);
 
   const diag = metrics.diagnostics;
+  const caseAirRiseC = Math.max(0, diag?.caseAirRiseC ?? ((diag?.meanAirTempC ?? ambientC) - ambientC));
+  const caseShellRiseC = Math.max(0, diag?.caseShellRiseC ?? ((diag?.caseShellTempC ?? ambientC) - ambientC));
+  const coolantRiseC = Math.max(0, diag?.coolantRiseC ?? (metrics.coolantC - ambientC));
+  const psuRiseC = Math.max(0, diag?.psuRiseC ?? ((diag?.psuC ?? ambientC) - ambientC));
+  const soakRateCPerMin = diag?.soakRateCPerMin ?? 0;
+  const soakIndex =
+    0.32 * (caseAirRiseC / 14) +
+    0.26 * (caseShellRiseC / 10) +
+    0.24 * (coolantRiseC / 22) +
+    0.18 * (psuRiseC / 16);
+  const soakClimbPenalty = soakIndex > 0.30 ? clamp(Math.max(0, soakRateCPerMin - 0.6) * 4.5, 0, 18) : 0;
+  const heatSoakScore = clamp(100 * (1 - 0.55 * soakIndex) - soakClimbPenalty, 0, 100);
+
   const noiseDba = diag?.noiseDba ?? 22;
   const noiseNorm = clamp((noiseDba - 18) / 28, 0, 1);
   const powerNorm = clamp(powerW / FULL_SPEED_W, 0, 1);
@@ -169,7 +227,11 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
     sensorFaultPenalty += 30;
     unsafeFallbacks.push('CPU');
   }
-  if ((gpuAllLost || gpuPartialLost) && (metrics.duties.top < 45 || metrics.duties.bottom < 45)) {
+  const missingBottomFallback = metrics.duties.bottom !== undefined && metrics.duties.bottom < 45;
+  const missingAerodeckFallback = metrics.duties.aerodeck !== undefined && metrics.duties.aerodeck < 45;
+  const missingIntakeFallback = (metrics.duties.bottom === undefined && metrics.duties.aerodeck === undefined)
+    || missingBottomFallback || missingAerodeckFallback;
+  if ((gpuAllLost || gpuPartialLost) && (metrics.duties.top < 45 || missingIntakeFallback)) {
     sensorFaultPenalty += 28;
     unsafeFallbacks.push(gpuAllLost ? 'GPU' : 'GPU partial');
   }
@@ -186,17 +248,27 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
   const stalledBanks: Array<keyof typeof metrics.rpms> = [];
   for (const [bank, fault] of STALL_FAULTS) {
     // Benchmark scenarios know which stops were injected and which banks were commanded to run.
-    if (metrics.rpms[bank] > 5 || activeFaults?.[fault]) continue;
-    if (bank !== 'pump' && activeFaults && metrics.duties[bank] <= 0) continue;
+    if (bank !== 'pump' && metrics.duties[bank] === undefined) continue;
+    if ((metrics.rpms[bank] ?? 0) > 5 || activeFaults?.[fault]) continue;
+    if (bank !== 'pump' && (metrics.fansStoppedByPwm?.includes(bank) || (activeFaults && (metrics.duties[bank] ?? 0) <= 0))) continue;
     fanStallPenalty += bank === 'pump' ? 40 : 24;
     stalledBanks.push(bank);
   }
+  if (metrics.duties.aerodeck !== undefined && (metrics.rpms.aerodeck ?? 0) <= 5 && !activeFaults?.stallAerodeckFans) {
+    if (!metrics.fansStoppedByPwm?.includes('aerodeck') && !(activeFaults && metrics.duties.aerodeck <= 0)) {
+      fanStallPenalty += 24;
+      stalledBanks.push('aerodeck');
+    }
+  }
 
-  // Detect phantom fallback leak when all sensors are healthy at cool temps (e.g. broken Sensor Present curve).
+  // Detect phantom fallback leak when all sensors are healthy at cool idle temps (e.g. broken Sensor Present curve).
   const allHealthyCool = !cpuLost && gpuLostCount === 0 && !ssdLost && !dimmLost &&
-    metrics.physicalTemps.cpu < 52 && metrics.physicalTemps.hotspot < 50 &&
-    metrics.physicalTemps.ssd < 50 && metrics.physicalTemps.dimm1 < 48;
-  const idleNoiseWastePenalty = allHealthyCool && (metrics.duties.top >= 35 || metrics.duties.bottom >= 35) ? 14 : 0;
+    metrics.physicalTemps.cpu < ambientC + 31 && metrics.physicalTemps.hotspot < ambientC + 20 &&
+    metrics.physicalTemps.ssd < ambientC + 20 && metrics.physicalTemps.dimm1 < ambientC + 18;
+  const idleNoiseWastePenalty = allHealthyCool &&
+    (metrics.duties.top >= 35 || (metrics.duties.bottom ?? 0) >= 35 || (metrics.duties.aerodeck ?? 0) >= 35)
+    ? 14
+    : 0;
 
   const stabilityScore = clamp(100 - sensorFaultPenalty - fanStallPenalty - idleNoiseWastePenalty, 0, 100);
 
@@ -205,19 +277,30 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
   const wattsPerWatt = powerW > 0 && rejectedW >= 0 ? rejectedW / powerW : null;
 
   // Direct error deductions ensure severe flaws cannot hide inside weighted sub-score averages.
-  const directThermalDed = overTarget.length > 0 ? 14 + overshootC * 4.5 + (overTarget.length - 1) * 6 : 0;
+  const directThermalDed = overTarget.length > 0 ? overshootC * 3.5 + multiSensorScale * 3 : 0;
   const directStallDed = stalledBanks.length * 16 + (stalledBanks.includes('pump') ? 20 : 0);
   const directFallbackDed = unsafeFallbacks.length * 22;
   const directNoiseDed = clamp(Math.max(0, noiseDba - 39.5) * 1.8, 0, 12);
   const directDustSuctionDed = clamp(negPa * 8 + Math.max(0, unfilteredFrac - 0.22) * 35, 0, 12);
+  const directHeatSoakDed = clamp(
+    Math.max(0, caseAirRiseC - 11) * 1.4 + Math.max(0, caseShellRiseC - 8) * 1.6,
+    0,
+    10,
+  );
   const directIdleLeakDed = idleNoiseWastePenalty * 0.6;
   const directDeductions =
-    directThermalDed + directStallDed + directFallbackDed + directNoiseDed + directDustSuctionDed + directIdleLeakDed;
+    directThermalDed + directStallDed + directFallbackDed + directNoiseDed + directDustSuctionDed + directHeatSoakDed + directIdleLeakDed;
 
-  const subScores = { thermal: thermalScore, acousticPower: acousticPowerScore, airflowDust: airflowDustScore, stability: stabilityScore };
+  const subScores = {
+    thermal: thermalScore,
+    heatSoak: heatSoakScore,
+    acousticPower: acousticPowerScore,
+    airflowDust: airflowDustScore,
+    stability: stabilityScore,
+  };
   let score = scoreCooling(subScores, directDeductions);
-  if (overTarget.length > 0) {
-    score = Math.min(score, clamp(48 - overshootC * 3, 0, 48));
+  if (unsafeFallbacks.length > 0 || stalledBanks.length > 0) {
+    score = Math.min(score, clamp(35 - (unsafeFallbacks.length + stalledBanks.length) * 6, 0, 35));
   }
   const changing = Math.abs(heat.storedW) > heat.inputW * 0.05;
 
@@ -246,6 +329,15 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
       category: 'thermal',
       label: `Elevated AIO coolant (${metrics.coolantC.toFixed(1)} °C)`,
       detail: `High loop soak compresses CPU cooling headroom (CPU-loop ΔT ${(diag?.cpuCoolantDeltaC ?? 0).toFixed(1)} °C).`,
+    });
+  }
+  if (caseAirRiseC >= 10 || caseShellRiseC >= 7.5) {
+    issues.push({
+      id: 'case-heat-soak',
+      severity: caseAirRiseC >= 13 || caseShellRiseC >= 10 ? 'critical' : 'warn',
+      category: 'thermal',
+      label: `Enclosure heat soak (+${caseAirRiseC.toFixed(1)} °C air · +${caseShellRiseC.toFixed(1)} °C shell)`,
+      detail: `Sustained internal heat buildup is warming the case shell and PSU bay (+${psuRiseC.toFixed(1)} °C).`,
     });
   }
   if ((diag?.gpuHotspotDeltaC ?? 0) >= 18) {
@@ -285,7 +377,7 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
       id: 'stalled-banks',
       severity: 'critical',
       category: 'stability',
-      label: `Cooling bank stalled (${COOLING_BANKS.filter(([key]) => stalledBanks.includes(key)).map(([, label]) => label).join(', ')})`,
+      label: `Cooling bank stalled (${stalledBanks.map((bank) => BANK_LABELS[bank]).join(', ')})`,
       detail: 'A cooling bank expected to be running reported zero RPM.',
     });
   }
@@ -294,7 +386,7 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
       id: 'idle-fallback-leak',
       severity: 'warn',
       category: 'stability',
-      label: `Phantom idle ramp (${Math.round(Math.max(metrics.duties.top, metrics.duties.bottom))}% at cool idle)`,
+      label: `Phantom idle ramp (${Math.round(Math.max(metrics.duties.top, metrics.duties.bottom ?? 0, metrics.duties.aerodeck ?? 0))}% at cool idle)`,
       detail: `Partial sensor-loss subtraction or floor miscalibration spins fans aggressively when all temperatures are cool.`,
     });
   }
@@ -352,6 +444,17 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
       detail: `Frontmost P12 Pro air bypasses the GPU shroud into the front PSU bay.`,
     });
   }
+  const adRpm = metrics.rpms.aerodeck ?? 0;
+  const botRpm = metrics.rpms.bottom ?? 0;
+  if (metrics.caseLayout === 'verticalAerodeck' && adRpm > 5 && botRpm > 5 && botRpm > adRpm + 25) {
+    issues.push({
+      id: 'series-fan-interference',
+      severity: 'warn',
+      category: 'airflow',
+      label: `Series intake starvation (${Math.round(botRpm)} > ${Math.round(adRpm)} RPM)`,
+      detail: 'Inner bottom fans are spinning faster than the outer AeroDeck fans, starving the plenum and raising turbulence noise.',
+    });
+  }
   if (noiseDba >= 39.5) {
     issues.push({
       id: 'high-noise',
@@ -362,6 +465,8 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
     });
   }
 
+  const positiveOverTargetCount = overTargetExcesses.filter((excess) => excess > 0).length;
+  const overTargetSeverity = overTarget.length === 0 ? 0 : (positiveOverTargetCount > 1 || overshootC >= 3.0) ? 2 : 1;
   return {
     powerW,
     rejectedW,
@@ -381,6 +486,7 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
     subScores,
     penalties: {
       thermal: 100 - thermalScore,
+      heatSoak: 100 - heatSoakScore,
       noise: noiseNorm * 65,
       power: powerNorm * 35,
       dustIngress: dustIngressPenalty,
@@ -392,8 +498,9 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
       fanStall: fanStallPenalty,
       directDeductions,
     } satisfies CoolingPenalties,
+    soakMetrics: { caseAirRiseC, caseShellRiseC, coolantRiseC, psuRiseC, soakRateCPerMin },
     issues,
-    grade: scoreToGrade(score, overTarget.length, unsafeFallbacks.length + stalledBanks.length),
+    grade: scoreToGrade(score, overTargetSeverity, unsafeFallbacks.length + stalledBanks.length),
   };
 }
 

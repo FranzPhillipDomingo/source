@@ -1,29 +1,45 @@
 'use client';
 
-import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import * as THREE from 'three';
 import {
   CASE_CENTER,
+  CaseLayoutId,
+  FanRotorSpec,
+  MaterialKey,
+  MeshGroup,
   PSU_X_SHIFT_MM,
   RADIATOR_X_SHIFT_MM,
-  ROOM_FLOOR_Y_MM,
-  TABLE_Y_MM,
+  RadiatorDirection,
+  VERTICAL_CASE_CENTER,
   FlowGroup,
-  MeshGroup,
   Vec3,
   add,
-  buildCaseGeometry,
   clamp,
   cross,
   dot,
+  layoutRoomFloorYMm,
+  layoutTableYMm,
   mix,
   mul,
   sub,
+  toVerticalCoords,
   unit,
 } from '@/lib/caseGeometry';
-import type { SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/cfdSolver';
-import { AirflowSnapshot, slicePositionMm } from '@/lib/physics/airflowField';
-import { FIELD_SCALES, sampleFieldColor } from '@/lib/physics/fieldColors';
-import { ROOM_PARTICLE_COUNT, RoomSmoke, SMOKE_PARTICLE_COUNT, SmokeTracers, TracerParticle } from '@/lib/physics/smokeTracers';
+import type { CFDMetrics, SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/cfdSolver';
+import { AirflowSnapshot, MAX_GRID_TOTAL, gridBoundsForLayout, slicePositionMm } from '@/lib/physics/airflowField';
+import { ROOM_PARTICLE_COUNT, SMOKE_PARTICLE_COUNT, SmokeTracers, RoomSmoke } from '@/lib/physics/smokeTracers';
+import { getSharedCaseMeshData, resolveRotorColorRgb, writeThermalColors } from '@/lib/physics/thermalView';
+import {
+  FanBankKey,
+  bankRpmFromMetrics,
+  makeBasis,
+  projectPoint,
+  rotorAngularVelocityRadPerSec,
+  syncThreeCameraFromBasis,
+} from '@/lib/render3d/fanMotion';
+import { MaterialPair, createViewportMaterialSet } from '@/lib/render3d/proceduralMaterials';
+import { createThreeSmokeAndSlice } from '@/lib/render3d/smokeAndSlice';
 
 export interface CameraState {
   target: Vec3;
@@ -66,91 +82,25 @@ const CAMERA_PRESETS: Record<CameraPresetKey, Partial<CameraState>> = {
   wiring: { target: [345 + PSU_X_SHIFT_MM, 175, 86], yaw: 0.56, pitch: 0.26, dist: 380 },
 };
 
-const VS_MESH = `
-  attribute vec3 aPos, aCol;
-  uniform mat4 uMvp;
-  varying vec3 vCol;
-  void main() {
-    vCol = aCol;
-    gl_Position = uMvp * vec4(aPos, 1.0);
-  }
-`;
-const FS_MESH = `
-  precision mediump float;
-  uniform float uAlpha;
-  varying vec3 vCol;
-  void main() {
-    gl_FragColor = vec4(vCol, uAlpha);
-  }
-`;
-const VS_SLICE = `
-  attribute vec3 aPos;
-  attribute vec2 aUv;
-  uniform mat4 uMvp;
-  varying vec2 vUv;
-  void main() {
-    vUv = aUv;
-    gl_Position = uMvp * vec4(aPos, 1.0);
-  }
-`;
-const FS_SLICE = `
-  precision mediump float;
-  uniform sampler2D uTex;
-  varying vec2 vUv;
-  void main() {
-    gl_FragColor = texture2D(uTex, vUv);
-  }
-`;
-const VS_SMOKE = `
-  attribute vec3 aPos;
-  attribute vec2 aUv;
-  attribute vec3 aColor;
-  attribute vec3 aMeta; // optical thickness, seed, age
-  uniform mat4 uMvp;
-  varying vec2 vUv;
-  varying vec3 vColor;
-  varying vec3 vMeta;
-  varying mediump float vWorldY;
-  void main() {
-    vUv = aUv;
-    vColor = aColor;
-    vMeta = aMeta;
-    vWorldY = aPos.y;
-    gl_Position = uMvp * vec4(aPos, 1.0);
-  }
-`;
-const FS_SMOKE = `
-  precision mediump float;
-  varying vec2 vUv;
-  varying vec3 vColor;
-  varying vec3 vMeta;
-  varying mediump float vWorldY;
+const VERTICAL_CAMERA_PRESETS: Record<CameraPresetKey, Partial<CameraState>> = {
+  assembled: { target: [...VERTICAL_CASE_CENTER], yaw: -0.78, pitch: 0.32, dist: 880 },
+  room: { target: [VERTICAL_CASE_CENTER[0], -250, VERTICAL_CASE_CENTER[2]], yaw: -0.68, pitch: 0.28, dist: 2550 },
+  front: { target: [...VERTICAL_CASE_CENTER], yaw: Math.PI / 2, pitch: 0.04, dist: 680 },
+  back: { target: [...VERTICAL_CASE_CENTER], yaw: -Math.PI / 2, pitch: 0.04, dist: 680 },
+  left: { target: [...VERTICAL_CASE_CENTER], yaw: Math.PI, pitch: 0.04, dist: 680 },
+  right: { target: [...VERTICAL_CASE_CENTER], yaw: 0, pitch: 0.04, dist: 680 },
+  top: { target: [...VERTICAL_CASE_CENTER], yaw: 0, pitch: Math.PI / 2 - 0.001, dist: 680 },
+  bottom: { target: [...VERTICAL_CASE_CENTER], yaw: 0, pitch: -Math.PI / 2 + 0.001, dist: 680 },
+  bottomEdge: { target: [292, 165, 95], yaw: 1.05, pitch: 0.22, dist: 610 },
+  screen: { target: toVerticalCoords([248, 86, 86]), yaw: -0.82, pitch: 0.34, dist: 290 },
+  sideIntake: { target: toVerticalCoords([215 + RADIATOR_X_SHIFT_MM, 186, 155]), yaw: 0.42, pitch: 0.24, dist: 460 },
+  interior: { target: toVerticalCoords([165, 165, 92]), yaw: -0.72, pitch: 0.36, dist: 410 },
+  wiring: { target: toVerticalCoords([345 + PSU_X_SHIFT_MM, 175, 86]), yaw: 0.56, pitch: 0.26, dist: 400 },
+};
 
-  float hash(vec2 p) {
-    p = fract(p * vec2(23.34, 56.21));
-    p += dot(p, p + 4.32);
-    return fract(p.x * p.y);
-  }
-  float noise(vec2 p) {
-    vec2 cell = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(cell), hash(cell + vec2(1.0, 0.0)), f.x),
-      mix(hash(cell + vec2(0.0, 1.0)), hash(cell + vec2(1.0)), f.x), f.y);
-  }
-  void main() {
-    float r2 = dot(vUv, vUv);
-    if (r2 >= 1.0 || vWorldY < ${TABLE_Y_MM.toFixed(1)}) discard;
-    vec2 p = vUv * 2.1 + vec2(11.0, 19.0) * vMeta.y + vec2(0.15, -0.23) * vMeta.z;
-    float detail = 0.6 * noise(p) + 0.27 * noise(p * 2.1) + 0.13 * noise(p * 4.3);
-    float density = exp(-2.2 * r2) * (1.0 - smoothstep(0.28, 1.0, r2)) * smoothstep(0.12, 0.83, detail);
-    float opacity = 1.0 - exp(-vMeta.x * density);
-    gl_FragColor = vec4(vColor, opacity);
-  }
-`;
-
-const SMOKE_FLOATS_PER_VERT = 11;
-const SMOKE_QUAD = [-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1];
+function getCameraPresets(layout: CaseLayoutId = 'horizontal'): Record<CameraPresetKey, Partial<CameraState>> {
+  return layout === 'verticalAerodeck' ? VERTICAL_CAMERA_PRESETS : CAMERA_PRESETS;
+}
 
 export interface SliceOverlayConfig {
   enabled: boolean;
@@ -171,6 +121,9 @@ export interface AirflowViewportHandle {
 
 export interface AirflowViewportProps {
   cameraRef: React.RefObject<CameraState>;
+  caseLayout?: CaseLayoutId;
+  hasBottomFans?: boolean;
+  radiatorDirection?: RadiatorDirection;
   handleKeyboard?: boolean;
   label?: string;
   visibleParts: Record<string, boolean>;
@@ -185,110 +138,91 @@ export interface AirflowViewportProps {
   flowSpeeds: Record<string, number>;
   sliceOverlay: SliceOverlayConfig;
   smokeField: AirflowSnapshot | null;
+  thermalView: boolean;
+  thermalMetrics: CFDMetrics | null;
   runId: number;
   probePoint: Vec3 | null;
   roomRadius: number;
 }
 
-interface ViewBasis {
-  right: Vec3;
-  up: Vec3;
-  dir: Vec3;
-  eye: Vec3;
-  aspect: number;
-  halfH: number;
-  tanHalfFov: number;
-  mvp: Float32Array;
-}
-
 const _scratchMvp = new Float32Array(16);
 
-function makeBasis(cam: CameraState, w: number, h: number, mvpOut = new Float32Array(16)): ViewBasis {
-  const cp = Math.cos(cam.pitch);
-  const dir: Vec3 = [cp * Math.sin(cam.yaw), Math.sin(cam.pitch), cp * Math.cos(cam.yaw)];
-  const right = unit(Math.abs(dir[1]) > 0.999 ? [1, 0, 0] : cross([0, 1, 0], dir));
-  const up = cross(dir, right);
-  const eye = add(cam.target, mul(dir, cam.dist));
-  const aspect = w / Math.max(h, 1);
-  const fit = 1 / Math.min(aspect / 1.12, 1);
-  const halfH = cam.dist * 0.42 * fit;
-  const tanHalfFov = Math.tan(0.36) * fit;
+function buildIndexedGeometry(
+  vertices: readonly number[],
+  uvs: readonly number[],
+  withVertexColor: boolean,
+): { geo: THREE.BufferGeometry; vertCount: number; colorAttr: THREE.BufferAttribute | null } {
+  const vertCount = vertices.length / 6;
+  const posArr = new Float32Array(vertCount * 3);
+  const normArr = new Float32Array(vertCount * 3);
+  const uvArr = new Float32Array(uvs);
 
-  if (cam.ortho) {
-    const hw = halfH * aspect;
-    const n = -4000;
-    const f = 4000;
-    const p = [1 / hw, 0, 0, 0, 0, 1 / halfH, 0, 0, 0, 0, -2 / (f - n), 0, 0, 0, -(f + n) / (f - n), 1];
-    const m = [
-      right[0], up[0], dir[0], 0,
-      right[1], up[1], dir[1], 0,
-      right[2], up[2], dir[2], 0,
-      -dot(right, eye), -dot(up, eye), -dot(dir, eye), 1,
-    ];
-    mulMat4Into(p, m, mvpOut);
-  } else {
-    const f = 1 / tanHalfFov;
-    const nf = 1 / (8 - 4500);
-    const p = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, 4508 * nf, -1, 0, 0, 72000 * nf, 0];
-    const m = [
-      right[0], up[0], dir[0], 0,
-      right[1], up[1], dir[1], 0,
-      right[2], up[2], dir[2], 0,
-      -dot(right, eye), -dot(up, eye), -dot(dir, eye), 1,
-    ];
-    mulMat4Into(p, m, mvpOut);
-  }
-
-  return { right, up, dir, eye, aspect, halfH, tanHalfFov, mvp: mvpOut };
-}
-
-function mulMat4Into(a: number[], b: number[], out: Float32Array) {
-  for (let c = 0; c < 4; c++) {
-    for (let row = 0; row < 4; row++) {
-      out[c * 4 + row] =
-        a[row] * b[c * 4] +
-        a[row + 4] * b[c * 4 + 1] +
-        a[row + 8] * b[c * 4 + 2] +
-        a[row + 12] * b[c * 4 + 3];
+  for (let i = 0; i < vertCount; i += 3) {
+    const vBase = i * 6;
+    const p0: Vec3 = [vertices[vBase], vertices[vBase + 1], vertices[vBase + 2]];
+    const p1: Vec3 = [vertices[vBase + 6], vertices[vBase + 7], vertices[vBase + 8]];
+    const p2: Vec3 = [vertices[vBase + 12], vertices[vBase + 13], vertices[vBase + 14]];
+    const n = unit(cross(sub(p1, p0), sub(p2, p0)));
+    for (let c = 0; c < 3; c++) {
+      const dst = (i + c) * 3;
+      const src = vBase + c * 6;
+      posArr[dst] = vertices[src];
+      posArr[dst + 1] = vertices[src + 1];
+      posArr[dst + 2] = vertices[src + 2];
+      normArr[dst] = n[0];
+      normArr[dst + 1] = n[1];
+      normArr[dst + 2] = n[2];
     }
   }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+
+  let colorAttr: THREE.BufferAttribute | null = null;
+  if (withVertexColor) {
+    const colArr = new Float32Array(vertCount * 3);
+    colArr.fill(1);
+    colorAttr = new THREE.BufferAttribute(colArr, 3);
+    colorAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('color', colorAttr);
+  }
+  return { geo, vertCount, colorAttr };
 }
 
-function projectPoint(pt: Vec3, mvp: Float32Array, w: number, h: number): [number, number, number] | null {
-  const x = mvp[0] * pt[0] + mvp[4] * pt[1] + mvp[8] * pt[2] + mvp[12];
-  const y = mvp[1] * pt[0] + mvp[5] * pt[1] + mvp[9] * pt[2] + mvp[13];
-  const z = mvp[2] * pt[0] + mvp[6] * pt[1] + mvp[10] * pt[2] + mvp[14];
-  const cw = mvp[3] * pt[0] + mvp[7] * pt[1] + mvp[11] * pt[2] + mvp[15];
-  if (cw <= 0.001) return null;
-  return [(x / cw * 0.5 + 0.5) * w, (0.5 - y / cw * 0.5) * h, z / cw];
+interface StaticPartEntry {
+  id: string;
+  group: MeshGroup;
+  mesh: THREE.Mesh;
+  geo: THREE.BufferGeometry;
+  colorAttr: THREE.BufferAttribute;
+  vertOffset: number;
+  vertCount: number;
+  normalMats: THREE.MeshStandardMaterial[];
+  thermalMats: THREE.MeshStandardMaterial[];
 }
 
-function sliceQuadCoords(axis: SliceAxis, fraction: number): { pos: Float32Array; uv: Float32Array } {
-  const position = slicePositionMm(axis, fraction);
-  if (axis === 'x') {
-    const x = position;
-    return {
-      pos: new Float32Array([x, 0, 0, x, 0, 190, x, 290, 190, x, 0, 0, x, 290, 190, x, 290, 0]),
-      uv: new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]),
-    };
-  }
-  if (axis === 'y') {
-    const y = position;
-    return {
-      pos: new Float32Array([-20, y, 0, 420, y, 0, 420, y, 190, -20, y, 0, 420, y, 190, -20, y, 190]),
-      uv: new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]),
-    };
-  }
-  const z = position;
-  return {
-    pos: new Float32Array([-20, 0, z, 420, 0, z, 420, 290, z, -20, 0, z, 420, 290, z, -20, 290, z]),
-    uv: new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]),
-  };
+interface RotorEntry {
+  spec: FanRotorSpec;
+  root: THREE.Group;
+  pivot: THREE.Group;
+  hubMesh: THREE.Mesh;
+  bladeMesh: THREE.Mesh;
+  hubGeo: THREE.BufferGeometry;
+  bladeGeo: THREE.BufferGeometry;
+  hubMats: MaterialPair;
+  bladeMats: MaterialPair;
 }
+
+const TRANSPARENT_OVERLAY_PARTS = new Set(['sideFilter', 'floor', 'aerodeck']);
 
 export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowViewportProps>(function AirflowViewport(
   {
     cameraRef: camRef,
+    caseLayout = 'horizontal',
+    hasBottomFans = true,
+    radiatorDirection = 'intake',
     handleKeyboard = true,
     label = 'Interactive 3D case viewport',
     visibleParts,
@@ -303,6 +237,8 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     flowSpeeds,
     sliceOverlay,
     smokeField,
+    thermalView,
+    thermalMetrics,
     runId,
     probePoint,
     roomRadius,
@@ -315,9 +251,10 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
   const gzCanvasRef = useRef<HTMLCanvasElement>(null);
   const setRenderingRef = useRef<((active: boolean) => void) | null>(null);
 
-  const [geom] = useState(() => buildCaseGeometry());
-
   const propsRef = useRef({
+    caseLayout,
+    hasBottomFans,
+    radiatorDirection,
     visibleParts,
     visibleFlows,
     showSchematicArrows,
@@ -330,11 +267,16 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     flowSpeeds,
     sliceOverlay,
     smokeField,
+    thermalView,
+    thermalMetrics,
     runId,
     probePoint,
     roomRadius,
   });
   propsRef.current = {
+    caseLayout,
+    hasBottomFans,
+    radiatorDirection,
     visibleParts,
     visibleFlows,
     showSchematicArrows,
@@ -347,6 +289,8 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     flowSpeeds,
     sliceOverlay,
     smokeField,
+    thermalView,
+    thermalMetrics,
     runId,
     probePoint,
     roomRadius,
@@ -354,7 +298,8 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
 
   useImperativeHandle(ref, () => ({
     applyPreset(preset: CameraPresetKey) {
-      const cfg = CAMERA_PRESETS[preset];
+      const cfg = getCameraPresets(propsRef.current.caseLayout)[preset];
+      if (!cfg) return;
       camRef.current = {
         ...camRef.current,
         ...cfg,
@@ -362,7 +307,11 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       };
     },
     focusPart(partId: string) {
-      const g = geom.obj[partId];
+      const g = getSharedCaseMeshData(
+        propsRef.current.caseLayout,
+        propsRef.current.hasBottomFans,
+        propsRef.current.radiatorDirection,
+      ).geom.obj[partId];
       if (!g) return;
       camRef.current.target = mul(add(g.min, g.max), 0.5);
       camRef.current.dist = Math.max(240, Math.hypot(...sub(g.max, g.min)) * 1.9);
@@ -394,142 +343,191 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     const container = containerRef.current;
     if (!glCanvas || !ovCanvas || !gzCanvas || !container) return;
 
-    const gl = glCanvas.getContext('webgl', { alpha: true, antialias: true });
     const ov = ovCanvas.getContext('2d');
     const gz = gzCanvas.getContext('2d');
     if (!ov || !gz) return;
 
-    // WebGL geometry and smoke buffers
-    let meshProg: WebGLProgram | null = null;
-    let sliceProg: WebGLProgram | null = null;
-    let smokeProg: WebGLProgram | null = null;
-    let meshVbo: WebGLBuffer | null = null;
-    let slicePosVbo: WebGLBuffer | null = null;
-    let sliceUvVbo: WebGLBuffer | null = null;
-    let sliceTex: WebGLTexture | null = null;
-    let smokeVbo: WebGLBuffer | null = null;
-    let meshLocs: { aPos: number; aCol: number; uMvp: WebGLUniformLocation | null; uAlpha: WebGLUniformLocation | null } | null = null;
-    let sliceLocs: { aPos: number; aUv: number; uMvp: WebGLUniformLocation | null; uTex: WebGLUniformLocation | null } | null = null;
-    let smokeLocs: { aPos: number; aUv: number; aColor: number; aMeta: number; uMvp: WebGLUniformLocation | null } | null = null;
-    const smokeVerts = new Float32Array((SMOKE_PARTICLE_COUNT + ROOM_PARTICLE_COUNT) * 6 * SMOKE_FLOATS_PER_VERT);
-    const smoke = new SmokeTracers();
-    const roomSmoke = new RoomSmoke();
-    const smokeOrder: TracerParticle[] = [];
-    const smokeRgb = new Float32Array(3);
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const meshBuffers: Array<{ g: MeshGroup; offset: number; count: number }> = [];
-
-    if (gl) {
-      const compile = (type: number, src: string) => {
-        const s = gl.createShader(type)!;
-        gl.shaderSource(s, src);
-        gl.compileShader(s);
-        return s;
-      };
-      const mkProg = (vs: string, fs: string) => {
-        const p = gl.createProgram()!;
-        gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
-        gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
-        gl.linkProgram(p);
-        return p;
-      };
-      meshProg = mkProg(VS_MESH, FS_MESH);
-      sliceProg = mkProg(VS_SLICE, FS_SLICE);
-      smokeProg = mkProg(VS_SMOKE, FS_SMOKE);
-
-      meshLocs = {
-        aPos: gl.getAttribLocation(meshProg, 'aPos'),
-        aCol: gl.getAttribLocation(meshProg, 'aCol'),
-        uMvp: gl.getUniformLocation(meshProg, 'uMvp'),
-        uAlpha: gl.getUniformLocation(meshProg, 'uAlpha'),
-      };
-      sliceLocs = {
-        aPos: gl.getAttribLocation(sliceProg, 'aPos'),
-        aUv: gl.getAttribLocation(sliceProg, 'aUv'),
-        uMvp: gl.getUniformLocation(sliceProg, 'uMvp'),
-        uTex: gl.getUniformLocation(sliceProg, 'uTex'),
-      };
-      smokeLocs = {
-        aPos: gl.getAttribLocation(smokeProg, 'aPos'),
-        aUv: gl.getAttribLocation(smokeProg, 'aUv'),
-        aColor: gl.getAttribLocation(smokeProg, 'aColor'),
-        aMeta: gl.getAttribLocation(smokeProg, 'aMeta'),
-        uMvp: gl.getUniformLocation(smokeProg, 'uMvp'),
-      };
-
-      // Concatenate static geometry once
-      const allFloats: number[] = [];
-      let vertOffset = 0;
-      for (const g of geom.groups) {
-        const count = g.vertices.length / 6;
-        meshBuffers.push({ g, offset: vertOffset, count });
-        for (let i = 0; i < g.vertices.length; i++) allFloats.push(g.vertices[i]);
-        vertOffset += count;
-      }
-      meshVbo = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, meshVbo);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(allFloats), gl.STATIC_DRAW);
-
-      slicePosVbo = gl.createBuffer();
-      sliceUvVbo = gl.createBuffer();
-      sliceTex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, sliceTex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-
-      smokeVbo = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, smokeVbo);
-      gl.bufferData(gl.ARRAY_BUFFER, smokeVerts.byteLength, gl.DYNAMIC_DRAW);
+    let renderer: THREE.WebGLRenderer | null = null;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas: glCanvas,
+        alpha: true,
+        antialias: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      renderer = null;
     }
 
-    // Ray-triangle picking helper
+    const scene = new THREE.Scene();
+    const perspCam = new THREE.PerspectiveCamera();
+    const orthoCam = new THREE.OrthographicCamera();
+    const caseRoot = new THREE.Group();
+    scene.add(caseRoot);
+
+    const matSet = renderer ? createViewportMaterialSet(renderer) : null;
+    if (renderer && matSet) {
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.18;
+      renderer.setClearColor(0x000000, 0);
+      scene.environment = matSet.envMap;
+    }
+
+    // Studio key, cool edge rim, soft hemisphere, back-right fill, and gentle case-interior light
+    const hemiLight = new THREE.HemisphereLight(0xe4edf7, 0x252c36, 0.92);
+    const keyLight = new THREE.DirectionalLight(0xfff6eb, 1.85);
+    keyLight.position.set(420, 620, 520);
+    const rimLight = new THREE.DirectionalLight(0xb0cdff, 1.42);
+    rimLight.position.set(-480, 340, -440);
+    const frontFillLight = new THREE.DirectionalLight(0xd5e4f7, 0.85);
+    frontFillLight.position.set(160, 140, 480);
+    const backSideFill = new THREE.DirectionalLight(0xc2d4ea, 0.72);
+    backSideFill.position.set(-340, 220, 440);
+    const interiorLight = new THREE.PointLight(0xf2f6ff, 1.35, 560, 1.0);
+    scene.add(hemiLight, keyLight, rimLight, frontFillLight, backSideFill, interiorLight);
+
+    const smokeAndSlice = createThreeSmokeAndSlice();
+    scene.add(smokeAndSlice.sliceMesh, smokeAndSlice.smokeMesh);
+
+    const smoke = new SmokeTracers();
+    const roomSmoke = new RoomSmoke();
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let activeLayout: CaseLayoutId = propsRef.current.caseLayout;
+    let activeBottomFans = propsRef.current.hasBottomFans;
+    let activeRadDir: RadiatorDirection = propsRef.current.radiatorDirection;
+    let activeMesh = getSharedCaseMeshData(activeLayout, activeBottomFans, activeRadDir);
+    let geom = activeMesh.geom;
+    let groupShades = activeMesh.shades;
+    let thermalRgb = new Float32Array(activeMesh.totalVertices * 3);
+    const tempGridScratch = new Float32Array(MAX_GRID_TOTAL);
+
+    const partEntries: StaticPartEntry[] = [];
+    const rotorEntries: RotorEntry[] = [];
+    const pickables: THREE.Object3D[] = [];
+    const raycaster = new THREE.Raycaster();
+    const ndcPointer = new THREE.Vector2();
+
+    const upAxis = new THREE.Vector3(0, 1, 0);
+    const tmpAxis = new THREE.Vector3();
+
+    const rebuildCaseScene = () => {
+      for (const p of partEntries) p.geo.dispose();
+      for (const r of rotorEntries) {
+        r.hubGeo.dispose();
+        r.bladeGeo.dispose();
+      }
+      partEntries.length = 0;
+      rotorEntries.length = 0;
+      pickables.length = 0;
+      caseRoot.clear();
+      matSet?.disposeGeometryMaterials();
+
+      const cPos = activeLayout === 'verticalAerodeck' ? VERTICAL_CASE_CENTER : CASE_CENTER;
+      interiorLight.position.set(cPos[0], cPos[1] + 15, cPos[2] + 35);
+
+      if (!matSet) return;
+
+      let vertOffset = 0;
+      for (const g of geom.groups) {
+        const { geo, vertCount, colorAttr } = buildIndexedGeometry(g.vertices, g.uvs, true);
+        const uniqueKeys: MaterialKey[] = [];
+        const keyIndex = new Map<MaterialKey, number>();
+        for (const span of g.materialSpans) {
+          let idx = keyIndex.get(span.material);
+          if (idx === undefined) {
+            idx = uniqueKeys.length;
+            uniqueKeys.push(span.material);
+            keyIndex.set(span.material, idx);
+          }
+          geo.addGroup(span.startVert, span.count, idx);
+        }
+        if (g.materialSpans.length === 0) {
+          uniqueKeys.push('chassisAnodized');
+          geo.addGroup(0, vertCount, 0);
+        }
+
+        const { normal, thermal } = matSet.getPartMaterials(g.id, uniqueKeys);
+        const mesh = new THREE.Mesh(geo, normal);
+        mesh.userData.partId = g.id;
+        if (TRANSPARENT_OVERLAY_PARTS.has(g.id)) mesh.renderOrder = 2;
+        caseRoot.add(mesh);
+
+        if (g.id !== 'desk' && g.id !== 'roomFloor') pickables.push(mesh);
+        partEntries.push({
+          id: g.id,
+          group: g,
+          mesh,
+          geo,
+          colorAttr: colorAttr!,
+          vertOffset,
+          vertCount,
+          normalMats: normal,
+          thermalMats: thermal,
+        });
+        vertOffset += vertCount;
+      }
+
+      for (const r of geom.rotors) {
+        const { geo: hubGeo } = buildIndexedGeometry(r.hubVertices, r.hubUvs, false);
+        const { geo: bladeGeo } = buildIndexedGeometry(r.bladeVertices, r.bladeUvs, false);
+        const { hub: hubMats, blade: bladeMats } = matSet.createRotorMaterials(
+          r.id,
+          r.partId,
+          r.hubMaterial,
+          r.bladeMaterial,
+        );
+        const root = new THREE.Group();
+        root.position.set(r.center[0], r.center[1], r.center[2]);
+        tmpAxis.set(r.axis[0], r.axis[1], r.axis[2]).normalize();
+        root.quaternion.setFromUnitVectors(upAxis, tmpAxis);
+
+        const pivot = new THREE.Group();
+        const hubMesh = new THREE.Mesh(hubGeo, hubMats.normal);
+        const bladeMesh = new THREE.Mesh(bladeGeo, bladeMats.normal);
+        hubMesh.userData.partId = r.partId;
+        bladeMesh.userData.partId = r.partId;
+        pivot.add(hubMesh, bladeMesh);
+        root.add(pivot);
+        caseRoot.add(root);
+
+        pickables.push(hubMesh, bladeMesh);
+        rotorEntries.push({
+          spec: r,
+          root,
+          pivot,
+          hubMesh,
+          bladeMesh,
+          hubGeo,
+          bladeGeo,
+          hubMats,
+          bladeMats,
+        });
+      }
+
+      matSet.applyXray(camRef.current.xray, propsRef.current.selectedPart);
+    };
+
+    rebuildCaseScene();
+
     const pickPart = (sx: number, sy: number) => {
       const w = ovCanvas.width;
       const h = ovCanvas.height;
+      if (w <= 0 || h <= 0) return;
       const basis = makeBasis(camRef.current, w, h);
-      const nx = (sx / w) * 2 - 1;
-      const ny = 1 - (sy / h) * 2;
-      let ro: Vec3;
-      let rd: Vec3;
-      if (camRef.current.ortho) {
-        ro = add(
-          camRef.current.target,
-          add(mul(basis.right, nx * basis.halfH * basis.aspect), mul(basis.up, ny * basis.halfH)),
-        );
-        ro = add(ro, mul(basis.dir, 1200));
-        rd = mul(basis.dir, -1);
-      } else {
-        ro = basis.eye;
-        const th = basis.tanHalfFov;
-        rd = unit(add(mul(basis.dir, -1), add(mul(basis.right, nx * th * basis.aspect), mul(basis.up, ny * th))));
-      }
-      let bestT = Infinity;
-      let hitId: string | null = null;
-      for (const g of geom.groups) {
-        if (!propsRef.current.visibleParts[g.id]) continue;
-        const v = g.vertices;
-        for (let i = 0; i < v.length; i += 18) {
-          const p0: Vec3 = [v[i], v[i + 1], v[i + 2]];
-          const e1 = sub([v[i + 6], v[i + 7], v[i + 8]], p0);
-          const e2 = sub([v[i + 12], v[i + 13], v[i + 14]], p0);
-          const hVec = cross(rd, e2);
-          const det = dot(e1, hVec);
-          if (Math.abs(det) < 1e-6) continue;
-          const s = sub(ro, p0);
-          const u = dot(s, hVec) / det;
-          if (u < 0 || u > 1) continue;
-          const q = cross(s, e1);
-          const vv = dot(rd, q) / det;
-          if (vv < 0 || u + vv > 1) continue;
-          const t = dot(e2, q) / det;
-          if (t > 0 && t < bestT) {
-            bestT = t;
-            hitId = g.id;
-          }
+      const activeCam = syncThreeCameraFromBasis(perspCam, orthoCam, camRef.current, basis);
+      ndcPointer.set((sx / w) * 2 - 1, 1 - (sy / h) * 2);
+      raycaster.setFromCamera(ndcPointer, activeCam);
+      const visibleObjs = pickables.filter((o) => {
+        let cur: THREE.Object3D | null = o;
+        while (cur) {
+          if (!cur.visible) return false;
+          cur = cur.parent;
         }
-      }
+        return true;
+      });
+      const hits = raycaster.intersectObjects(visibleObjs, false);
+      const hitId = (hits[0]?.object.userData.partId as string | undefined) ?? null;
       propsRef.current.onSelectPart(hitId);
     };
 
@@ -555,7 +553,6 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      // Prevent Windows Chromium middle-mouse autoscroll compass overlay
       if (e.button === 1) e.preventDefault();
     };
 
@@ -568,7 +565,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+      if (propsRef.current.suspended || (e.button !== 0 && e.button !== 1 && e.button !== 2)) return;
       e.preventDefault();
       ovCanvas.focus({ preventScroll: true });
       try {
@@ -616,13 +613,15 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       if (!pointers.delete(e.pointerId) || !gesture || pointers.size > 0) return;
       if (e.type === 'pointerup' && !gesture.moved && gesture.button === 0) {
         const rect = ovCanvas.getBoundingClientRect();
-        const dpr = window.devicePixelRatio || 1;
-        pickPart((e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr);
+        const scaleX = rect.width > 0 ? ovCanvas.width / rect.width : 1;
+        const scaleY = rect.height > 0 ? ovCanvas.height / rect.height : 1;
+        pickPart((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY);
       }
       gesture = null;
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (propsRef.current.suspended) return;
       e.preventDefault();
       const ch = Math.max(container.clientHeight, 1);
       const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? ch : 1);
@@ -653,7 +652,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       };
 
       if (views[e.code]) {
-        const preset = CAMERA_PRESETS[views[e.code][e.ctrlKey ? 1 : 0]];
+        const preset = getCameraPresets(propsRef.current.caseLayout)[views[e.code][e.ctrlKey ? 1 : 0]];
         Object.assign(cam, preset, { target: preset.target ? ([...preset.target] as Vec3) : cam.target });
       } else if (e.code === 'Numpad5') {
         cam.ortho = !cam.ortho;
@@ -662,7 +661,8 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         cam.yaw += Math.PI;
         cam.pitch = -cam.pitch;
       } else if (e.code === 'Home') {
-        Object.assign(cam, CAMERA_PRESETS.assembled, { target: [...ASSEMBLED_TARGET] });
+        const home = getCameraPresets(propsRef.current.caseLayout).assembled;
+        Object.assign(cam, home, { target: [...(home.target ?? ASSEMBLED_TARGET)] as Vec3 });
       } else if (e.code === 'NumpadDecimal' || ((e.code === 'KeyF' || e.key === 'f' || e.key === 'F') && !e.ctrlKey)) {
         const sel = propsRef.current.selectedPart;
         if (sel && geom.obj[sel]) {
@@ -732,7 +732,8 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     let rafId: number | null = null;
     let lastTick = performance.now();
     let lastDraw = 0;
-    let lastUploadedSlice: SliceTextureData | null = null;
+    let lastThermalUploadedField: AirflowSnapshot | null = null;
+    let lastThermalUploadedMetrics: CFDMetrics | null = null;
     let lastYaw = NaN;
     let lastPitch = NaN;
     let lastDist = NaN;
@@ -750,25 +751,56 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     let lastShowSmoke = true;
     let lastShowArrows = false;
     let lastSmokeField: AirflowSnapshot | null = null;
+    let lastThermalView = false;
+    let lastThermalMetrics: CFDMetrics | null = null;
     let lastRoomRadius = -1;
     let lastRunId = -1;
     let lastProbePoint: Vec3 | null = null;
     let lastPaused = false;
     const flowPhase: Record<string, number> = {};
+    const rotorAngles: Record<FanBankKey, number> = {
+      radiator: 0,
+      top: 0,
+      bottom: 0,
+      aerodeck: 0,
+      gpu: 0,
+      psu: 0,
+    };
     let viewportResized = true;
     const resizeObserver = new ResizeObserver(() => { viewportResized = true; });
     resizeObserver.observe(container);
 
     const frame = (now: number) => {
       rafId = requestAnimationFrame(frame);
-      if (document.hidden) {
+      if (document.hidden || propsRef.current.suspended) {
         lastTick = now;
         return;
       }
 
       const st = propsRef.current;
+      const layoutChanged =
+        st.caseLayout !== activeLayout ||
+        st.hasBottomFans !== activeBottomFans ||
+        st.radiatorDirection !== activeRadDir;
+      if (layoutChanged) {
+        activeLayout = st.caseLayout;
+        activeBottomFans = st.hasBottomFans;
+        activeRadDir = st.radiatorDirection;
+        activeMesh = getSharedCaseMeshData(activeLayout, activeBottomFans, activeRadDir);
+        geom = activeMesh.geom;
+        groupShades = activeMesh.shades;
+        thermalRgb = new Float32Array(activeMesh.totalVertices * 3);
+        lastThermalUploadedField = null;
+        lastThermalUploadedMetrics = null;
+        rebuildCaseScene();
+      }
+
       const cam = camRef.current;
       const frameElapsed = (now - lastTick) / 1000;
+      const rpms = st.thermalMetrics?.rpms;
+      const hasSpinningFans = rotorEntries.some(
+        (r) => st.visibleParts[r.spec.partId] && bankRpmFromMetrics(r.spec.bank, rpms) > 1,
+      );
 
       const camChanged =
         cam.yaw !== lastYaw ||
@@ -780,6 +812,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         cam.xray !== lastXray ||
         cam.ortho !== lastOrtho;
       const propChanged =
+        layoutChanged ||
         st.selectedPart !== lastSelected ||
         st.visibleParts !== lastVisiblePartsRef ||
         st.showCfdParticles !== lastShowSmoke ||
@@ -791,14 +824,34 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         st.probePoint !== lastProbePoint ||
         st.paused !== lastPaused ||
         st.smokeField !== lastSmokeField ||
+        st.thermalView !== lastThermalView ||
+        st.thermalMetrics !== lastThermalMetrics ||
         st.roomRadius !== lastRoomRadius ||
         st.runId !== lastRunId;
 
       const interacting = pointers.size > 0;
-      const minFrameGap = interacting ? 0 : 28; // ~35 FPS cap when camera idle to save GPU/CPU
+      const minFrameGap = interacting || hasSpinningFans ? 0 : 28;
       if (!camChanged && !propChanged && !viewportResized) {
-        const moving = !st.paused && !reducedMotion.matches && (st.showSchematicArrows || (st.showCfdParticles && st.smokeField));
+        const moving =
+          !st.paused &&
+          !reducedMotion.matches &&
+          (st.showSchematicArrows || (st.showCfdParticles && st.smokeField) || hasSpinningFans);
         if (!moving || now - lastDraw < minFrameGap) return;
+      }
+
+      // Advance rotor phases proportionally to live RPMs (frozen when paused / reduced motion / 0 RPM)
+      if (!st.paused && !reducedMotion.matches) {
+        const dt = clamp(frameElapsed, 0, 0.05);
+        for (const bank of ['radiator', 'top', 'bottom', 'aerodeck', 'gpu', 'psu'] as const) {
+          const omega = rotorAngularVelocityRadPerSec(bankRpmFromMetrics(bank, rpms));
+          if (omega > 0) {
+            rotorAngles[bank] = (rotorAngles[bank] + omega * dt) % (Math.PI * 2);
+          }
+        }
+      }
+      for (const r of rotorEntries) {
+        r.root.visible = Boolean(st.visibleParts[r.spec.partId]);
+        r.pivot.rotation.y = rotorAngles[r.spec.bank] * r.spec.spinSign;
       }
 
       const fieldChanged = st.smokeField !== lastSmokeField || st.runId !== lastRunId;
@@ -813,14 +866,20 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         if (!st.paused && !reducedMotion.matches) {
           smoke.step(frameElapsed);
         } else if (!smoke.particles.some((p) => p.active)) {
-          // Populate one still image at the current flow when the run starts paused.
-          for (let frame = 0; frame < 8; frame++) smoke.step(0.045);
+          for (let f = 0; f < 8; f++) smoke.step(0.045);
         } else if (fieldChanged && !reducedMotion.matches) {
           smoke.step(0.045);
         }
       }
+
+      if (matSet && (cam.xray !== lastXray || st.selectedPart !== lastSelected || layoutChanged)) {
+        matSet.applyXray(cam.xray, st.selectedPart);
+      }
+
       lastTick = now;
       lastSmokeField = st.smokeField;
+      lastThermalView = st.thermalView;
+      lastThermalMetrics = st.thermalMetrics;
       lastRoomRadius = st.roomRadius;
       lastRunId = st.runId;
       lastProbePoint = st.probePoint;
@@ -849,173 +908,90 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       const h = Math.max(1, Math.round(rect.height * dpr));
       viewportResized = false;
       if (glCanvas.width !== w || glCanvas.height !== h) {
-        glCanvas.width = w;
-        glCanvas.height = h;
+        renderer?.setPixelRatio(1);
+        renderer?.setSize(w, h, false);
         ovCanvas.width = w;
         ovCanvas.height = h;
       }
 
       const basis = makeBasis(cam, w, h, _scratchMvp);
 
-      // 1. WebGL geometry, optional slice plane, and volumetric smoke pass
-      if (gl && meshProg && meshVbo && meshLocs) {
-        gl.viewport(0, 0, w, h);
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-        gl.useProgram(meshProg);
-        gl.bindBuffer(gl.ARRAY_BUFFER, meshVbo);
-        gl.enableVertexAttribArray(meshLocs.aPos);
-        gl.enableVertexAttribArray(meshLocs.aCol);
-        gl.vertexAttribPointer(meshLocs.aPos, 3, gl.FLOAT, false, 24, 0);
-        gl.vertexAttribPointer(meshLocs.aCol, 3, gl.FLOAT, false, 24, 12);
-        gl.uniformMatrix4fv(meshLocs.uMvp, false, basis.mvp);
-
-        gl.disable(gl.BLEND);
-        gl.enable(gl.DEPTH_TEST);
-        gl.depthMask(true);
-        gl.uniform1f(meshLocs.uAlpha, 1);
-        for (const surface of meshBuffers) {
-          const level = surface.g.id === 'roomFloor' ? ROOM_FLOOR_Y_MM : surface.g.id === 'desk' ? TABLE_Y_MM : null;
-          if (level !== null && basis.eye[1] >= level) gl.drawArrays(gl.TRIANGLES, surface.offset, surface.count);
+      // 1. Three.js PBR scene, spinning rotors, slice plane, and volumetric smoke
+      if (renderer && matSet) {
+        const activeTableY = layoutTableYMm(activeLayout);
+        const activeRoomFloorY = layoutRoomFloorYMm(activeLayout);
+        for (const entry of partEntries) {
+          if (entry.id === 'roomFloor') entry.mesh.visible = basis.eye[1] >= activeRoomFloorY;
+          else if (entry.id === 'desk') entry.mesh.visible = basis.eye[1] >= activeTableY;
+          else entry.mesh.visible = Boolean(st.visibleParts[entry.id]);
         }
 
-        if (cam.xray) {
-          gl.enable(gl.BLEND);
-          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-          gl.disable(gl.DEPTH_TEST);
-          gl.depthMask(false);
-          gl.uniform1f(meshLocs.uAlpha, 0.24);
-        } else {
-          gl.disable(gl.BLEND);
-          gl.enable(gl.DEPTH_TEST);
-          gl.depthMask(true);
-          gl.uniform1f(meshLocs.uAlpha, 1.0);
-        }
-
-        for (const mb of meshBuffers) {
-          if (mb.g.id === 'desk' || mb.g.id === 'roomFloor' || !st.visibleParts[mb.g.id]) continue;
-          if (cam.xray) {
-            gl.uniform1f(meshLocs.uAlpha, mb.g.id === st.selectedPart ? 0.56 : 0.21);
-          }
-          gl.drawArrays(gl.TRIANGLES, mb.offset, mb.count);
-        }
-        gl.disableVertexAttribArray(meshLocs.aPos);
-        gl.disableVertexAttribArray(meshLocs.aCol);
-
-        // Volumetric 3D CFD heatmap slice quad (only uploads texture when changed)
-        if (st.sliceOverlay.enabled && st.sliceOverlay.texture && sliceProg && sliceLocs && slicePosVbo && sliceUvVbo && sliceTex) {
-          const { pos, uv } = sliceQuadCoords(st.sliceOverlay.axis, st.sliceOverlay.fraction);
-          gl.useProgram(sliceProg);
-          gl.enable(gl.BLEND);
-          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-          gl.enable(gl.DEPTH_TEST);
-          gl.depthMask(false);
-
-          gl.uniformMatrix4fv(sliceLocs.uMvp, false, basis.mvp);
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, sliceTex);
-          if (lastUploadedSlice !== st.sliceOverlay.texture) {
-            gl.texImage2D(
-              gl.TEXTURE_2D,
-              0,
-              gl.RGBA,
-              st.sliceOverlay.texture.width,
-              st.sliceOverlay.texture.height,
-              0,
-              gl.RGBA,
-              gl.UNSIGNED_BYTE,
-              st.sliceOverlay.texture.rgba,
-            );
-            lastUploadedSlice = st.sliceOverlay.texture;
-          }
-          gl.uniform1i(sliceLocs.uTex, 0);
-
-          gl.bindBuffer(gl.ARRAY_BUFFER, slicePosVbo);
-          gl.bufferData(gl.ARRAY_BUFFER, pos, gl.DYNAMIC_DRAW);
-          gl.enableVertexAttribArray(sliceLocs.aPos);
-          gl.vertexAttribPointer(sliceLocs.aPos, 3, gl.FLOAT, false, 0, 0);
-
-          gl.bindBuffer(gl.ARRAY_BUFFER, sliceUvVbo);
-          gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
-          gl.enableVertexAttribArray(sliceLocs.aUv);
-          gl.vertexAttribPointer(sliceLocs.aUv, 2, gl.FLOAT, false, 0, 0);
-
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-          gl.disableVertexAttribArray(sliceLocs.aPos);
-          gl.disableVertexAttribArray(sliceLocs.aUv);
-          gl.depthMask(true);
-        }
-
-        if (st.showCfdParticles && smokeProg && smokeLocs && smokeVbo) {
-          smokeOrder.length = 0;
-          for (const p of smoke.particles) {
-            if (p.active) smokeOrder.push(p);
-          }
-          for (const p of roomSmoke.particles) {
-            if (p.active) smokeOrder.push(p);
-          }
-          const [dx, dy, dz] = basis.dir;
-          smokeOrder.sort((a, b) => (a.x - b.x) * dx + (a.y - b.y) * dy + (a.z - b.z) * dz);
-          let ptr = 0;
-          for (const p of smokeOrder) {
-            const life = p.age / p.life;
-            const opacity = 0.67 * Math.min(p.age / 0.045, 1) * (1 - life) ** 1.15;
-            const radius = 6 + 8 * Math.sqrt(p.age);
-            const screenX = p.vx * basis.right[0] + p.vy * basis.right[1] + p.vz * basis.right[2];
-            const screenY = p.vx * basis.up[0] + p.vy * basis.up[1] + p.vz * basis.up[2];
-            const screenSpeed = Math.hypot(screenX, screenY);
-            const cx = screenSpeed > 0.02 ? screenX / screenSpeed : 1;
-            const cy = screenSpeed > 0.02 ? screenY / screenSpeed : 0;
-            const length = radius * (1 + Math.min(0.75, screenSpeed * 0.45));
-            sampleFieldColor(FIELD_SCALES.temp, p.tempC, smokeRgb);
-            for (let vertex = 0; vertex < 6; vertex++) {
-              const sx = SMOKE_QUAD[vertex * 2], sy = SMOKE_QUAD[vertex * 2 + 1];
-              const h = cx * length * sx - cy * radius * sy;
-              const v = cy * length * sx + cx * radius * sy;
-              smokeVerts[ptr++] = p.x + h * basis.right[0] + v * basis.up[0];
-              smokeVerts[ptr++] = p.y + h * basis.right[1] + v * basis.up[1];
-              smokeVerts[ptr++] = p.z + h * basis.right[2] + v * basis.up[2];
-              smokeVerts[ptr++] = sx;
-              smokeVerts[ptr++] = sy;
-              smokeVerts[ptr++] = smokeRgb[0] / 255;
-              smokeVerts[ptr++] = smokeRgb[1] / 255;
-              smokeVerts[ptr++] = smokeRgb[2] / 255;
-              smokeVerts[ptr++] = opacity;
-              smokeVerts[ptr++] = p.seed;
-              smokeVerts[ptr++] = p.age;
+        const thermalActive = Boolean(st.thermalView && st.smokeField && st.thermalMetrics);
+        if (thermalActive && st.smokeField && st.thermalMetrics) {
+          if (
+            lastThermalUploadedField !== st.smokeField ||
+            lastThermalUploadedMetrics !== st.thermalMetrics ||
+            layoutChanged
+          ) {
+            writeThermalColors(geom.groups, groupShades, st.smokeField, st.thermalMetrics, thermalRgb, tempGridScratch, false);
+            for (const entry of partEntries) {
+              if (entry.id === 'desk' || entry.id === 'roomFloor') continue;
+              const arr = entry.colorAttr.array as Float32Array;
+              arr.set(thermalRgb.subarray(entry.vertOffset * 3, (entry.vertOffset + entry.vertCount) * 3));
+              entry.colorAttr.needsUpdate = true;
             }
+            for (const r of rotorEntries) {
+              const rgb = resolveRotorColorRgb(
+                r.spec,
+                tempGridScratch,
+                st.smokeField,
+                st.smokeField.ambientC,
+                st.thermalMetrics,
+              );
+              r.hubMats.thermal.color.setRGB(rgb[0], rgb[1], rgb[2]);
+              r.bladeMats.thermal.color.setRGB(rgb[0], rgb[1], rgb[2]);
+            }
+            lastThermalUploadedField = st.smokeField;
+            lastThermalUploadedMetrics = st.thermalMetrics;
           }
-          if (ptr > 0) {
-            gl.useProgram(smokeProg);
-            gl.enable(gl.BLEND);
-            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-            if (cam.xray) gl.disable(gl.DEPTH_TEST);
-            else gl.enable(gl.DEPTH_TEST);
-            gl.depthMask(false);
-            gl.uniformMatrix4fv(smokeLocs.uMvp, false, basis.mvp);
-            gl.bindBuffer(gl.ARRAY_BUFFER, smokeVbo);
-            gl.bufferSubData(gl.ARRAY_BUFFER, 0, smokeVerts.subarray(0, ptr));
-            const stride = SMOKE_FLOATS_PER_VERT * Float32Array.BYTES_PER_ELEMENT;
-            gl.enableVertexAttribArray(smokeLocs.aPos);
-            gl.enableVertexAttribArray(smokeLocs.aUv);
-            gl.enableVertexAttribArray(smokeLocs.aColor);
-            gl.enableVertexAttribArray(smokeLocs.aMeta);
-            gl.vertexAttribPointer(smokeLocs.aPos, 3, gl.FLOAT, false, stride, 0);
-            gl.vertexAttribPointer(smokeLocs.aUv, 2, gl.FLOAT, false, stride, 12);
-            gl.vertexAttribPointer(smokeLocs.aColor, 3, gl.FLOAT, false, stride, 20);
-            gl.vertexAttribPointer(smokeLocs.aMeta, 3, gl.FLOAT, false, stride, 32);
-            gl.drawArrays(gl.TRIANGLES, 0, ptr / SMOKE_FLOATS_PER_VERT);
-            gl.disableVertexAttribArray(smokeLocs.aPos);
-            gl.disableVertexAttribArray(smokeLocs.aUv);
-            gl.disableVertexAttribArray(smokeLocs.aColor);
-            gl.disableVertexAttribArray(smokeLocs.aMeta);
-            gl.depthMask(true);
+          for (const entry of partEntries) {
+            entry.mesh.material = entry.id === 'desk' || entry.id === 'roomFloor' ? entry.normalMats : entry.thermalMats;
+          }
+          for (const r of rotorEntries) {
+            r.hubMesh.material = r.hubMats.thermal;
+            r.bladeMesh.material = r.bladeMats.thermal;
+          }
+        } else {
+          for (const entry of partEntries) entry.mesh.material = entry.normalMats;
+          for (const r of rotorEntries) {
+            r.hubMesh.material = r.hubMats.normal;
+            r.bladeMesh.material = r.bladeMats.normal;
           }
         }
+
+        smokeAndSlice.updateSlice(
+          st.sliceOverlay.enabled,
+          st.sliceOverlay.axis,
+          st.sliceOverlay.fraction,
+          activeLayout,
+          st.sliceOverlay.texture,
+        );
+        smokeAndSlice.updateSmoke(
+          st.showCfdParticles,
+          cam.xray,
+          basis.right,
+          basis.up,
+          basis.dir,
+          activeTableY,
+          smoke.particles,
+          roomSmoke.particles,
+        );
+
+        const activeCam = syncThreeCameraFromBasis(perspCam, orthoCam, cam, basis);
+        renderer.render(scene, activeCam);
       }
 
-      // 2. 2D Overlay: Grid floor, selection outline, real CFD 3D tracer particles, schematic flow arrows
+      // 2. 2D Overlay: Probe crosshair, schematic flow arrows, selection bounding box
       ov.clearRect(0, 0, w, h);
 
       if (st.probePoint) {
@@ -1026,16 +1002,15 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
           ov.beginPath();
           ov.moveTo(x - r, y); ov.lineTo(x + r, y);
           ov.moveTo(x, y - r); ov.lineTo(x, y + r);
-          ov.strokeStyle = '#0b1319';
+          ov.strokeStyle = '#050505';
           ov.lineWidth = 4 * dpr;
           ov.stroke();
-          ov.strokeStyle = '#f9f3da';
+          ov.strokeStyle = '#ffffff';
           ov.lineWidth = 1.5 * dpr;
           ov.stroke();
         }
       }
 
-      // Schematic animated guide ribbons (optional toggle)
       if (st.showSchematicArrows) {
         for (const fg of geom.flows as FlowGroup[]) {
           if (!st.visibleFlows[fg.id]) continue;
@@ -1060,7 +1035,6 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
             }
             ov.stroke();
 
-            // Moving arrowheads along schematic route
             const pOffset = flowPhase[fg.id];
             for (const dotIdx of [0, 0.5]) {
               const dist = ((pOffset + dotIdx) % 1) * path.total;
@@ -1088,7 +1062,6 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         }
       }
 
-      // Selected component bounding box highlight
       if (st.selectedPart && geom.obj[st.selectedPart]) {
         const g = geom.obj[st.selectedPart];
         const [x0, y0, z0] = g.min;
@@ -1102,7 +1075,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
           [4, 5], [5, 6], [6, 7], [7, 4],
           [0, 4], [1, 5], [2, 6], [3, 7],
         ];
-        ov.strokeStyle = '#62d9f7';
+        ov.strokeStyle = '#ffffff';
         ov.lineWidth = Math.max(1.5, dpr * 1.5);
         ov.setLineDash([5 * dpr, 4 * dpr]);
         ov.beginPath();
@@ -1128,12 +1101,12 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       gz.clearRect(0, 0, gSize, gSize);
       const gc = gSize / 2;
       const axes: Array<[string, Vec3, string]> = [
-        ['X', [1, 0, 0], '#ff7a7a'],
-        ['Y', [0, 1, 0], '#8aeac3'],
-        ['Z', [0, 0, 1], '#62d9f7'],
+        ['X', [1, 0, 0], '#f87171'],
+        ['Y', [0, 1, 0], '#a3a3a3'],
+        ['Z', [0, 0, 1], '#ffffff'],
       ];
       axes.sort((a, b) => dot(a[1], basis.dir) - dot(b[1], basis.dir));
-      for (const [label, v, col] of axes) {
+      for (const [axisLabel, v, col] of axes) {
         const sx = gc + dot(v, basis.right) * 28 * gDpr;
         const sy = gc - dot(v, basis.up) * 28 * gDpr;
         gz.strokeStyle = col;
@@ -1146,13 +1119,12 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         gz.beginPath();
         gz.arc(sx, sy, 9 * gDpr, 0, Math.PI * 2);
         gz.fill();
-        gz.fillStyle = '#0c1218';
-        gz.font = `bold ${Math.round(10 * gDpr)}px sans-serif`;
+        gz.fillStyle = '#050505';
+        gz.font = `700 ${Math.round(10 * gDpr)}px ui-monospace, monospace`;
         gz.textAlign = 'center';
         gz.textBaseline = 'middle';
-        gz.fillText(label, sx, sy + 0.5);
+        gz.fillText(axisLabel, sx, sy + 0.5);
       }
-
     };
 
     const setRendering = (active: boolean) => {
@@ -1183,18 +1155,17 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       ovCanvas.removeEventListener('wheel', onWheel);
       gzCanvas.removeEventListener('click', onGizmoClick);
       window.removeEventListener('keydown', onKeyDown);
-      if (gl) {
-        if (meshVbo) gl.deleteBuffer(meshVbo);
-        if (slicePosVbo) gl.deleteBuffer(slicePosVbo);
-        if (sliceUvVbo) gl.deleteBuffer(sliceUvVbo);
-        if (smokeVbo) gl.deleteBuffer(smokeVbo);
-        if (sliceTex) gl.deleteTexture(sliceTex);
-        if (meshProg) gl.deleteProgram(meshProg);
-        if (sliceProg) gl.deleteProgram(sliceProg);
-        if (smokeProg) gl.deleteProgram(smokeProg);
+
+      for (const p of partEntries) p.geo.dispose();
+      for (const r of rotorEntries) {
+        r.hubGeo.dispose();
+        r.bladeGeo.dispose();
       }
+      smokeAndSlice.dispose();
+      matSet?.dispose();
+      renderer?.dispose();
     };
-  }, [camRef, geom, handleKeyboard]);
+  }, [camRef, handleKeyboard]);
 
   return (
     <div ref={containerRef} style={{ position: 'relative', width: '100%', height: '100%', visibility: suspended ? 'hidden' : undefined }}>
@@ -1202,7 +1173,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       <canvas
         ref={ovCanvasRef}
         className="wb-ov"
-        tabIndex={0}
+        tabIndex={handleKeyboard ? 0 : -1}
         aria-label={label}
         title="Drag to orbit · Shift+drag to pan · Scroll to zoom"
         aria-description={handleKeyboard ? 'Drag to orbit. Shift-drag to pan. Scroll to zoom. Use the number pad to switch views, F to focus, and Z for X-ray.' : undefined}

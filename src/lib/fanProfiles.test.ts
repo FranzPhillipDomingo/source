@@ -9,6 +9,7 @@ import {
   gpuCurveDuty,
   interpolateCurve,
 } from './fanProfiles';
+import { ratedFanRpm, readFanHardware } from './fanHardware';
 
 const SENSORS: SensorKey[] = ['cpu', 'edge', 'hotspot', 'vram', 'ssd', 'dimm1', 'dimm3'];
 
@@ -18,7 +19,7 @@ describe('FanControl curves and runtime logic', () => {
       const p = PROFILES[pid];
       expect(p.controls.radiator.startPercent).toBe(0);
       expect(p.controls.top.startPercent).toBe(0);
-      expect(p.controls.bottom.startPercent).toBe(0);
+      expect(p.controls.bottom!.startPercent).toBe(0);
 
       const rt = new FanControlRuntime();
       const idle: SensorReadings = { cpu: 42, edge: 42, hotspot: 45, vram: 45, ssd: 42, dimm1: 40, dimm3: 40 };
@@ -74,7 +75,7 @@ describe('FanControl curves and runtime logic', () => {
     expect(combined.top).toBeGreaterThan(duty(gpu).top);
     expect(combined.top).toBeGreaterThan(duty({ cpu: 75 }).top);
     expect(combined.bottom).toBe(64);
-    expect(combined.bottom).toBeCloseTo(duty(gpu).bottom);
+    expect(combined.bottom).toBeCloseTo(duty(gpu).bottom!);
     expect(duty({ cpu: 75, hotspot: null }).top).toBe(50);
 
     expect(duty({ ssd: 62 }).top).toBe(79);
@@ -93,7 +94,7 @@ describe('FanControl curves and runtime logic', () => {
     // Hot GPU (81C hotspot): alpha4 top exhaust leads bottom intake to clear Screen Cooling plume
     const gpuHot: SensorReadings = { cpu: 64, edge: 71, hotspot: 81, vram: 74, ssd: 52, dimm1: 45, dimm3: 45 };
     const out4 = rt4.step(PROFILES.alpha4, gpuHot, 1, true);
-    expect(out4.top).toBeGreaterThan(out4.bottom);
+    expect(out4.top).toBeGreaterThan(out4.bottom!);
     expect(out4.radiator).toBeGreaterThanOrEqual(30);
   });
 
@@ -153,7 +154,7 @@ describe('FanControl curves and runtime logic', () => {
     for (const environment of [warm, dusty]) {
       const adjusted = runtime.step(beta2, readings, 1, true, environment);
       expect(adjusted.radiator).toBeGreaterThan(base.radiator);
-      expect(adjusted.bottom).toBeGreaterThan(base.bottom);
+      expect(adjusted.bottom).toBeGreaterThan(base.bottom!);
       expect(adjusted.top).toBe(base.top);
       expect(runtime.step(PROFILES.profileAlpha, readings, 1, true, environment))
         .toEqual(runtime.step(PROFILES.profileAlpha, readings, 1, true, clean));
@@ -165,7 +166,7 @@ describe('FanControl curves and runtime logic', () => {
       held = runtime.step(beta2, readings, 1, false, { ...warm, dustBuildup: dusty.dustBuildup });
     }
     expect(held.radiator).toBeGreaterThan(base.radiator);
-    expect(held.bottom).toBeGreaterThan(base.bottom);
+    expect(held.bottom).toBeGreaterThan(base.bottom!);
     for (let second = 0; second < 30; second++) held = runtime.step(beta2, readings, 1, false, clean);
     expect(held).toEqual(base);
 
@@ -229,8 +230,8 @@ describe('FanControl curves and runtime logic', () => {
 
     // Clone profileAlpha with Start=35% / Stop=20% deadband on bottom intake to verify full start/stop hysteresis
     const gated = structuredClone(PROFILES.profileAlpha);
-    gated.controls.bottom.startPercent = 35;
-    gated.controls.bottom.stopPercent = 20;
+    gated.controls.bottom!.startPercent = 35;
+    gated.controls.bottom!.stopPercent = 20;
     const rtGated = new FanControlRuntime();
     rtGated.reset({ radiator: 24, top: 24, bottom: 0, pump: 75 });
 
@@ -242,5 +243,16 @@ describe('FanControl curves and runtime logic', () => {
     expect(rtGated.step(gated, { ...idle, edge: 54 }, 1, true).bottom).toBeGreaterThanOrEqual(20);
     // Target drops to 18% (< 20% stopPercent): cuts back to 0%
     expect(rtGated.step(gated, idle, 1, true).bottom).toBe(0);
+  });
+
+  it('registers arcticP12ProReverse with measured 3000 RPM calibration and 4.5 mmH2O P-Q curve', () => {
+    const hw = readFanHardware({ bottom: 'arcticP12ProReverse' });
+    expect(hw.bottom).toBeDefined();
+    expect(hw.bottom!.name).toBe('ARCTIC P12 Pro Reverse');
+    expect(hw.bottom!.ratedCurrentA).toBe(0.4);
+    expect(ratedFanRpm(hw.bottom!)).toBe(3000);
+    expect(interpolateCurve(hw.bottom!.rpmByPwm, 10)).toBe(594);
+    expect(hw.bottom!.pressureByCfm[0]).toEqual([0, 4.5]);
+    expect(hw.bottom!.pressureByCfm.at(-1)).toEqual([73, 0]);
   });
 });

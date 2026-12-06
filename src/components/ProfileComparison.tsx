@@ -1,10 +1,12 @@
+import { memo } from 'react';
+import { formatPreciseMetric } from '@/lib/benchmarkHistory';
 import type { CFDMetrics } from '@/lib/physics/cfdSolver';
 import {
   COOLING_BANKS,
+  COOLING_SCORE_WEIGHTS,
   COOLING_TARGETS,
   coolingPerformance,
   preferredProfile,
-  SCORE_TIE_POINTS,
   type CoolingIssue,
 } from '@/lib/physics/coolingComparison';
 import { AlertTriangleIcon, InfoCircleIcon, ShieldCheckIcon } from './Icons';
@@ -63,7 +65,7 @@ function ComparisonTable({ title, unit, precision, rows, direction, better }: {
   );
 }
 
-export function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b: CFDMetrics; ambientC: number; labels: [string, string] }) {
+export const ProfileComparison = memo(function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b: CFDMetrics; ambientC: number; labels: [string, string] }) {
   const first = coolingPerformance(a, ambientC);
   const second = coolingPerformance(b, ambientC);
   const ready = a.simTimeSec >= 5 && b.simTimeSec >= 5;
@@ -80,31 +82,47 @@ export function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b
     ['SSD', a.physicalTemps.ssd, b.physicalTemps.ssd],
     ['RAM average', (a.physicalTemps.dimm1 + a.physicalTemps.dimm3) / 2, (b.physicalTemps.dimm1 + b.physicalTemps.dimm3) / 2],
     ['Coolant', a.coolantC, b.coolantC],
+    ['PSU bay', a.diagnostics.psuC, b.diagnostics.psuC],
+    ['Case air mean', a.diagnostics.meanAirTempC, b.diagnostics.meanAirTempC],
+    ['Case shell (est.)', a.diagnostics.caseShellTempC, b.diagnostics.caseShellTempC],
   ];
+  const anyBottom = a.rpms.bottom !== undefined || b.rpms.bottom !== undefined;
+  const anyAerodeck = a.rpms.aerodeck !== undefined || b.rpms.aerodeck !== undefined;
+  const radDirA = a.radiatorDirection ?? 'intake';
+  const radDirB = b.radiatorDirection ?? 'intake';
+  const radLabel = radDirA === 'intake' && radDirB === 'intake'
+    ? 'Side radiator'
+    : `Side radiator (${radDirA === radDirB ? radDirA : `${radDirA} vs ${radDirB}`})`;
   const fans = [
-    ['radiator', 'Side radiator'],
+    ['radiator', radLabel],
     ['top', 'Top exhaust'],
-    ['bottom', 'Bottom intake'],
+    ...(anyBottom ? ([['bottom', 'Bottom intake']] as const) : []),
+    ...(anyAerodeck ? ([['aerodeck', 'Vertical AeroDeck']] as const) : []),
     ['gpu', 'GPU fans'],
     ['pump', 'AIO pump'],
   ] as const;
   const airflow: MetricRow[] = [
-    ['Side radiator', a.flowsCfm.radiator, b.flowsCfm.radiator],
+    [radLabel, a.flowsCfm.radiator, b.flowsCfm.radiator],
     ['Top exhaust', a.flowsCfm.top, b.flowsCfm.top],
-    ['Bottom intake', a.flowsCfm.bottom, b.flowsCfm.bottom],
+    ...(anyBottom ? ([['Bottom intake', a.flowsCfm.bottom ?? 0, b.flowsCfm.bottom ?? 0]] as MetricRow[]) : []),
+    ...(anyAerodeck ? ([['Vertical AeroDeck', a.flowsCfm.aerodeck ?? 0, b.flowsCfm.aerodeck ?? 0]] as MetricRow[]) : []),
   ];
   const diagnostics: MetricRow[] = [
     ['Noise estimate (dBA)', a.diagnostics.noiseDba, b.diagnostics.noiseDba],
     ['Unfiltered intake (CFM)', a.diagnostics.unfilteredIntakeCfm, b.diagnostics.unfilteredIntakeCfm],
     ['Internal dust rate (mg/hr)', a.diagnostics.dustIngressMgHr, b.diagnostics.dustIngressMgHr],
     ['Stagnant hot cells (%)', a.diagnostics.stagnantHotPct, b.diagnostics.stagnantHotPct],
+    ['Case air rise (°C)', a.diagnostics.caseAirRiseC, b.diagnostics.caseAirRiseC],
+    ['Thermal soak rate (°C/min)', a.diagnostics.soakRateCPerMin, b.diagnostics.soakRateCPerMin],
     ['GPU intake air (°C)', a.diagnostics.gpuIntakeTempC, b.diagnostics.gpuIntakeTempC],
+    ['Radiator air rise (°C)', a.diagnostics.radAirAddedC, b.diagnostics.radAirAddedC],
     ['Fan backflow (CFM)', a.diagnostics.backflowCfm, b.diagnostics.backflowCfm],
     ['Bottom front bypass (%)', a.diagnostics.bypassPct, b.diagnostics.bypassPct],
   ];
 
   const subScoreMeta: Array<[keyof typeof first.subScores, string]> = [
     ['thermal', 'Thermal'],
+    ['heatSoak', 'Heat soak'],
     ['acousticPower', 'Noise & W'],
     ['airflowDust', 'Air & Dust'],
     ['stability', 'Stability'],
@@ -120,7 +138,7 @@ export function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b
         <strong>{!ready ? 'Waiting for airflow data' : best ? `${best} · ${labels[best === 'A' ? 0 : 1]}` : 'Tie'}</strong>
         <p>{!ready ? 'Ranking starts after 5 simulated seconds.' : changing
           ? 'Temperatures are still changing. Run +60 s for a steady comparison.'
-          : best ? 'Balances thermals, noise/power, dust hygiene, and fault stability.' : `Profiles are within ${SCORE_TIE_POINTS} points.`}</p>
+          : best ? 'Balances thermals, noise/power, dust hygiene, and fault stability.' : 'Scores are tied within 0.00001 points.'}</p>
       </div>
 
       <div className="wb-score-grid">
@@ -133,7 +151,9 @@ export function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b
               <span>Profile {side}</span>
               <span className="wb-score-right">
                 {ready && <span className="wb-grade-badge" data-grade={result.grade}>{result.grade}</span>}
-                <strong>{ready ? result.score.toFixed(1) : '—'} <small>/ 100</small></strong>
+                <strong title={ready ? `${result.score.toFixed(5)} / 100` : undefined}>
+                  {ready ? formatPreciseMetric(result.score, [first.score, second.score], 2, 5) : '—'} <small>/ 100</small>
+                </strong>
               </span>
             </div>
             <div className="wb-score-track" aria-hidden="true"><div style={{ width: ready ? `${result.score}%` : '0%' }} /></div>
@@ -165,7 +185,7 @@ export function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b
 
       {ready && (first.issues.length > 0 || second.issues.length > 0) && (
         <div className="wb-compare-issues">
-          <div className="wb-card-title"><span>Detected issues</span></div>
+          <div className="wb-card-title" role="heading" aria-level={3}><span>Detected issues</span></div>
           {([
             { label: 'A', issues: first.issues },
             { label: 'B', issues: second.issues },
@@ -191,10 +211,10 @@ export function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b
       )}
       <details className="wb-score-method">
         <summary>How scoring and penalties work</summary>
-        <p><strong>Overall score (0–100)</strong> weights Thermal Protection (42%), Acoustics &amp; Power (24%), Airflow &amp; Dust Hygiene (20%), and Stability &amp; Fault Readiness (14%).</p>
-        <p><strong>Penalties</strong> deduct for worst + RMS multi-sensor heat, hot coolant, tight &lt; 4 °C margins, thermal target overshoots (capped ≤ 48), fan dBA and power, negative-pressure unfiltered dust ingress, GPU hot-air recirculation, stagnant hot cells, fan backflow, stalled banks, and unsafe sensor fallbacks.</p>
+        <p><strong>Overall score (0–100)</strong> weights Thermal Protection ({Math.round(COOLING_SCORE_WEIGHTS.thermal * 100)}%), Heat-Up Soak ({Math.round(COOLING_SCORE_WEIGHTS.heatSoak * 100)}%), Acoustics &amp; Power ({Math.round(COOLING_SCORE_WEIGHTS.acousticPower * 100)}%), Airflow &amp; Dust Hygiene ({Math.round(COOLING_SCORE_WEIGHTS.airflowDust * 100)}%), and Stability &amp; Fault Readiness ({Math.round(COOLING_SCORE_WEIGHTS.stability * 100)}%).</p>
+        <p><strong>Penalties</strong> deduct for worst + RMS multi-sensor heat, hot coolant, enclosure air/shell/PSU heat soak and sustained climb rate, tight &lt; 4 °C margins, thermal target overshoots (capped ≤ 48), fan dBA and power, negative-pressure unfiltered dust ingress, GPU hot-air recirculation, stagnant hot cells, fan backflow, stalled banks, and unsafe sensor fallbacks.</p>
         <p>Cooling targets: {COOLING_TARGETS.map(([, name, limit]) => `${name} ${limit} °C`).join(' · ')}.</p>
-        <p>Full-speed bank draw: {COOLING_BANKS.map(([, name, , watts]) => `${name} ${watts} W`).join(' · ')}.</p>
+        <p>Stock full-speed draw · {COOLING_BANKS.map(([, name, , watts]) => `${name} ${watts} W`).join(' · ')}.</p>
       </details>
       <details>
         <summary>Temperatures, acoustics, dust &amp; airflow</summary>
@@ -204,7 +224,7 @@ export function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b
           title="Fan and pump speeds"
           unit="RPM"
           precision={0}
-          rows={fans.map(([key, label]) => [label, a.rpms[key], b.rpms[key]])}
+          rows={fans.map(([key, label]) => [label, a.rpms[key] ?? 0, b.rpms[key] ?? 0])}
           direction={['slower', 'faster']}
         />
         <ComparisonTable title="Cooling power" unit="W" precision={1} rows={[
@@ -215,7 +235,7 @@ export function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b
           title="Fan and pump duty"
           unit="%"
           precision={1}
-          rows={fans.map(([key, label]) => [label, a.duties[key], b.duties[key]])}
+          rows={fans.map(([key, label]) => [label, a.duties[key] ?? 0, b.duties[key] ?? 0])}
         />
         <ComparisonTable title="Airflow" unit="CFM" precision={1} rows={airflow} />
         <ComparisonTable title="Pressure" unit="Pa" precision={2} rows={[
@@ -225,4 +245,4 @@ export function ProfileComparison({ a, b, ambientC, labels }: { a: CFDMetrics; b
       </details>
     </section>
   );
-}
+});

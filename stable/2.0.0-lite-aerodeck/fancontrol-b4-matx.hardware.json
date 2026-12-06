@@ -1,0 +1,10 @@
+{
+  "label": "2.0.0-lite-aerodeck",
+  "baseProfileId": "stable110Lite",
+  "layout": "verticalAerodeck",
+  "fans": {
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadProfile, type NativeFanControlConfig, type ProfileDefinition } from '@/lib/fanProfiles';
+import { isCaseLayoutId, isRadiatorDirection, readFanHardware } from '@/lib/fanHardware';
+import { isProfileCategory, loadProfile, type NativeFanControlConfig, type ProfileDefinition } from '@/lib/fanProfiles';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,6 +20,19 @@ interface DetectedProfileMeta {
 }
 
 const CANONICAL_PROFILES: Record<string, { id: string; label: string }> = {
+  'stable/2.0.2-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable202LiteAerodeck', label: '2.0.2-lite-aerodeck' },
+  'stable/2.0.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable200Aerodeck', label: '2.0.0-aerodeck' },
+  'stable/2.0.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable200LiteAerodeck', label: '2.0.0-lite-aerodeck' },
+  'stable/1.7.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable170Aerodeck', label: '1.7.0-aerodeck' },
+  'stable/1.7.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable170LiteAerodeck', label: '1.7.0-lite-aerodeck' },
+  'stable/1.5.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable150Aerodeck', label: '1.5.0-aerodeck' },
+  'stable/1.5.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable150LiteAerodeck', label: '1.5.0-lite-aerodeck' },
+  'stable/1.1.5-aerodeck/fancontrol-b4-matx.json': { id: 'stable115Aerodeck', label: '1.1.5-aerodeck' },
+  'stable/1.1.5-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable115LiteAerodeck', label: '1.1.5-lite-aerodeck' },
+  'stable/1.1.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable110Aerodeck', label: '1.1.0-aerodeck' },
+  'stable/1.1.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable110LiteAerodeck', label: '1.1.0-lite-aerodeck' },
+  'stable/1.1.0/fancontrol-b4-matx.json': { id: 'stable110', label: '1.1.0' },
+  'stable/1.1.0-lite/fancontrol-b4-matx.json': { id: 'stable110Lite', label: '1.1.0-lite' },
   'stable/1.0.0.2/fancontrol-b4-matx.json': { id: 'stable1002', label: '1.0.0.2' },
   'stable/1.0.0.2-lite/fancontrol-b4-matx.json': { id: 'stable1002Lite', label: '1.0.0.2-lite' },
   'stable/1.0.0.1/fancontrol-b4-matx.json': { id: 'stable1001', label: '1.0.0.1' },
@@ -38,9 +52,10 @@ const CANONICAL_PROFILES: Record<string, { id: string; label: string }> = {
 
 function isIgnoredProfileJson(relPath: string): boolean {
   const base = path.posix.basename(relPath);
+  if (base.endsWith('.hardware.json')) return true;
   if (/^(package(-lock)?|tsconfig)\b/i.test(base)) return true;
   if (/^(fc-alpha\d*-|backup-)/i.test(base)) return true;
-  if (relPath.startsWith('testing/')) return true;
+  if (relPath.startsWith('testing/') || relPath.startsWith('benchmark-history/')) return true;
   return false;
 }
 
@@ -52,12 +67,41 @@ function labelForCustomProfile(relPath: string): string {
   return relPath;
 }
 
+function readProfileHardware(root: string, relPath: string) {
+  const sidecarPath = path.join(root, relPath.replace(/\.json$/, '.hardware.json'));
+  if (!fs.existsSync(sidecarPath)) return undefined;
+  const { label, baseProfileId, layout, radiatorDirection, category, fans } = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as {
+    label?: unknown;
+    baseProfileId?: unknown;
+    layout?: unknown;
+    radiatorDirection?: unknown;
+    category?: unknown;
+    fans?: unknown;
+  };
+  if ((label !== undefined && (typeof label !== 'string' || !label.trim())) ||
+    (baseProfileId !== undefined && (typeof baseProfileId !== 'string' || !baseProfileId.trim())) ||
+    (layout !== undefined && !isCaseLayoutId(layout)) ||
+    (radiatorDirection !== undefined && !isRadiatorDirection(radiatorDirection)) ||
+    (category !== undefined && !isProfileCategory(category)) ||
+    (fans === undefined && radiatorDirection === undefined && category === undefined && layout === undefined)) {
+    throw new Error('Invalid fan hardware profile metadata.');
+  }
+  return {
+    label: label?.trim(),
+    baseProfileId: baseProfileId?.trim(),
+    caseLayout: layout,
+    radiatorDirection,
+    category,
+    fanHardware: fans !== undefined ? readFanHardware(fans) : undefined,
+  };
+}
+
 function collectFiles(root: string, relDir: string, out: FileEntry[], maxDepth = 5, depth = 0) {
   const full = path.join(root, relDir);
   if (!fs.existsSync(full) || depth > maxDepth) return;
   const entries = fs.readdirSync(full, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === '.next') continue;
+    if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === '.next' || entry.name === 'benchmark-history') continue;
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
       collectFiles(root, rel, out, maxDepth, depth + 1);
@@ -83,8 +127,16 @@ export async function GET() {
       if (!parsed?.FanControl?.Controls || !parsed?.FanControl?.FanCurves) continue;
       const mapped = CANONICAL_PROFILES[file.relPath];
       const id = mapped?.id ?? `custom:${file.relPath}`;
-      const label = mapped?.label ?? labelForCustomProfile(file.relPath);
-      const definition = loadProfile(id, label, parsed.FanControl);
+      const sidecar = readProfileHardware(cwd, file.relPath);
+      const label = sidecar?.label ?? mapped?.label ?? labelForCustomProfile(file.relPath);
+      const metadata = sidecar && {
+        baseProfileId: sidecar.baseProfileId,
+        ...(sidecar.fanHardware ? { fanHardware: sidecar.fanHardware } : {}),
+        ...(sidecar.caseLayout ? { caseLayout: sidecar.caseLayout } : {}),
+        ...(sidecar.radiatorDirection ? { radiatorDirection: sidecar.radiatorDirection } : {}),
+        ...(sidecar.category ? { category: sidecar.category } : {}),
+      };
+      const definition = loadProfile(id, label, parsed.FanControl, metadata);
       parsedByPath.set(file.relPath, { raw, definition });
     } catch {
       // Skip partial/incompatible legacy hardware configs (e.g. different PWM/sensor schema)
@@ -99,7 +151,7 @@ export async function GET() {
 
   for (const [relPath, { raw, definition }] of parsedByPath.entries()) {
     if (relPath === rootAlphaPath && betaEntry) {
-      if (raw === betaEntry.raw) {
+      if (raw === betaEntry.raw && !definition.fanHardware) {
         profileSources.push({
           id: 'profileAlpha',
           label: `${betaEntry.definition.label} [root mirror]`,
@@ -108,11 +160,11 @@ export async function GET() {
         });
         continue;
       }
-      // If root profile alpha.json was modified locally independently of beta/, expose it as an override candidate
+      // Keep a locally edited or hardware-specific copy available as an override.
       const rootDef: ProfileDefinition = {
         ...definition,
         id: 'custom:profile alpha.json',
-        label: 'profile alpha.json (local override)',
+        label: definition.fanHardware ? definition.label : 'profile alpha.json (local override)',
       };
       profiles.push(rootDef);
       profileSources.push({ id: rootDef.id, label: rootDef.label, relPath, curveCount: rootDef.curves.length });

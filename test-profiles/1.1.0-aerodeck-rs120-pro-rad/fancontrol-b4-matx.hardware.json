@@ -1,0 +1,10 @@
+{
+  "label": "1.1.0 · AeroDeck (RS120 Deck · P12 Pro Rad)",
+  "baseProfileId": "stable110",
+  "layout": "verticalAerodeck",
+  "fans": {
+    "radiator": "arcticP12ProPstCo",
+    "top": "arcticP12SlimPwmPst",
+    "aerodeck": "corsairRs120"
+  }
+}

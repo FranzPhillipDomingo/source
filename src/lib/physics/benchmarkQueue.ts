@@ -2,17 +2,43 @@ import type { ProfileId } from '@/lib/fanProfiles';
 import {
   BENCHMARK_PROGRESS_MS,
   BENCHMARK_SUITES,
-  totalBenchmarkSeconds,
+  simulatedStageSeconds,
   type BenchmarkMessage,
   type BenchmarkProgress,
   type BenchmarkRequest,
   type BenchmarkResult,
+  type BenchmarkSpeed,
+  type BenchmarkSuiteId,
 } from './benchmark';
+import { monitorBenchmarkSafety } from './benchmarkSafety';
 
+const WORKER_START_INTERVAL_MS = 180;
 export const BENCHMARK_THREAD_SHARE = 0.75;
 
-export function benchmarkWorkerLimit(logicalProcessors: number): number {
-  return Number.isFinite(logicalProcessors) ? Math.max(1, Math.floor(logicalProcessors * BENCHMARK_THREAD_SHARE)) : 1;
+export function benchmarkMaxWorkers(logicalProcessors: number): number {
+  return Number.isFinite(logicalProcessors) ? Math.max(1, Math.floor(logicalProcessors) - 1) : 1;
+}
+
+export function benchmarkWorkerLimit(logicalProcessors: number, workerLimit?: number): number {
+  if (workerLimit !== undefined && Number.isFinite(workerLimit) && workerLimit >= 1) {
+    return Math.min(Math.floor(workerLimit), benchmarkMaxWorkers(logicalProcessors));
+  }
+  return Number.isFinite(logicalProcessors)
+    ? Math.max(1, Math.floor(logicalProcessors * BENCHMARK_THREAD_SHARE))
+    : 1;
+}
+
+export function benchmarkWorkerOptions(logicalProcessors: number): ('auto' | number)[] {
+  const max = benchmarkMaxWorkers(logicalProcessors);
+  const counts: number[] = [];
+  for (let n = 1; n <= max; n *= 2) counts.push(n);
+  if (counts.at(-1) !== max) counts.push(max);
+  return ['auto', ...counts];
+}
+
+export function benchmarkSupportsGpu(suiteId?: BenchmarkSuiteId, speed?: BenchmarkSpeed): boolean {
+  // Sustained stages repeat short ticks, each requiring a GPU readback.
+  return suiteId !== 'sustained' || speed !== 'instant';
 }
 
 export interface BenchmarkProfileTelemetry {
@@ -22,6 +48,8 @@ export interface BenchmarkProfileTelemetry {
 }
 
 export interface BenchmarkRunProgress {
+  backend: 'starting' | 'gpu' | 'cpu';
+  checking: boolean;
   elapsedSec: number;
   totalSec: number;
   profileCount: number;
@@ -32,14 +60,16 @@ export interface BenchmarkRunProgress {
 
 type BenchmarkWorker = Pick<Worker, 'postMessage' | 'terminate' | 'onmessage' | 'onerror' | 'onmessageerror'>;
 
-export function createBenchmarkRun({ request, logicalProcessors, createWorker, onProgress, onComplete, onFallback, onError }: {
+export function createBenchmarkRun({ request, logicalProcessors, workerLimit, createWorker, onProgress, onComplete, onFallback, onError, onSafetyPause }: {
   request: BenchmarkRequest;
   logicalProcessors: number;
+  workerLimit?: number;
   createWorker: () => BenchmarkWorker;
   onProgress: (progress: BenchmarkRunProgress) => void;
   onComplete: (results: BenchmarkResult[]) => void;
   onFallback: () => void;
   onError: (message: string) => void;
+  onSafetyPause?: (message: string) => void;
 }) {
   const profiles = [...new Set(request.profiles)];
   const definitions = new Map(request.customProfiles?.map((profile) => [profile.id, profile]));
@@ -48,8 +78,19 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
   const latest = new Map<ProfileId, BenchmarkProgress>();
   const results = new Map<ProfileId, BenchmarkResult>();
   const stages = BENCHMARK_SUITES[request.suiteId ?? 'full'].stages;
-  const secondsPerProfile = totalBenchmarkSeconds(stages);
-  let limit = benchmarkWorkerLimit(logicalProcessors);
+  const stageDurations = stages.map(simulatedStageSeconds);
+  const stageOffsets = [0];
+  for (const duration of stageDurations) stageOffsets.push(stageOffsets.at(-1)! + duration);
+  const secondsPerProfile = stageOffsets[stages.length];
+  let limit = benchmarkWorkerLimit(logicalProcessors, workerLimit);
+  let gpuRequested = request.useGpu === true && benchmarkSupportsGpu(request.suiteId, request.speed);
+  let gpuWorker: BenchmarkWorker | undefined;
+  let backend: BenchmarkRunProgress['backend'] = gpuRequested ? 'starting' : 'cpu';
+  let launchTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopMonitor: (() => void) | undefined;
+  let speed = request.speed;
+  let checking = false;
+  let paused = false;
   let started = false;
   let stopped = false;
   let lastReport = -Infinity;
@@ -61,7 +102,10 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
     const running = [...active.values()];
     const activeProfiles = new Set(running.map((profile) => profile.profileId));
     onProgress({
-      elapsedSec: results.size * secondsPerProfile + running.reduce((sum, progress) => sum + progress.elapsedSec, 0),
+      backend,
+      checking,
+      elapsedSec: results.size * secondsPerProfile + running.reduce((sum, progress) =>
+        sum + stageOffsets[progress.stage] + Math.min(progress.stageElapsedSec, stageDurations[progress.stage]), 0),
       totalSec: profiles.length * secondsPerProfile,
       profileCount: profiles.length,
       completedCount: results.size,
@@ -76,6 +120,10 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
 
   function removeWorker(worker: BenchmarkWorker) {
     active.delete(worker);
+    if (worker === gpuWorker) {
+      gpuWorker = undefined;
+      backend = 'cpu';
+    }
     worker.onmessage = null;
     worker.onerror = null;
     worker.onmessageerror = null;
@@ -84,7 +132,39 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
 
   function cancel() {
     stopped = true;
+    clearTimeout(launchTimer);
+    stopMonitor?.();
     for (const worker of active.keys()) removeWorker(worker);
+  }
+
+  function pauseForSafety(message: string) {
+    paused = true;
+    checking = false;
+    clearTimeout(launchTimer);
+    launchTimer = undefined;
+    const interrupted = [...active.values()].map(({ profileId }) => profileId);
+    waiting.unshift(...interrupted);
+    for (const profileId of interrupted) latest.delete(profileId);
+    for (const worker of active.keys()) removeWorker(worker);
+    gpuRequested = false;
+    backend = 'cpu';
+    speed = '1x';
+    publishProgress(true);
+    onSafetyPause?.(message);
+  }
+
+  function startWithChecks() {
+    if (onSafetyPause) {
+      checking = true;
+      stopMonitor = monitorBenchmarkSafety(() => {
+        checking = false;
+        fillWorkers();
+        publishProgress(true);
+      }, pauseForSafety);
+    } else {
+      fillWorkers();
+    }
+    publishProgress(true);
   }
 
   function fail(message: string) {
@@ -98,6 +178,8 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
       return;
     }
     limit = 1;
+    clearTimeout(launchTimer);
+    launchTimer = undefined;
     // Keep the profile with the most completed simulation time and requeue the other jobs.
     const [, ...interrupted] = [...active].sort(([, a], [, b]) => b.elapsedSec - a.elapsedSec);
     for (const [worker, job] of interrupted) {
@@ -111,10 +193,12 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
   function workerFailed(worker: BenchmarkWorker, message: string) {
     const job = active.get(worker);
     if (!job) return;
+    const retryOnCpu = worker === gpuWorker && backend !== 'cpu';
     removeWorker(worker);
     latest.delete(job.profileId);
     waiting.unshift(job.profileId);
-    reduceToOne(message);
+    if (retryOnCpu && limit === 1) onFallback();
+    else reduceToOne(message);
     fillWorkers();
     publishProgress(true);
   }
@@ -142,8 +226,10 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
     try {
       worker.postMessage({
         ...request,
+        speed,
         profiles: [profileId],
         customProfiles: definition ? [definition] : undefined,
+        useGpu: worker === gpuWorker && backend !== 'cpu',
       } satisfies BenchmarkRequest);
     } catch {
       workerFailed(worker, 'The benchmark worker could not start a profile.');
@@ -154,6 +240,13 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
     const job = active.get(worker);
     if (!job) return;
 
+    if (data.kind === 'backend') {
+      if (worker === gpuWorker && backend !== data.backend) {
+        backend = data.backend;
+        publishProgress(true);
+      }
+      return;
+    }
     if (data.kind === 'progress') {
       if (data.profileId !== job.profileId) return;
       active.set(worker, data);
@@ -183,22 +276,33 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
   }
 
   function fillWorkers() {
-    while (!stopped && waiting.length > 0 && active.size < limit) {
-      let worker: BenchmarkWorker;
-      try {
-        worker = createWorker();
-      } catch {
-        reduceToOne('The benchmark worker could not start.');
-        continue;
-      }
+    if (stopped || paused || checking || waiting.length === 0 || active.size >= limit || launchTimer !== undefined) return;
+    let worker: BenchmarkWorker;
+    try {
+      worker = createWorker();
+    } catch {
+      reduceToOne('The benchmark worker could not start.');
+      fillWorkers();
+      return;
+    }
 
-      worker.onmessage = ({ data }: MessageEvent<BenchmarkMessage>) => handleMessage(worker, data);
-      worker.onerror = (event) => {
-        event.preventDefault();
-        workerFailed(worker, 'The benchmark worker stopped unexpectedly.');
-      };
-      worker.onmessageerror = () => workerFailed(worker, 'The benchmark results could not be read.');
-      assignProfile(worker);
+    if (gpuRequested) {
+      gpuRequested = false;
+      gpuWorker = worker;
+    }
+    worker.onmessage = ({ data }: MessageEvent<BenchmarkMessage>) => handleMessage(worker, data);
+    worker.onerror = (event) => {
+      event.preventDefault();
+      workerFailed(worker, 'The benchmark worker stopped unexpectedly.');
+    };
+    worker.onmessageerror = () => workerFailed(worker, 'The benchmark results could not be read.');
+    assignProfile(worker);
+    if (!stopped && waiting.length > 0 && active.size < limit && launchTimer === undefined) {
+      launchTimer = setTimeout(() => {
+        launchTimer = undefined;
+        fillWorkers();
+        publishProgress(true);
+      }, WORKER_START_INTERVAL_MS);
     }
   }
 
@@ -211,8 +315,13 @@ export function createBenchmarkRun({ request, logicalProcessors, createWorker, o
         onComplete([]);
         return;
       }
-      fillWorkers();
-      publishProgress(true);
+      startWithChecks();
+    },
+    resume(workerLimit = 1) {
+      if (stopped || !paused) return;
+      limit = benchmarkWorkerLimit(logicalProcessors, workerLimit);
+      paused = false;
+      startWithChecks();
     },
     cancel,
   };

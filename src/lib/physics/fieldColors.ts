@@ -17,6 +17,16 @@ export const FIELD_SCALES: Record<SliceMetric, readonly ColorStop[]> = {
   pressure: [[-15, 49, 161, 246], [0, 123, 148, 162], [15, 255, 195, 60]],
 };
 
+export const COMPONENT_TEMP_SCALE: readonly ColorStop[] = [
+  [20, 62, 134, 240],
+  [28, 82, 204, 245],
+  [36, 118, 232, 188],
+  [45, 250, 214, 110],
+  [58, 255, 138, 68],
+  [74, 244, 72, 86],
+  [92, 255, 76, 168],
+];
+
 export function sampleFieldColor(stops: readonly ColorStop[], value: number, rgb: Float32Array) {
   let index = 1;
   while (index < stops.length - 1 && value > stops[index][0]) index++;
@@ -33,4 +43,26 @@ export function scaleCss(stops: readonly ColorStop[]) {
   const range = stops[stops.length - 1][0] - low;
   const colors = stops.map(([value, r, g, b]) => `rgb(${r}, ${g}, ${b}) ${((value - low) / range) * 100}%`);
   return `linear-gradient(90deg, ${colors.join(', ')})`;
+}
+
+/** Precomputes a 256-entry normalized RGB (0..1) lookup table for a temperature/scalar color scale. */
+export function buildNormalizedColorLut(stops: readonly ColorStop[], steps = 256): {
+  min: number;
+  invSpan: number;
+  steps: number;
+  rgb: Float32Array;
+} {
+  const min = stops[0][0];
+  const max = stops[stops.length - 1][0];
+  const invSpan = 1 / Math.max(1e-6, max - min);
+  const rgb = new Float32Array(steps * 3);
+  const scratch = new Float32Array(3);
+  for (let i = 0; i < steps; i++) {
+    const value = min + (i / (steps - 1)) * (max - min);
+    sampleFieldColor(stops, value, scratch);
+    rgb[i * 3] = scratch[0] / 255;
+    rgb[i * 3 + 1] = scratch[1] / 255;
+    rgb[i * 3 + 2] = scratch[2] / 255;
+  }
+  return { min, invSpan, steps, rgb };
 }

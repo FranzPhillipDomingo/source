@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { formatPreciseMetric } from '@/lib/benchmarkHistory';
 import type { CFDMetrics, SimulationInputs } from '@/lib/physics/cfdSolver';
 import { COOLING_BANKS, COOLING_TARGETS, coolingPerformance } from '@/lib/physics/coolingComparison';
 import { benchmarkStageEnvironment, stageLabel, type BenchmarkStage } from '@/lib/physics/benchmark';
@@ -7,22 +8,31 @@ import { getProfile, type BuiltinProfileId, type ProfileId } from '@/lib/fanProf
 import { AlertTriangleIcon, ShieldCheckIcon } from './Icons';
 
 export const BENCHMARK_PROFILE_LABELS: Record<BuiltinProfileId, string> = {
-  stable: 'Stable', stableLite: 'Stable Lite', stableLitePumpTest: 'Lite Pump Test',
+  stable: 'Stable', stableLite: 'Stable Lite',
   beta3: 'Beta.3', beta2: 'Beta.2', profileAlpha: 'Beta.1 · alpha', alpha4: 'Alpha 4', alpha3: 'Alpha 3', main: 'Baseline',
   average: 'Intermediate', basic: 'Basic', amateur: 'Amateur',
 };
 
 export function profileShortLabel(profileId: ProfileId): string {
-  return (BENCHMARK_PROFILE_LABELS as Record<string, string | undefined>)[profileId] ?? getProfile(profileId).label;
+  try {
+    return (BENCHMARK_PROFILE_LABELS as Record<string, string | undefined>)[profileId] ?? getProfile(profileId).label;
+  } catch {
+    return profileId;
+  }
 }
 
 type NumericRow = [label: string, precision: number, unit: string, read: (metrics: CFDMetrics) => number, lowerIsBetter?: boolean];
 type DisplayRow = { label: string; values: string[]; lowest?: number[] };
 type TelemetryColumn = BenchmarkProfileTelemetry & { metrics: CFDMetrics | undefined };
+type LiveCooling = ReturnType<typeof coolingPerformance>;
 
 const temperatureRows: NumericRow[] = [
   ...COOLING_TARGETS.map(([key, label]): NumericRow => [label, 1, '°C', (m) => m.physicalTemps[key], true]),
   ['Coolant', 1, '°C', (m) => m.coolantC, true],
+  ['PSU bay', 1, '°C', (m) => m.diagnostics.psuC, true],
+  ['Case air (mean)', 1, '°C', (m) => m.diagnostics.meanAirTempC, true],
+  ['Case air (max)', 1, '°C', (m) => m.diagnostics.maxAirTempC, true],
+  ['Case shell (est.)', 1, '°C', (m) => m.diagnostics.caseShellTempC, true],
 ];
 
 const diagnosticRows: NumericRow[] = [
@@ -31,7 +41,11 @@ const diagnosticRows: NumericRow[] = [
   ['Internal dust rate', 2, 'mg/hr', (m) => m.diagnostics.dustIngressMgHr, true],
   ['Filter dust load', 2, 'mg/hr', (m) => m.diagnostics.filterLoadMgHr],
   ['Stagnant hot cells', 1, '%', (m) => m.diagnostics.stagnantHotPct, true],
+  ['Case air rise', 1, '°C', (m) => m.diagnostics.caseAirRiseC, true],
+  ['Thermal soak rate', 2, '°C/min', (m) => m.diagnostics.soakRateCPerMin, true],
   ['GPU intake air', 1, '°C', (m) => m.diagnostics.gpuIntakeTempC, true],
+  ['Radiator air rise', 1, '°C', (m) => m.diagnostics.radAirAddedC, true],
+  ['SSD / RAM air rise', 1, '°C', (m) => Math.max(m.diagnostics.ssdAirAddedC, m.diagnostics.dimmAirAddedC), true],
   ['Hose pocket air', 1, '°C', (m) => m.diagnostics.hosePocketTempC, true],
   ['Fan backflow', 2, 'CFM', (m) => m.diagnostics.backflowCfm, true],
   ['Front bypass', 0, '%', (m) => m.diagnostics.bypassPct, true],
@@ -40,21 +54,24 @@ const diagnosticRows: NumericRow[] = [
 
 const flowLabels: Record<keyof CFDMetrics['flowsCfm'], string> = {
   radiator: 'Side radiator', radiatorRear: 'Radiator rear', radiatorMid: 'Radiator middle', radiatorFront: 'Radiator front',
-  bottom: 'Bottom intake', bottomBypass: 'Front bypass', top: 'Top exhaust', topRear: 'Rear top exhaust',
+  bottom: 'Bottom intake', bottomBypass: 'Front bypass', aerodeck: 'Vertical AeroDeck',
+  top: 'Top exhaust', topRear: 'Rear top exhaust',
   topCenter: 'Center top exhaust', gpuScreenCooling: 'GPU screen cooling', gpuSideFins: 'GPU side fins',
   rearPassiveBleed: 'Rear passive flow', frontPassiveBleed: 'Front passive flow',
   netIntake: 'Total intake', netExhaust: 'Total exhaust', balanceErrorCfm: 'Flow imbalance',
 };
 
-const flowRows: NumericRow[] = [
-  ...(Object.keys(flowLabels) as (keyof typeof flowLabels)[]).map((key): NumericRow =>
-    [flowLabels[key], 1, 'CFM', (m) => m.flowsCfm[key]]),
+const baseFlowKeys = (Object.keys(flowLabels) as (keyof typeof flowLabels)[]).filter((key) => key !== 'aerodeck' && key !== 'bottom');
+const baseFlowRows: NumericRow[] = [
+  ...baseFlowKeys.map((key): NumericRow => [flowLabels[key], 1, 'CFM', (m) => m.flowsCfm[key] ?? 0]),
   ['Mean case pressure', 2, 'Pa', (m) => m.pressuresPa.caseMean],
   ['GPU plenum', 2, 'Pa', (m) => m.pressuresPa.gpuPlenum],
   ['Top plenum', 2, 'Pa', (m) => m.pressuresPa.topPlenum],
   ['Hose pocket', 2, 'Pa', (m) => m.pressuresPa.hosePocket],
   ['Peak flow divergence', 2, 's⁻¹', (m) => m.maxDivergence],
 ];
+const bottomFlowRow: NumericRow = [flowLabels.bottom, 1, 'CFM', (m) => m.flowsCfm.bottom ?? NaN];
+const aerodeckFlowRow: NumericRow = [flowLabels.aerodeck, 1, 'CFM', (m) => m.flowsCfm.aerodeck ?? NaN];
 
 const heatRows: NumericRow[] = [
   ['Heat input', 1, 'W', (m) => m.heatBalance.inputW],
@@ -66,8 +83,12 @@ const heatRows: NumericRow[] = [
 
 function formatNumericRows(columns: TelemetryColumn[], rows: NumericRow[], compare: boolean): DisplayRow[] {
   return rows.map(([label, precision, unit, read, lowerIsBetter]) => {
-    const values = columns.map(({ metrics }) => metrics ? read(metrics).toFixed(precision) : null);
-    const numeric = compare && lowerIsBetter ? values.map(Number) : [];
+    const values = columns.map(({ metrics }) => {
+      if (!metrics) return null;
+      const val = read(metrics);
+      return Number.isFinite(val) ? val.toFixed(precision) : null;
+    });
+    const numeric = compare && lowerIsBetter && values.every((v) => v !== null) ? values.map(Number) : [];
     const min = Math.min(...numeric);
     return {
       label,
@@ -102,12 +123,8 @@ function LiveTable({ title, columns, rows }: { title: string; columns: Telemetry
 }
 
 const ProfileTelemetryCard = memo(function ProfileTelemetryCard({
-  profileId, status, snapshot, stage, inputs,
-}: BenchmarkProfileTelemetry & { stage: BenchmarkStage | undefined; inputs: SimulationInputs }) {
-  const metrics = snapshot?.samples[0]?.metrics;
-  const current = metrics && stage
-    ? coolingPerformance(metrics, benchmarkStageEnvironment(inputs, stage).ambientC, { ...inputs.faults, ...stage.faults })
-    : null;
+  profileId, status, snapshot, metrics, stage, current, peerScores,
+}: TelemetryColumn & { stage: BenchmarkStage | undefined; current: LiveCooling | null; peerScores: number[] }) {
   const stageStatus = snapshot && stage
     ? `${stageLabel(stage)} · ${snapshot.stageElapsedSec.toFixed(0)}/${stage.seconds} s`
     : null;
@@ -127,10 +144,11 @@ const ProfileTelemetryCard = memo(function ProfileTelemetryCard({
       {metrics && current && (
         <>
           <dl>
-            <div><dt>Score</dt><dd>{current.score.toFixed(1)} / 100</dd></div>
+            <div><dt>Score</dt><dd title={`${current.score.toFixed(5)} / 100`}>{formatPreciseMetric(current.score, peerScores, 2, 5)} / 100</dd></div>
             <div><dt>Noise / Power</dt><dd>{current.noiseDba.toFixed(1)} dBA · {current.powerW.toFixed(1)} W</dd></div>
             <div><dt>Unfiltered dust</dt><dd className={metrics.diagnostics.unfilteredIntakeCfm >= 0.8 ? 'wb-warn-text' : undefined}>
               {metrics.diagnostics.unfilteredIntakeCfm.toFixed(1)} CFM · {metrics.diagnostics.dustIngressMgHr.toFixed(2)} mg/h
+              {metrics.diagnostics.unfilteredIntakeCfm >= 0.8 && <span className="wb-warn-tag">High</span>}
             </dd></div>
             <div><dt>Thermal target</dt><dd className={current.overTarget.length ? 'wb-disadvantage' : 'wb-advantage'}>
               <span className="wb-inline-status">
@@ -141,10 +159,11 @@ const ProfileTelemetryCard = memo(function ProfileTelemetryCard({
             </dd></div>
           </dl>
           <div className="wb-mini-bars" aria-label="Live sub-scores">
-            <div className="wb-mini-bar"><span>Thm</span><div className="wb-bar-track"><div className="wb-bar-fill" style={{ width: `${current.subScores.thermal}%`, background: 'var(--accent)' }} /></div></div>
-            <div className="wb-mini-bar"><span>Acu</span><div className="wb-bar-track"><div className="wb-bar-fill" style={{ width: `${current.subScores.acousticPower}%`, background: 'var(--ok)' }} /></div></div>
-            <div className="wb-mini-bar"><span>Air</span><div className="wb-bar-track"><div className="wb-bar-fill" style={{ width: `${current.subScores.airflowDust}%`, background: 'var(--warn)' }} /></div></div>
-            <div className="wb-mini-bar"><span>Stb</span><div className="wb-bar-track"><div className="wb-bar-fill" style={{ width: `${current.subScores.stability}%`, background: 'var(--profile-c)' }} /></div></div>
+            <div className="wb-mini-bar"><span>Thm</span><div className="wb-bar-track"><div className="wb-bar-fill" style={{ width: `${current.subScores.thermal}%`, background: '#ffffff' }} /></div></div>
+            <div className="wb-mini-bar"><span>Soak</span><div className="wb-bar-track"><div className="wb-bar-fill" style={{ width: `${current.subScores.heatSoak}%`, background: '#d4d4d4' }} /></div></div>
+            <div className="wb-mini-bar"><span>Acu</span><div className="wb-bar-track"><div className="wb-bar-fill" style={{ width: `${current.subScores.acousticPower}%`, background: '#e5e5e5' }} /></div></div>
+            <div className="wb-mini-bar"><span>Air</span><div className="wb-bar-track"><div className="wb-bar-fill" style={{ width: `${current.subScores.airflowDust}%`, background: '#a3a3a3' }} /></div></div>
+            <div className="wb-mini-bar"><span>Stb</span><div className="wb-bar-track"><div className="wb-bar-fill" style={{ width: `${current.subScores.stability}%`, background: '#737373' }} /></div></div>
           </div>
         </>
       )}
@@ -152,50 +171,81 @@ const ProfileTelemetryCard = memo(function ProfileTelemetryCard({
   );
 });
 
-export function BenchmarkLiveStats({ profiles, stages, inputs }: {
+export const BenchmarkLiveStats = memo(function BenchmarkLiveStats({ profiles, stages, inputs }: {
   profiles: BenchmarkProfileTelemetry[];
   stages: readonly BenchmarkStage[];
   inputs: SimulationInputs;
 }) {
-  const columns = profiles.map((profile) => ({ ...profile, metrics: profile.snapshot?.samples[0]?.metrics }));
+  const columns = profiles.map((profile) => {
+    const stage = profile.snapshot ? stages[profile.snapshot.stage] : undefined;
+    const metrics = profile.snapshot?.samples[0]?.metrics;
+    const current = metrics && stage
+      ? coolingPerformance(metrics, benchmarkStageEnvironment(inputs, stage).ambientC, { ...inputs.faults, ...stage.faults })
+      : null;
+    return { ...profile, metrics, stage, current };
+  });
   const reference = columns[0]?.snapshot;
   // Each worker can reach a different workload. Comparisons require the same workload and sample time.
   const compare = Boolean(reference && columns.length > 1 && columns.every(({ metrics, snapshot }) =>
     metrics && snapshot?.stage === reference.stage && snapshot.stageElapsedSec === reference.stageElapsedSec));
-  const fanRows = COOLING_BANKS.map(([key, label]) => ({
-    label,
-    values: columns.map(({ metrics }) => metrics ? `${Math.round(metrics.rpms[key])} RPM · ${metrics.duties[key].toFixed(0)}%` : '—'),
-  }));
+  const liveScores = columns.flatMap(({ current }) => current ? [current.score] : []);
+  const hasBottom = columns.some(({ metrics }) => metrics?.rpms.bottom !== undefined || metrics?.flowsCfm.bottom !== undefined);
+  const hasAerodeck = columns.some(({ metrics }) => metrics?.rpms.aerodeck !== undefined || metrics?.flowsCfm.aerodeck !== undefined);
+  const fanRows = [
+    ...COOLING_BANKS.filter(([key]) => key !== 'bottom' || hasBottom).map(([key, label]) => ({
+      label,
+      values: columns.map(({ metrics }) => {
+        if (!metrics) return '—';
+        const rpm = metrics.rpms[key];
+        const duty = metrics.duties[key];
+        return rpm !== undefined && duty !== undefined ? `${Math.round(rpm)} RPM · ${duty.toFixed(0)}%` : '—';
+      }),
+    })),
+    ...(hasAerodeck ? [{
+      label: 'Vertical AeroDeck',
+      values: columns.map(({ metrics }) => metrics?.rpms.aerodeck !== undefined
+        ? `${Math.round(metrics.rpms.aerodeck)} RPM · ${(metrics.duties.aerodeck ?? 0).toFixed(0)}%`
+        : '—'),
+    }] : []),
+  ];
+  const flowRows = [
+    ...(hasAerodeck ? [aerodeckFlowRow] : []),
+    ...(hasBottom ? [bottomFlowRow] : []),
+    ...baseFlowRows,
+  ];
 
   return (
     <section className="wb-benchmark-live" aria-labelledby="wb-benchmark-live-heading">
-      <h3 id="wb-benchmark-live-heading">Live profile telemetry</h3>
+      <h3 id="wb-benchmark-live-heading">Live telemetry</h3>
       <div className="wb-benchmark-ranks">
-        {profiles.map((profile) => (
+        {columns.map((column) => (
           <ProfileTelemetryCard
-            key={profile.profileId}
-            {...profile}
-            stage={profile.snapshot ? stages[profile.snapshot.stage] : undefined}
-            inputs={inputs}
+            key={column.profileId}
+            {...column}
+            peerScores={liveScores}
           />
         ))}
       </div>
       <h4>Component temperatures</h4>
       <LiveTable title="Live temperatures" columns={columns} rows={formatNumericRows(columns, temperatureRows, compare)} />
-      <h4>Fan and pump speeds</h4>
+      <h4>Fan &amp; pump speeds</h4>
       <LiveTable title="Live fan and pump speeds" columns={columns} rows={fanRows} />
-      <section className="wb-benchmark-stage">
-        <h4 className="wb-benchmark-stage-heading">Acoustics, dust &amp; thermal pockets</h4>
+      <details className="wb-setup-block wb-disclosure" style={{ marginTop: 10 }}>
+        <summary>Detailed CFD acoustics, airflow &amp; heat balance</summary>
+        <h4>Acoustics, dust &amp; thermal pockets</h4>
         <LiveTable title="Live acoustics and dust diagnostics" columns={columns} rows={formatNumericRows(columns, diagnosticRows, compare)} />
-      </section>
-      <section className="wb-benchmark-stage">
-        <h4 className="wb-benchmark-stage-heading">Airflow and pressure</h4>
+        <h4>Airflow &amp; pressure</h4>
         <LiveTable title="Live airflow and pressure" columns={columns} rows={formatNumericRows(columns, flowRows, compare)} />
-      </section>
-      <section className="wb-benchmark-stage">
-        <h4 className="wb-benchmark-stage-heading">Heat balance</h4>
+        <h4>Heat balance</h4>
         <LiveTable title="Live heat balance" columns={columns} rows={formatNumericRows(columns, heatRows, compare)} />
-      </section>
+      </details>
     </section>
   );
-}
+}, (previous, next) =>
+  previous.inputs === next.inputs && previous.stages === next.stages &&
+  previous.profiles.length === next.profiles.length &&
+  previous.profiles.every((profile, index) => {
+    const nextProfile = next.profiles[index];
+    return profile.profileId === nextProfile.profileId &&
+      profile.status === nextProfile.status && profile.snapshot === nextProfile.snapshot;
+  }));

@@ -1,7 +1,13 @@
-import { BOTTOM_FAN_CENTERS, BOTTOM_FAN_START_MM, BOTTOM_FAN_WIDTH_MM, CASE_FRONT_MM, CASE_X_SCALE, DESK_GAP_MM, HOSE_PATH, PSU_X_SHIFT_MM, RADIATOR_X_SHIFT_MM, Vec3, clamp, nearestFloorEdge } from '@/lib/caseGeometry';
 import {
-  ControlKey,
+  AERODECK_FAN_CENTERS, AERODECK_FAN_START_MM, AERODECK_ROOF_IO_Y, AERODECK_Y0, AERODECK_Y1,
+  BOTTOM_FAN_CENTERS, BOTTOM_FAN_START_MM, BOTTOM_FAN_WIDTH_MM, CASE_FRONT_MM, CASE_X_SCALE,
+  CaseLayoutId, DESK_GAP_MM, HOSE_PATH, PSU_X_SHIFT_MM, RADIATOR_X_SHIFT_MM,
+  VERTICAL_CASE_DEPTH_MM, VERTICAL_DESK_GAP_MM, VERTICAL_TABLE_Y_MM, Vec3, clamp, nearestFloorEdge, toHorizontalCoords,
+} from '@/lib/caseGeometry';
+import {
+  FanControlOutput,
   FanControlRuntime,
+  type ProfileDefinition,
   ProfileId,
   RPM_CALIBRATION,
   SensorReadings,
@@ -9,13 +15,18 @@ import {
   gpuCurveDuty,
   interpolateCurve,
 } from '@/lib/fanProfiles';
+import { CHASSIS_FAN_BANKS, ratedFanRpm, type ChassisFanBank, type FanHardwareOverrides, type RadiatorDirection } from '@/lib/fanHardware';
 import {
   AirflowSnapshot, CELL_AIR, CELL_AMBIENT, CELL_POROUS_GPU_FINS, CELL_POROUS_MESH, CELL_POROUS_RAD, CELL_SOLID,
-  GRID_DX, GRID_NX, GRID_NY, GRID_NZ, GRID_TOTAL, SliceAxis, SliceMetric, SliceTextureData, X_MIN_MM,
-  cellIndex, extractAirSlice, gridCellAt, isFluid, sampleAirScalar, sampleVelocity, slicePositionMm, uIndex, vIndex, wIndex,
+  GRID_DX, GRID_NX, GRID_NY, GRID_NZ, GRID_TOTAL, GridBounds, HORIZONTAL_GRID_BOUNDS,
+  MAX_GRID_TOTAL, SliceAxis, SliceMetric, SliceTextureData, VERTICAL_AERODECK_GRID_BOUNDS,
+  cellIndex, extractAirSlice, gridBoundsForLayout, gridCellAt, isFluid, sampleAirScalar, sampleVelocity,
+  uIndex, vIndex, wIndex,
 } from './airflowField';
+import { estimateCoolingPower } from './coolingComparison';
 import { PressureProjector } from './pressureProjector';
-import { AUXILIARY_DC_W, EMPTY_HEAT_BALANCE, HeatBalance, ThermalModel } from './thermalModel';
+import { AUXILIARY_DC_W, EMPTY_HEAT_BALANCE, IDLE_CPU_W, LIGHT_CPU_W, HeatBalance, ThermalModel } from './thermalModel';
+import type { GpuThermalSolver } from './gpuThermalSolver';
 
 export {
   CELL_AIR, CELL_AMBIENT, CELL_POROUS_GPU_FINS, CELL_POROUS_MESH, CELL_POROUS_RAD, CELL_SOLID,
@@ -23,14 +34,28 @@ export {
 } from './airflowField';
 export type { SliceAxis, SliceMetric, SliceTextureData } from './airflowField';
 
-const Y_MIN_MM = 0;
-const Z_MIN_MM = 0;
-
 const MMH2O_TO_PA = 9.80665;
 const M3S_TO_CFM = 2118.880003;
 const FACE_AREA = GRID_DX ** 2;
 const AIR_KINEMATIC_VISCOSITY = 1.55e-5;
 const CONTROLLER_INTERVAL = 1; // Fan Control PWM slew is per update.
+
+const MAX_U_LEN = Math.max(
+  (HORIZONTAL_GRID_BOUNDS.nx + 1) * HORIZONTAL_GRID_BOUNDS.ny * HORIZONTAL_GRID_BOUNDS.nz,
+  (VERTICAL_AERODECK_GRID_BOUNDS.nx + 1) * VERTICAL_AERODECK_GRID_BOUNDS.ny * VERTICAL_AERODECK_GRID_BOUNDS.nz,
+);
+const MAX_V_LEN = Math.max(
+  HORIZONTAL_GRID_BOUNDS.nx * (HORIZONTAL_GRID_BOUNDS.ny + 1) * HORIZONTAL_GRID_BOUNDS.nz,
+  VERTICAL_AERODECK_GRID_BOUNDS.nx * (VERTICAL_AERODECK_GRID_BOUNDS.ny + 1) * VERTICAL_AERODECK_GRID_BOUNDS.nz,
+);
+const MAX_W_LEN = Math.max(
+  HORIZONTAL_GRID_BOUNDS.nx * HORIZONTAL_GRID_BOUNDS.ny * (HORIZONTAL_GRID_BOUNDS.nz + 1),
+  VERTICAL_AERODECK_GRID_BOUNDS.nx * VERTICAL_AERODECK_GRID_BOUNDS.ny * (VERTICAL_AERODECK_GRID_BOUNDS.nz + 1),
+);
+const MAX_DESK_LEN = Math.max(
+  HORIZONTAL_GRID_BOUNDS.nx * HORIZONTAL_GRID_BOUNDS.nz,
+  VERTICAL_AERODECK_GRID_BOUNDS.nx * VERTICAL_AERODECK_GRID_BOUNDS.nz,
+);
 
 export type WorkloadPresetId =
   | 'idle' | 'light' | 'gpu' | 'cpu' | 'gaming' | 'gaming4k' | 'combined'
@@ -55,6 +80,7 @@ export interface SimulationFaults {
   stallTopFans: boolean;
   stallBottomFans: boolean;
   stallRadiatorFans?: boolean;
+  stallAerodeckFans?: boolean;
   stallPump?: boolean;
   burstActive: boolean;
 }
@@ -69,7 +95,15 @@ export interface SimulationInputs {
   faults: SimulationFaults;
 }
 
-type FanSpeeds = Record<ControlKey | 'gpu' | 'psu', number>;
+type FanSpeeds = {
+  radiator: number;
+  top: number;
+  bottom?: number;
+  pump: number;
+  gpu: number;
+  psu: number;
+  aerodeck?: number;
+};
 
 export interface CFDDiagnostics {
   noiseDba: number;
@@ -89,22 +123,39 @@ export interface CFDDiagnostics {
   gpuHotspotDeltaC: number;
   negativePressurePa: number;
   cfmPerWatt: number;
+  psuC: number;
+  gpuHeatsinkC: number;
+  caseShellTempC: number;
+  caseAirRiseC: number;
+  caseShellRiseC: number;
+  coolantRiseC: number;
+  psuRiseC: number;
+  soakRateCPerMin: number;
+  radAirAddedC: number;
+  gpuAirAddedC: number;
+  ssdAirAddedC: number;
+  dimmAirAddedC: number;
 }
 
 export interface CFDMetrics {
   simTimeSec: number;
+  caseLayout?: CaseLayoutId;
+  radiatorDirection?: RadiatorDirection;
+  fanHardware?: FanHardwareOverrides;
+  fansStoppedByPwm?: ChassisFanBank[];
   physicalTemps: Record<'cpu' | 'edge' | 'hotspot' | 'vram' | 'ssd' | 'dimm1' | 'dimm3', number>;
   reportedReadings: SensorReadings;
   coolantC: number;
-  duties: Record<ControlKey | 'gpu' | 'psu', number>;
-  rpms: Record<ControlKey | 'gpu' | 'psu', number>;
+  duties: FanSpeeds;
+  rpms: FanSpeeds;
   flowsCfm: {
     radiator: number;
     radiatorRear: number;
     radiatorMid: number;
     radiatorFront: number;
-    bottom: number;
+    bottom?: number;
     bottomBypass: number;
+    aerodeck?: number;
     top: number;
     topRear: number;
     topCenter: number;
@@ -133,15 +184,15 @@ export const WORKLOAD_PRESETS: Record<
 > = {
   idle: {
     label: 'Warm idle',
-    cpuWatts: 22,
+    cpuWatts: IDLE_CPU_W,
     gpuWatts: 18,
     note: 'Desktop idle with low CPU and GPU power.',
   },
   light: {
     label: 'Light desktop',
-    cpuWatts: 48,
+    cpuWatts: LIGHT_CPU_W,
     gpuWatts: 45,
-    note: 'Browser + light 3D/media bursts without waking slim top exhaust.',
+    note: 'Browsing, media playback, and light 3D work.',
   },
   gpu: {
     label: 'GPU compute',
@@ -215,7 +266,7 @@ export const DEFAULT_FAULTS: SimulationFaults = {
 };
 
 const INITIAL_INPUTS: SimulationInputs = {
-  profileId: 'alpha4', ambientC: 25, cpuWatts: 22, gpuWatts: 18, gpuZeroRpm: true,
+  profileId: 'alpha4', ambientC: 25, cpuWatts: IDLE_CPU_W, gpuWatts: 18, gpuZeroRpm: true,
   uncertainties: DEFAULT_UNCERTAINTIES, faults: DEFAULT_FAULTS,
 };
 
@@ -259,311 +310,513 @@ const FAN_CURVES = {
   radiator: { rpm: 2100, points: [[0, 4.15], [72.8, 0]], stoppedDrag: 30 },
   // Arctic's 3000 RPM P12 Pro Reverse P-Q curve, sampled from the manufacturer's plot.
   bottom: { rpm: 3000, points: [[0, 4.5], [20, 3.63], [32, 2.72], [43, 2.6], [55, 1.7], [65, 0.72], [73, 0]], stoppedDrag: 70 },
+  aerodeck: {
+    rpm: 3000,
+    points: [[0, 6.9], [10, 5.95], [20, 5], [30, 4.12], [40, 3.65], [45, 3.55], [50, 3.26], [55, 2.88], [60, 2.3], [70, 1.08], [77, 0]],
+    stoppedDrag: 70,
+  },
   top: { rpm: 2015, points: [[0, 1.73], [50, 0]], stoppedDrag: 170 },
   gpu: { rpm: 3843, points: [[0, 3.26], [35, 0]], stoppedDrag: 32 },
 } satisfies Record<string, { rpm: number; points: [number, number][]; stoppedDrag: number }>;
 
 type FanBank = keyof typeof FAN_CURVES;
-type BoundaryFace = { axis: 0 | 1 | 2; index: number; sign: number; x: number; y: number; z: number };
+type BoundaryFace = {
+  axis: 0 | 1 | 2;
+  index: number;
+  sign: number;
+  x: number;
+  y: number;
+  z: number;
+  cell: number;
+  filtered: boolean;
+  rearBleed: boolean;
+  frontBleed: boolean;
+};
+
+const NOISE_BANKS: ReadonlyArray<[key: keyof FanSpeeds, refRpm: number, refDba: number, slope: number, hasFilter: boolean]> = [
+  ['radiator', 2100, 38.5, 42, true],
+  ['top', 2015, 39.5, 40, false],
+  ['bottom', 3000, 44.5, 42, true],
+  ['aerodeck', 3000, 44.5, 42, true],
+  ['gpu', 3843, 43.0, 42, false],
+  ['pump', 3169, 25.5, 28, false],
+  ['psu', 3000, 37.0, 38, false],
+];
+
+interface BaseVoxelParams {
+  hoseObs: number;
+  filt: number;
+  floorFilter: number;
+  gpuRecirc: number;
+  meshPor: number;
+  dust: number;
+  isVertical: boolean;
+  hasBottom: boolean;
+  hasSideFilter: boolean;
+}
+
+/** Voxelizes a point inside the base B4-mATX chassis envelope in canonical horizontal coordinates. */
+function classifyBaseChassisCell(x: number, y: number, z: number, p: BaseVoxelParams) {
+  const radiatorX = x - RADIATOR_X_SHIFT_MM;
+  const { hoseObs, filt, floorFilter, gpuRecirc, meshPor, dust, isVertical, hasBottom } = p;
+
+  let type: number = CELL_AIR;
+  let dxDrag = 0.05;
+  let dyDrag = 0.05;
+  let dzDrag = 0.05;
+  let rsZone = -1;
+  let botZone = -1;
+  let topZone = -1;
+  let gpuZone = -1;
+
+  // Motherboard PCB & VRM/chipset/RAM solids (far side z = 0..12)
+  const inMoboPcb = x >= 14 && x <= 258 && y >= 27 && y <= 271 && z <= 12;
+  const inRearVrm = x >= 17 && x <= 46 && y >= 160 && y <= 261 && z <= 31;
+  const inTopVrm = x >= 58 && x <= 134 && y >= 235 && y <= 252 && z <= 28;
+  const inChipset = x >= 219 && x <= 245 && y >= 102 && y <= 127 && z <= 24;
+  const inRam = x >= 173 && x <= 205 && y >= 146 && y <= 239 && z >= 12 && z <= 42;
+  const inPumpBlock = x >= 102 && x <= 154 && y >= 184 && y <= 234 && z >= 12 && z <= 79;
+  const inPsuBox = x >= 344 + PSU_X_SHIFT_MM && x <= 409 + PSU_X_SHIFT_MM && y >= 166 && y <= 266 && z >= 5 && z <= 130;
+  const inFrontIoBezel = x >= 389 * CASE_X_SCALE && y >= 280;
+  const inRearIoShield = x >= 0 && x <= 10 && y >= 145 && y <= 266 && z >= 9 && z <= 44;
+  const inRearAcBezel = x >= 0 && x <= 10 && y >= 260 && z >= 124 && z <= 162;
+  const inRearBottomSill = x >= 0 && x <= 10 && y >= 31 && y <= 48 && z >= 25 && z <= 170;
+  const inTopTrayWall =
+    x >= 32 && x <= 288 && y >= 260 && y <= 283 && ((z >= 24 && z <= 34) || (z >= 153 && z <= 163));
+  const inGpuPcb = x >= 12 && x <= 237 && y >= 85 && y <= 96 && z >= 12 && z <= 143;
+  const inGpuTipSolid = x >= 286 && x <= 300 && y >= 50 && y <= 96 && z >= 12 && z <= 144;
+  const inGpuBackplateEdges =
+    x >= 237 && x <= 286 && y >= 88 && y <= 96 && (z < 38 || z > 121) && z >= 12 && z <= 144;
+
+  if (
+    inMoboPcb || inRearVrm || inTopVrm || inChipset || inRam || inPumpBlock || inPsuBox ||
+    inFrontIoBezel || inRearIoShield || inRearAcBezel || inRearBottomSill || inTopTrayWall ||
+    inGpuPcb || inGpuTipSolid || inGpuBackplateEdges
+  ) {
+    type = CELL_SOLID;
+  }
+
+  if (type === CELL_AIR) {
+    const hd = hoseMinDist(x, y, z);
+    const coreR = 5.5 + 3.2 * clamp(hoseObs, 0.3, 1.5);
+    const wakeR = 13 + 7 * hoseObs;
+    if (hd <= coreR) {
+      type = CELL_SOLID;
+    } else if (hd <= wakeR) {
+      const wakeFrac = (1 - (hd - coreR) / Math.max(2, wakeR - coreR)) * hoseObs;
+      dxDrag += 22 * wakeFrac;
+      dyDrag += 55 * wakeFrac;
+      dzDrag += 22 * wakeFrac;
+    }
+    if (x >= 45 && x <= 155 && y >= 175 && y <= 260 && z >= 45 && z <= 135) {
+      dyDrag += 42 * hoseObs;
+    }
+    if (x >= 306 && x <= 333 && y >= 155 && y <= 215 && z >= 80 && z <= 115) {
+      dxDrag += 6;
+      dyDrag += 9;
+      dzDrag += 6;
+    }
+  }
+
+  if (type === CELL_AIR && x >= 12 && x <= 300 && y >= 45 && y <= 88 && z >= 12 && z <= 144) {
+    type = CELL_POROUS_GPU_FINS;
+    const inScreenCutout = x >= 237 && x <= 286 && z >= 38 && z <= 121;
+    dxDrag = 75 * (1 + 0.35 * dust);
+    dyDrag = (inScreenCutout ? 12 : 30) * (1 + 0.55 * dust);
+    dzDrag = 6.5 * gpuRecirc * (1 + 0.55 * dust);
+    for (let g = 0; g < 3; g++) {
+      if (y <= 60 && Math.hypot(x - GPU_FAN_X[g], z - 78) <= GPU_FAN_R[g]) gpuZone = g;
+    }
+  }
+
+  if (type === CELL_AIR && radiatorX >= 12 && radiatorX <= 408 && y >= 127 && y <= 247 && z >= 130 && z < 160) {
+    type = CELL_POROUS_RAD;
+    dxDrag = 160 * (1 + 0.4 * dust);
+    dyDrag = 160 * (1 + 0.4 * dust);
+    dzDrag = 55 * (1 + 0.65 * dust);
+  }
+
+  if (type === CELL_AIR && z >= 157 && y >= 127 && y <= 247) {
+    for (let f = 0; f < 3; f++) {
+      if (Math.hypot(radiatorX - SIDE_FAN_X[f], y - 187) <= 58) rsZone = f;
+    }
+    if (z < 180 && radiatorX >= 12 && radiatorX <= 408 && rsZone < 0) {
+      type = CELL_SOLID;
+    } else if (z >= 180) {
+      type = CELL_POROUS_MESH;
+      const inExtFilter = p.hasSideFilter && x >= 30 && x <= 390 && y >= 127 && y <= 247;
+      dzDrag += inExtFilter ? 8.5 * filt + 2.5 / meshPor : 3.5 / meshPor;
+      dxDrag += 8;
+      dyDrag += 8;
+    }
+  }
+
+  if (type === CELL_AIR && y < 35 && z >= 35 && z <= 155) {
+    const slot = BOTTOM_FAN_CENTERS.findIndex((center) => x >= center - BOTTOM_FAN_WIDTH_MM / 2 && x < center + BOTTOM_FAN_WIDTH_MM / 2);
+    if (slot >= 0) {
+      if (hasBottom) {
+        if (Math.hypot(x - BOTTOM_FAN_CENTERS[slot], z - 95) <= 58) botZone = slot;
+        if (y >= 10 && y < 31 && botZone < 0) type = CELL_SOLID;
+      }
+      if (y < 10) {
+        type = CELL_POROUS_MESH;
+        const overFilter = x >= 8 * CASE_X_SCALE && x <= 412 * CASE_X_SCALE && z >= 20 && z <= 170;
+        // With Vertical AeroDeck mounted in front, the magnetic filter relocates onto the AeroDeck inlet face.
+        dyDrag += overFilter ? (isVertical ? 1.5 / meshPor : 4.8 * floorFilter + 1.5 / meshPor) : 0.8;
+      }
+    }
+  }
+  if (isVertical && type === CELL_AIR && y < 10 && x >= 8 * CASE_X_SCALE && x <= 412 * CASE_X_SCALE && z >= 20 && z <= 170) {
+    type = CELL_POROUS_MESH;
+    dyDrag += 1.5 / meshPor;
+  }
+
+  if (type === CELL_AIR && y >= 260 && x >= 32 && x <= 388) {
+    if (z >= 34 && z <= 154 && x <= 284) {
+      for (let f = 0; f < 2; f++) {
+        if (Math.hypot(x - TOP_FAN_X[f], z - 94) <= 58) topZone = f;
+      }
+      if (y >= 270 && y < 280 && topZone < 0) type = CELL_SOLID;
+    }
+    if (type === CELL_AIR && y >= 280) {
+      type = CELL_POROUS_MESH;
+      const overTopFans = x >= 36 && x <= 284 && z >= 34 && z <= 154;
+      dyDrag += overTopFans ? 2.0 / meshPor : 10.5 / meshPor;
+    }
+  }
+
+  if (type === CELL_AIR) {
+    if (x >= 0 && x < 10 && y >= 50 && y < 260) {
+      type = CELL_POROUS_MESH;
+      dxDrag += (y < 92 ? 16 : 6.5) / meshPor;
+    } else if (x >= CASE_FRONT_MM - 10) {
+      type = CELL_POROUS_MESH;
+      dxDrag += 4.2 / meshPor;
+    } else if (z < 10 || z >= 180) {
+      type = CELL_POROUS_MESH;
+      dzDrag += 4.8 / meshPor;
+    }
+  }
+
+  return { type, dxDrag, dyDrag, dzDrag, rsZone, botZone, topZone, gpuZone };
+}
+
+function maxAbs(arr: Float32Array): number {
+  let m = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const v = arr[i];
+    const av = v < 0 ? -v : v;
+    if (av > m) m = av;
+  }
+  return m;
+}
 
 export class B4CFDSolver {
-  readonly cellType = new Uint8Array(GRID_TOTAL);
-  readonly u = new Float32Array((GRID_NX + 1) * GRID_NY * GRID_NZ);
-  readonly v = new Float32Array(GRID_NX * (GRID_NY + 1) * GRID_NZ);
-  readonly w = new Float32Array(GRID_NX * GRID_NY * (GRID_NZ + 1));
-  private readonly uTmp = new Float32Array((GRID_NX + 1) * GRID_NY * GRID_NZ);
-  private readonly vTmp = new Float32Array(GRID_NX * (GRID_NY + 1) * GRID_NZ);
-  private readonly wTmp = new Float32Array(GRID_NX * GRID_NY * (GRID_NZ + 1));
+  private bounds: GridBounds = HORIZONTAL_GRID_BOUNDS;
+  cellType!: Uint8Array;
+  u!: Float32Array;
+  v!: Float32Array;
+  w!: Float32Array;
+  private readonly uTmp = new Float32Array(MAX_U_LEN);
+  private readonly vTmp = new Float32Array(MAX_V_LEN);
+  private readonly wTmp = new Float32Array(MAX_W_LEN);
 
-  readonly p = new Float32Array(GRID_TOTAL);
-  readonly div = new Float32Array(GRID_TOTAL);
-  readonly temp = new Float32Array(GRID_TOTAL);
+  p!: Float32Array;
+  div!: Float32Array;
+  temp!: Float32Array;
 
   // Anisotropic quadratic/linear cell drag factors (1/s equivalents at 1 m/s)
-  private readonly dragX = new Float32Array(GRID_TOTAL);
-  private readonly dragY = new Float32Array(GRID_TOTAL);
-  private readonly dragZ = new Float32Array(GRID_TOTAL);
-  private readonly rsZone = new Int8Array(GRID_TOTAL);
-  private readonly botZone = new Int8Array(GRID_TOTAL);
-  private readonly topZone = new Int8Array(GRID_TOTAL);
-  private readonly gpuZone = new Int8Array(GRID_TOTAL);
+  private readonly dragX = new Float32Array(MAX_GRID_TOTAL);
+  private readonly dragY = new Float32Array(MAX_GRID_TOTAL);
+  private readonly dragZ = new Float32Array(MAX_GRID_TOTAL);
+  private readonly rsZone = new Int8Array(MAX_GRID_TOTAL);
+  private readonly botZone = new Int8Array(MAX_GRID_TOTAL);
+  private readonly topZone = new Int8Array(MAX_GRID_TOTAL);
+  private readonly gpuZone = new Int8Array(MAX_GRID_TOTAL);
+  private readonly aerodeckZone = new Int8Array(MAX_GRID_TOTAL);
 
   // Exterior screen conductance for open boundary faces (0 = sealed, >0 = permeable to P_ext=0)
-  private readonly condX = new Float32Array((GRID_NX + 1) * GRID_NY * GRID_NZ);
-  private readonly condY = new Float32Array(GRID_NX * (GRID_NY + 1) * GRID_NZ);
-  private readonly deskGapDrag = new Float32Array(GRID_NX * GRID_NZ);
-  private readonly condZ = new Float32Array(GRID_NX * GRID_NY * (GRID_NZ + 1));
-  private readonly ambX = new Uint8Array((GRID_NX + 1) * GRID_NY * GRID_NZ);
-  private readonly ambY = new Uint8Array(GRID_NX * (GRID_NY + 1) * GRID_NZ);
-  private readonly ambZ = new Uint8Array(GRID_NX * GRID_NY * (GRID_NZ + 1));
+  private readonly condX = new Float32Array(MAX_U_LEN);
+  private readonly condY = new Float32Array(MAX_V_LEN);
+  private readonly deskGapDrag = new Float32Array(MAX_DESK_LEN);
+  private readonly condZ = new Float32Array(MAX_W_LEN);
+  private readonly ambX = new Uint8Array(MAX_U_LEN);
+  private readonly ambY = new Uint8Array(MAX_V_LEN);
+  private readonly ambZ = new Uint8Array(MAX_W_LEN);
 
   private readonly runtime = new FanControlRuntime();
   private readonly thermal = new ThermalModel();
   private readonly pressure = new PressureProjector();
   private cells = new Uint32Array(0);
   private openings: BoundaryFace[] = [];
-  private readonly fanFacesY = new Int8Array(this.v.length);
-  private readonly fanFacesZ = new Int8Array(this.w.length);
+  private readonly fanFacesX = new Int8Array(MAX_U_LEN);
+  private readonly fanFacesY = new Int8Array(MAX_V_LEN);
+  private readonly fanFacesZ = new Int8Array(MAX_W_LEN);
   private readonly fanDisks: { bank: FanBank; faces: number[] }[] = [
     ...Array.from({ length: 3 }, () => ({ bank: 'bottom' as const, faces: [] as number[] })),
     ...Array.from({ length: 2 }, () => ({ bank: 'top' as const, faces: [] as number[] })),
     ...Array.from({ length: 3 }, () => ({ bank: 'gpu' as const, faces: [] as number[] })),
     ...Array.from({ length: 3 }, () => ({ bank: 'radiator' as const, faces: [] as number[] })),
+    ...Array.from({ length: 3 }, () => ({ bank: 'aerodeck' as const, faces: [] as number[] })),
   ];
   private readonly fanPressure = new Float32Array(this.fanDisks.length);
   private readonly fanDrag = new Float32Array(this.fanDisks.length);
+
+  // Precompiled active face topology for momentum/drag updates
+  private ambUCount = 0;
+  private readonly ambUFi = new Uint32Array(MAX_U_LEN);
+  private readonly ambUDrag = new Float32Array(MAX_U_LEN);
+  private intUCount = 0;
+  private readonly intUFi = new Uint32Array(MAX_U_LEN);
+  private readonly intUYm = new Uint32Array(MAX_U_LEN);
+  private readonly intUYp = new Uint32Array(MAX_U_LEN);
+  private readonly intUZm = new Uint32Array(MAX_U_LEN);
+  private readonly intUZp = new Uint32Array(MAX_U_LEN);
+  private readonly intUVBase = new Uint32Array(MAX_U_LEN);
+  private readonly intUWBase = new Uint32Array(MAX_U_LEN);
+  private readonly intUDisk = new Int8Array(MAX_U_LEN);
+  private readonly intUDrag = new Float32Array(MAX_U_LEN);
+
+  private ambVCount = 0;
+  private readonly ambVFi = new Uint32Array(MAX_V_LEN);
+  private readonly ambVDrag = new Float32Array(MAX_V_LEN);
+  private readonly ambVDesk = new Float32Array(MAX_V_LEN);
+  private intVCount = 0;
+  private readonly intVFi = new Uint32Array(MAX_V_LEN);
+  private readonly intVXm = new Uint32Array(MAX_V_LEN);
+  private readonly intVXp = new Uint32Array(MAX_V_LEN);
+  private readonly intVZm = new Uint32Array(MAX_V_LEN);
+  private readonly intVZp = new Uint32Array(MAX_V_LEN);
+  private readonly intVUBase = new Uint32Array(MAX_V_LEN);
+  private readonly intVWBase = new Uint32Array(MAX_V_LEN);
+  private readonly intVCB = new Uint32Array(MAX_V_LEN);
+  private readonly intVDisk = new Int8Array(MAX_V_LEN);
+  private readonly intVDrag = new Float32Array(MAX_V_LEN);
+
+  private ambWCount = 0;
+  private readonly ambWFi = new Uint32Array(MAX_W_LEN);
+  private readonly ambWDrag = new Float32Array(MAX_W_LEN);
+  private intWCount = 0;
+  private readonly intWFi = new Uint32Array(MAX_W_LEN);
+  private readonly intWXm = new Uint32Array(MAX_W_LEN);
+  private readonly intWXp = new Uint32Array(MAX_W_LEN);
+  private readonly intWYm = new Uint32Array(MAX_W_LEN);
+  private readonly intWYp = new Uint32Array(MAX_W_LEN);
+  private readonly intWUBase = new Uint32Array(MAX_W_LEN);
+  private readonly intWVBase = new Uint32Array(MAX_W_LEN);
+  private readonly intWDisk = new Int8Array(MAX_W_LEN);
+  private readonly intWDrag = new Float32Array(MAX_W_LEN);
+
+  // Precompiled active cell/face subsets for snapshot diagnostics
+  private readonly cellFaceX = new Uint32Array(MAX_GRID_TOTAL);
+  private readonly cellFaceY = new Uint32Array(MAX_GRID_TOTAL);
+  private gpuPlenumCells = new Uint32Array(0);
+  private topPlenumCells = new Uint32Array(0);
+  private hosePocketCells = new Uint32Array(0);
+  private radRearFaces = new Uint32Array(0);
+  private radMidFaces = new Uint32Array(0);
+  private radFrontFaces = new Uint32Array(0);
+  private botOutletFaces = new Uint32Array(0);
+  private botBypassFaces = new Uint32Array(0);
+  private aerodeckOutletFaces = new Uint32Array(0);
+  private topRearFaces = new Uint32Array(0);
+  private topCenterFaces = new Uint32Array(0);
+  private gpuScreenFaces = new Uint32Array(0);
+  private gpuSideBackFaces = new Uint32Array(0);
+  private gpuSideFrontFaces = new Uint32Array(0);
+
   private lastGeometryKey = '';
   private simTime = 0;
   private controllerElapsed = 0;
+  private soakRateCPerMin = 0;
+  private lastMaxDiv = Infinity;
+  private lastMeanAirC = 25;
+  private flowSolvedGeometryKey = '';
+  private flowSolvedAmbientC = NaN;
+  private flowSolvedWorkloadKey = '';
+  private flowSolvedMeanAirC = NaN;
+  private flowSolvedRpms = { radiator: -1, top: -1, bottom: -1, aerodeck: -1, gpu: -1 };
+  private flowSettleTicks = 0;
   private gpuSpinning = false;
-  private controlProfile: ProfileId | null = null;
+  private profile!: ProfileDefinition;
   private controlFaultKey = '';
-  private commands: Record<ControlKey, number> = { radiator: 0, top: 0, bottom: 0, pump: 75 };
-  private duties: FanSpeeds = { ...this.commands, gpu: 0, psu: 0 };
+  private commands: FanControlOutput = { radiator: 0, top: 0, bottom: 0, pump: 75 };
+  private duties: FanSpeeds = { radiator: 0, top: 0, bottom: 0, pump: 75, gpu: 0, psu: 0 };
   private rpms: FanSpeeds = { ...this.duties };
   private heatBalance = EMPTY_HEAT_BALANCE;
-  private readonly field: AirflowSnapshot = {
-    ambientC: 25, cellType: this.cellType, u: this.u, v: this.v, w: this.w, p: this.p, temp: this.temp,
-    inlets: new Float32Array(0), roomVents: new Float32Array(0),
-  };
+  private field!: AirflowSnapshot;
   private lastMetrics!: CFDMetrics;
 
-  constructor(inputs?: SimulationInputs) {
+  constructor(inputs?: SimulationInputs, private readonly gpuThermal?: GpuThermalSolver) {
+    this.configureBounds('horizontal');
     this.reset(inputs?.ambientC ?? 25, inputs);
   }
 
-  private getGeometryKey(u: PhysicsUncertainties): string {
-    return [u.hoseObstruction, u.filterDrag, u.gpuRecirculation, u.meshPorosity,
-      u.floorFilterDrag ?? u.filterDrag, u.deskGapMm ?? DESK_GAP_MM, u.dustBuildup ?? 0].map((value) => value.toFixed(3)).join(':');
+  get gridBounds(): GridBounds {
+    return this.bounds;
+  }
+
+  private configureBounds(layout: CaseLayoutId) {
+    const next = gridBoundsForLayout(layout);
+    if (this.cellType && this.bounds.layout === next.layout) return;
+    this.bounds = next;
+    this.cellType = new Uint8Array(next.total);
+    this.u = new Float32Array((next.nx + 1) * next.ny * next.nz);
+    this.v = new Float32Array(next.nx * (next.ny + 1) * next.nz);
+    this.w = new Float32Array(next.nx * next.ny * (next.nz + 1));
+    this.p = new Float32Array(next.total);
+    this.div = new Float32Array(next.total);
+    this.temp = new Float32Array(next.total);
+    this.field = {
+      layout: next.layout,
+      nx: next.nx,
+      ny: next.ny,
+      nz: next.nz,
+      xMinMm: next.xMinMm,
+      yMinMm: next.yMinMm,
+      zMinMm: next.zMinMm,
+      ambientC: this.field?.ambientC ?? 25,
+      cellType: this.cellType,
+      u: this.u,
+      v: this.v,
+      w: this.w,
+      p: this.p,
+      temp: this.temp,
+      inlets: new Float32Array(0),
+      roomVents: new Float32Array(0),
+    };
+  }
+
+  private getGeometryKey(u: PhysicsUncertainties, layout: CaseLayoutId, hasBottom: boolean, hasSideFilter: boolean): string {
+    return [layout, hasBottom ? 1 : 0, hasSideFilter ? 1 : 0, u.hoseObstruction, u.filterDrag, u.gpuRecirculation, u.meshPorosity,
+      u.floorFilterDrag ?? u.filterDrag, u.deskGapMm ?? DESK_GAP_MM, u.dustBuildup ?? 0]
+      .map((value) => (typeof value === 'number' ? value.toFixed(3) : value)).join(':');
   }
 
   /**
-   * Voxelizes exact millimeter CAD coordinates from caseGeometry.ts into the 44x29x19 grid.
+   * Voxelizes exact millimeter CAD coordinates from caseGeometry.ts into the active grid bounds.
    */
   rebuildGeometry(unc: PhysicsUncertainties) {
-    const key = this.getGeometryKey(unc);
+    const layout: CaseLayoutId = this.profile?.caseLayout ?? 'horizontal';
+    const hasBottom = this.profile ? Boolean(this.profile.controls.bottom) : true;
+    const hasSideFilter = this.profile?.radiatorDirection !== 'exhaust';
+    this.configureBounds(layout);
+    const key = this.getGeometryKey(unc, layout, hasBottom, hasSideFilter);
     if (key === this.lastGeometryKey) return;
     this.lastGeometryKey = key;
 
+    const b = this.bounds;
+    const isVertical = layout === 'verticalAerodeck';
     const dust = clamp(unc.dustBuildup ?? 0, 0, 1);
     const hoseObs = clamp(unc.hoseObstruction, 0.25, 2.2);
     const filt = clamp(unc.filterDrag * (1 + 1.15 * dust), 0.25, 3.2);
     const floorFilter = clamp((unc.floorFilterDrag ?? unc.filterDrag) * (1 + 1.45 * dust), 0.25, 3.5);
-    const deskGap = clamp(unc.deskGapMm ?? DESK_GAP_MM, 3, 30) / 1000;
+    const baseGapMm = clamp(unc.deskGapMm ?? DESK_GAP_MM, 3, 30);
+    const deskGap = (isVertical ? VERTICAL_DESK_GAP_MM * (baseGapMm / DESK_GAP_MM) : baseGapMm) / 1000;
     const gpuRecirc = clamp(unc.gpuRecirculation, 0.2, 2.2);
     const meshPor = clamp(unc.meshPorosity * (1 - 0.32 * dust), 0.25, 2.0);
+    const baseParams: BaseVoxelParams = { hoseObs, filt, floorFilter, gpuRecirc, meshPor, dust, isVertical, hasBottom, hasSideFilter };
+    const adRoofY = AERODECK_ROOF_IO_Y;
 
-    for (let k = 0; k < GRID_NZ; k++) {
-      const z = Z_MIN_MM + (k + 0.5) * 10;
-      for (let j = 0; j < GRID_NY; j++) {
-        const y = Y_MIN_MM + (j + 0.5) * 10;
-        for (let i = 0; i < GRID_NX; i++) {
-          const xMm = X_MIN_MM + (i + 0.5) * 10;
-          const x = xMm;
-          const radiatorX = x - RADIATOR_X_SHIFT_MM;
-          const idx = cellIndex(i, j, k);
+    for (let k = 0; k < b.nz; k++) {
+      const z = b.zMinMm + (k + 0.5) * 10;
+      for (let j = 0; j < b.ny; j++) {
+        const y = b.yMinMm + (j + 0.5) * 10;
+        for (let i = 0; i < b.nx; i++) {
+          const x = b.xMinMm + (i + 0.5) * 10;
+          const idx = cellIndex(i, j, k, b.nx, b.ny);
 
           this.rsZone[idx] = -1;
           this.botZone[idx] = -1;
           this.topZone[idx] = -1;
           this.gpuZone[idx] = -1;
+          this.aerodeckZone[idx] = -1;
 
-          let type = CELL_AIR;
-          let dxDrag = 0.05;
-          let dyDrag = 0.05;
-          let dzDrag = 0.05;
-
-          const rearFanOverhang = xMm >= BOTTOM_FAN_START_MM && xMm < 0 && y < 35 && z >= 35 && z <= 155;
-          if ((xMm < 0 && !rearFanOverhang) || xMm >= CASE_FRONT_MM) {
-            type = CELL_AMBIENT;
+          if (!isVertical) {
+            const rearFanOverhang = x >= BOTTOM_FAN_START_MM && x < 0 && y < 35 && z >= 35 && z <= 155;
+            if ((x < 0 && !rearFanOverhang) || x >= CASE_FRONT_MM) {
+              this.cellType[idx] = CELL_AMBIENT;
+              this.dragX[idx] = 0.05;
+              this.dragY[idx] = 0.05;
+              this.dragZ[idx] = 0.05;
+              continue;
+            }
+            const res = classifyBaseChassisCell(x, y, z, baseParams);
+            this.cellType[idx] = res.type;
+            this.dragX[idx] = res.dxDrag;
+            this.dragY[idx] = res.dyDrag;
+            this.dragZ[idx] = res.dzDrag;
+            this.rsZone[idx] = res.rsZone;
+            this.botZone[idx] = res.botZone;
+            this.topZone[idx] = res.topZone;
+            this.gpuZone[idx] = res.gpuZone;
+            continue;
           }
 
-          if (type === CELL_AIR) {
-            // Motherboard PCB & VRM/chipset/RAM solids (far side k = 0,1,2)
-            const inMoboPcb = x >= 14 && x <= 258 && y >= 27 && y <= 271 && z <= 12;
-            const inRearVrm = x >= 17 && x <= 46 && y >= 160 && y <= 261 && z <= 31;
-            const inTopVrm = x >= 58 && x <= 134 && y >= 235 && y <= 252 && z <= 28;
-            const inChipset = x >= 219 && x <= 245 && y >= 102 && y <= 127 && z <= 24;
-            const inRam = x >= 173 && x <= 205 && y >= 146 && y <= 239 && z >= 12 && z <= 42;
-            const inPumpBlock = x >= 102 && x <= 154 && y >= 184 && y <= 234 && z >= 12 && z <= 79;
-            const inPsuBox = x >= 344 + PSU_X_SHIFT_MM && x <= 409 + PSU_X_SHIFT_MM && y >= 166 && y <= 266 && z >= 5 && z <= 130;
-            const inFrontIoBezel = x >= 389 * CASE_X_SCALE && y >= 280;
-            const inRearIoShield = x >= 0 && x <= 10 && y >= 145 && y <= 266 && z >= 9 && z <= 44;
-            const inRearAcBezel = x >= 0 && x <= 10 && y >= 260 && z >= 124 && z <= 162;
-            const inRearBottomSill = x >= 0 && x <= 10 && y >= 31 && y <= 48 && z >= 25 && z <= 170;
+          // Vertical AeroDeck layout: base chassis rotated 90° CCW + AeroDeck attached on +X.
+          const [xh, yh, zh] = toHorizontalCoords([x, y, z]);
+          const rearFanOverhang = hasBottom && xh >= BOTTOM_FAN_START_MM && xh < 0 && yh < 35 && z >= 35 && z <= 155;
+          const inMainCase = (x >= 0 && x < VERTICAL_CASE_DEPTH_MM && y >= 0 && y < CASE_FRONT_MM) || rearFanOverhang;
+          const inAerodeck = x >= VERTICAL_CASE_DEPTH_MM && x < 330 && y >= AERODECK_Y0 && y < AERODECK_Y1;
 
-            // Dropped top fan tray walls flanking [32..288] x [260..282] at z=27 and z=157
-            const inTopTrayWall =
-              x >= 32 && x <= 288 && y >= 260 && y <= 283 && ((z >= 24 && z <= 34) || (z >= 153 && z <= 163));
-
-            // GPU PCB blocks upward flow over x = 13..237 (leaves Screen Cooling cutout x = 237..286 open!)
-            const inGpuPcb = x >= 12 && x <= 237 && y >= 85 && y <= 96 && z >= 12 && z <= 143;
-            const inGpuTipSolid = x >= 286 && x <= 300 && y >= 50 && y <= 96 && z >= 12 && z <= 144;
-            const inGpuBackplateEdges =
-              x >= 237 &&
-              x <= 286 &&
-              y >= 88 &&
-              y <= 96 &&
-              (z < 38 || z > 121) &&
-              z >= 12 &&
-              z <= 144;
-
-            if (
-              inMoboPcb ||
-              inRearVrm ||
-              inTopVrm ||
-              inChipset ||
-              inRam ||
-              inPumpBlock ||
-              inPsuBox ||
-              inFrontIoBezel ||
-              inRearIoShield ||
-              inRearAcBezel ||
-              inRearBottomSill ||
-              inTopTrayWall ||
-              inGpuPcb ||
-              inGpuTipSolid ||
-              inGpuBackplateEdges
-            ) {
+          if (!inMainCase && !inAerodeck) {
+            this.cellType[idx] = CELL_AMBIENT;
+            this.dragX[idx] = 0.05;
+            this.dragY[idx] = 0.05;
+            this.dragZ[idx] = 0.05;
+          } else if (inAerodeck) {
+            let type: number = CELL_AIR;
+            let dxDrag = 0.05;
+            const dyDrag = 0.05;
+            const dzDrag = 0.05;
+            if (y < AERODECK_FAN_START_MM || y >= adRoofY || z < 10 || z >= 180) {
+              // Bottom rail, relocated roof I/O housing, and tempered glass side frames seal the shroud.
               type = CELL_SOLID;
-            }
-          }
-
-          // Vertically stacked left-exit (-X) S-fold hoses under rear top fan
-          if (type === CELL_AIR) {
-            const hd = hoseMinDist(x, y, z);
-            const coreR = 5.5 + 3.2 * clamp(hoseObs, 0.3, 1.5);
-            const wakeR = 13 + 7 * hoseObs;
-            if (hd <= coreR) {
-              type = CELL_SOLID;
-            } else if (hd <= wakeR) {
-              const wakeFrac = (1 - (hd - coreR) / Math.max(2, wakeR - coreR)) * hoseObs;
-              dxDrag += 22 * wakeFrac;
-              dyDrag += 55 * wakeFrac;
-              dzDrag += 22 * wakeFrac;
-            }
-            // Vertical separation wake directly beneath rear top slim fan (x = 45..155, y = 175..260, z = 45..135)
-            if (x >= 45 && x <= 155 && y >= 175 && y <= 260 && z >= 45 && z <= 135) {
-              dyDrag += 42 * hoseObs;
-            }
-
-            // Velcro ATX/EPS bundle on PSU left (x = 309..330, y = 160..215, z = 82..112)
-            if (x >= 306 && x <= 333 && y >= 155 && y <= 215 && z >= 80 && z <= 115) {
-              dxDrag += 6;
-              dyDrag += 9;
-              dzDrag += 6;
-            }
-          }
-
-          // GPU shroud, transverse heatsink fins & Screen Cooling cutout
-          if (type === CELL_AIR && x >= 12 && x <= 300 && y >= 45 && y <= 88 && z >= 12 && z <= 144) {
-            // Transverse YZ heatsink fins: low drag along Z, moderate Y (higher outside Screen Cooling), high X
-            type = CELL_POROUS_GPU_FINS;
-            const inScreenCutout = x >= 237 && x <= 286 && z >= 38 && z <= 121;
-            dxDrag = 75 * (1 + 0.35 * dust);
-            dyDrag = (inScreenCutout ? 12 : 30) * (1 + 0.55 * dust);
-            dzDrag = 6.5 * gpuRecirc * (1 + 0.55 * dust);
-
-            for (let g = 0; g < 3; g++) {
-              if (y <= 60 && Math.hypot(x - GPU_FAN_X[g], z - 78) <= GPU_FAN_R[g]) {
-                this.gpuZone[idx] = g;
-              }
-            }
-          }
-
-          // Side 360 radiator (20 FPI, x = 12..408, y = 127..247, z = 130..157)
-          if (type === CELL_AIR && radiatorX >= 12 && radiatorX <= 408 && y >= 127 && y <= 247 && z >= 130 && z < 160) {
-            type = CELL_POROUS_RAD;
-            // Tubular channels guide flow straight along -Z while resisting transverse slip
-            dxDrag = 160 * (1 + 0.4 * dust);
-            dyDrag = 160 * (1 + 0.4 * dust);
-            dzDrag = 55 * (1 + 0.65 * dust);
-          }
-
-          // 3x RS120 fan planes (z = 160..180) + external filter/mesh (k = 18 -> z = 180..190)
-          if (type === CELL_AIR && z >= 157 && y >= 127 && y <= 247) {
-            for (let f = 0; f < 3; f++) {
-              if (Math.hypot(radiatorX - SIDE_FAN_X[f], y - 187) <= 58) {
-                this.rsZone[idx] = f;
-              }
-            }
-            if (z < 180 && radiatorX >= 12 && radiatorX <= 408 && this.rsZone[idx] < 0) {
-              type = CELL_SOLID;
-            } else if (z >= 180) {
-              type = CELL_POROUS_MESH;
-              const inExtFilter = x >= 30 && x <= 390 && y >= 127 && y <= 247;
-              const filterK = inExtFilter ? 8.5 * filt + 2.5 / meshPor : 3.5 / meshPor;
-              dzDrag += filterK;
-              dxDrag += 8;
-              dyDrag += 8;
-            }
-          }
-
-          // Apply each square fan housing and its circular opening independently.
-          if (type === CELL_AIR && y < 35 && z >= 35 && z <= 155) {
-            const slot = BOTTOM_FAN_CENTERS.findIndex((center) => xMm >= center - BOTTOM_FAN_WIDTH_MM / 2 && xMm < center + BOTTOM_FAN_WIDTH_MM / 2);
-            if (slot >= 0) {
-              if (Math.hypot(xMm - BOTTOM_FAN_CENTERS[slot], z - 95) <= 58) this.botZone[idx] = slot;
-              if (y >= 10 && y < 31 && this.botZone[idx] < 0) type = CELL_SOLID;
-              else if (y < 10) {
+            } else {
+              const slot = AERODECK_FAN_CENTERS.findIndex((center) => y >= center - BOTTOM_FAN_WIDTH_MM / 2 && y < center + BOTTOM_FAN_WIDTH_MM / 2);
+              const inCircle = slot >= 0 && Math.hypot(y - AERODECK_FAN_CENTERS[slot], z - 95) <= 58;
+              if (x < 300) {
+                type = CELL_AIR;
+              } else if (x < 320) {
+                if (inCircle) this.aerodeckZone[idx] = slot;
+                else type = CELL_SOLID;
+              } else {
                 type = CELL_POROUS_MESH;
-                const overFilter = x >= 8 * CASE_X_SCALE && x <= 412 * CASE_X_SCALE && z >= 20 && z <= 170;
-                dyDrag += overFilter ? 4.8 * floorFilter + 1.5 / meshPor : 0.8;
+                if (inCircle) this.aerodeckZone[idx] = slot;
+                dxDrag += 4.8 * floorFilter + 1.5 / meshPor;
               }
             }
+            this.cellType[idx] = type;
+            this.dragX[idx] = dxDrag;
+            this.dragY[idx] = dyDrag;
+            this.dragZ[idx] = dzDrag;
+          } else {
+            const res = classifyBaseChassisCell(xh, yh, zh, baseParams);
+            this.cellType[idx] = res.type;
+            this.dragX[idx] = res.dyDrag;
+            this.dragY[idx] = res.dxDrag;
+            this.dragZ[idx] = res.dzDrag;
+            this.rsZone[idx] = res.rsZone;
+            this.botZone[idx] = res.botZone;
+            this.topZone[idx] = res.topZone;
+            this.gpuZone[idx] = res.gpuZone;
           }
-
-          // Top slim exhaust zone (x = 36..284, y = 260..290, z = 34..154) & roof mesh / steel deck
-          if (type === CELL_AIR && y >= 260 && x >= 32 && x <= 388) {
-            if (z >= 34 && z <= 154 && x <= 284) {
-              for (let f = 0; f < 2; f++) {
-                if (Math.hypot(x - TOP_FAN_X[f], z - 94) <= 58) {
-                  this.topZone[idx] = f;
-                }
-              }
-              if (y >= 270 && y < 280 && this.topZone[idx] < 0) {
-                type = CELL_SOLID;
-              }
-            }
-            if (type === CELL_AIR && y >= 280) {
-              type = CELL_POROUS_MESH;
-              const overTopFans = x >= 36 && x <= 284 && z >= 34 && z <= 154;
-              // Fan zone passes straight through roof mesh; outer steel deck has dual-layer resistance
-              dyDrag += overTopFans ? 2.0 / meshPor : 10.5 / meshPor;
-            }
-          }
-
-          // Passive mesh walls along boundaries (rear x=0, front x=415, far z=5, side z=185)
-          if (type === CELL_AIR) {
-            if (x >= 0 && x < 10 && y >= 50 && y < 260) {
-              type = CELL_POROUS_MESH;
-              const inGpuSlots = y < 92;
-              dxDrag += (inGpuSlots ? 16 : 6.5) / meshPor;
-            } else if (x >= CASE_FRONT_MM - 10) {
-              type = CELL_POROUS_MESH;
-              dxDrag += 4.2 / meshPor;
-            } else if (z < 10 || z >= 180) {
-              type = CELL_POROUS_MESH;
-              dzDrag += 4.8 / meshPor;
-            }
-          }
-
-          this.cellType[idx] = type;
-          this.dragX[idx] = dxDrag;
-          this.dragY[idx] = dyDrag;
-          this.dragZ[idx] = dzDrag;
         }
       }
     }
 
-    this.rebuildFaceMasks(meshPor, filt, floorFilter, deskGap, dust);
-    this.rebuildTopology();
+    this.rebuildFaceMasks(meshPor, filt, floorFilter, deskGap, dust, hasSideFilter);
+    this.rebuildTopology(hasSideFilter);
   }
 
-  private rebuildFaceMasks(meshPor: number, filt: number, floorFilter: number, deskGap: number, dust: number) {
+  private rebuildFaceMasks(meshPor: number, filt: number, floorFilter: number, deskGap: number, dust: number, hasSideFilter: boolean) {
+    const b = this.bounds;
+    const { nx, ny, nz, slab, xMinMm, yMinMm } = b;
+    const isVertical = b.layout === 'verticalAerodeck';
     const baseOpenCond = clamp(0.45 * meshPor, 0.12, 0.95);
     const radCond = 0.55 / (1 + 0.35 * dust);
     const gpuFinCond = 0.72 / (1 + 0.3 * dust);
+    const floorFilterDropVal = clamp(1 / (0.65 + 0.35 * floorFilter), 0.35, 1.1);
 
     const cellPermeability = (t: number): number => {
       if (t === CELL_SOLID || t === CELL_AMBIENT) return 0;
@@ -574,20 +827,24 @@ export class B4CFDSolver {
     };
 
     // X-faces
-    for (let k = 0; k < GRID_NZ; k++) {
-      for (let j = 0; j < GRID_NY; j++) {
-        for (let i = 0; i <= GRID_NX; i++) {
-          const fi = uIndex(i, j, k);
-          const left = i > 0 ? this.cellType[cellIndex(i - 1, j, k)] : CELL_AMBIENT;
-          const right = i < GRID_NX ? this.cellType[cellIndex(i, j, k)] : CELL_AMBIENT;
+    for (let k = 0; k < nz; k++) {
+      for (let j = 0; j < ny; j++) {
+        const y = yMinMm + (j + 0.5) * 10;
+        for (let i = 0; i <= nx; i++) {
+          const fi = uIndex(i, j, k, nx, ny);
+          const left = i > 0 ? this.cellType[cellIndex(i - 1, j, k, nx, ny)] : CELL_AMBIENT;
+          const right = i < nx ? this.cellType[cellIndex(i, j, k, nx, ny)] : CELL_AMBIENT;
           if (left === CELL_SOLID || right === CELL_SOLID || (left === CELL_AMBIENT && right === CELL_AMBIENT)) {
             this.condX[fi] = 0;
             this.ambX[fi] = 0;
           } else if (left === CELL_AMBIENT || right === CELL_AMBIENT) {
             const inner = left === CELL_AMBIENT ? right : left;
-            // Rear I/O slots (y = 50..92) have tighter opening than front mesh
-            const slotScale = i <= 2 && j >= 5 && j <= 9 ? 0.35 : 0.85;
-            this.condX[fi] = cellPermeability(inner) * baseOpenCond * slotScale;
+            if (isVertical && right === CELL_AMBIENT && i >= nx - 1 && y >= AERODECK_FAN_START_MM && y <= AERODECK_ROOF_IO_Y && k >= 1 && k <= 17) {
+              this.condX[fi] = cellPermeability(inner) * clamp(0.75 * meshPor, 0.25, 1.0) * floorFilterDropVal;
+            } else {
+              const slotScale = !isVertical && i <= 2 && j >= 5 && j <= 9 ? 0.35 : 0.85;
+              this.condX[fi] = cellPermeability(inner) * baseOpenCond * slotScale;
+            }
             this.ambX[fi] = left === CELL_AMBIENT ? 1 : 2;
           } else {
             this.condX[fi] = Math.min(cellPermeability(left), cellPermeability(right));
@@ -598,27 +855,33 @@ export class B4CFDSolver {
     }
 
     // Y-faces
-    for (let k = 0; k < GRID_NZ; k++) {
-      for (let j = 0; j <= GRID_NY; j++) {
-        for (let i = 0; i < GRID_NX; i++) {
-          const fi = vIndex(i, j, k);
-          const bot = j > 0 ? this.cellType[cellIndex(i, j - 1, k)] : CELL_AMBIENT;
-          const top = j < GRID_NY ? this.cellType[cellIndex(i, j, k)] : CELL_AMBIENT;
+    for (let k = 0; k < nz; k++) {
+      const z = (k + 0.5) * 10;
+      for (let j = 0; j <= ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const fi = vIndex(i, j, k, nx, ny);
+          const bot = j > 0 ? this.cellType[cellIndex(i, j - 1, k, nx, ny)] : CELL_AMBIENT;
+          const top = j < ny ? this.cellType[cellIndex(i, j, k, nx, ny)] : CELL_AMBIENT;
           if (bot === CELL_SOLID || top === CELL_SOLID || (bot === CELL_AMBIENT && top === CELL_AMBIENT)) {
             this.condY[fi] = 0;
             this.ambY[fi] = 0;
           } else if (bot === CELL_AMBIENT || top === CELL_AMBIENT) {
             const inner = bot === CELL_AMBIENT ? top : bot;
-            const floorFilterDrop = j === 0 && i >= 3 && i <= 42 ? clamp(1 / (0.65 + 0.35 * floorFilter), 0.35, 1.1) : 1.0;
-            this.condY[fi] = cellPermeability(inner) * clamp(0.75 * meshPor, 0.25, 1.0) * floorFilterDrop;
+            if (!isVertical) {
+              const floorDrop = j === 0 && i >= 3 && i <= 42 ? floorFilterDropVal : 1.0;
+              this.condY[fi] = cellPermeability(inner) * clamp(0.75 * meshPor, 0.25, 1.0) * floorDrop;
+            } else {
+              const slotScale = bot === CELL_AMBIENT && k >= 5 && k <= 9 ? 0.35 : 0.85;
+              this.condY[fi] = cellPermeability(inner) * baseOpenCond * slotScale;
+            }
             this.ambY[fi] = bot === CELL_AMBIENT ? 1 : 2;
-            if (j === 0) {
-              const x = X_MIN_MM + (i + 0.5) * 10;
-              const z = (k + 0.5) * 10;
-              const length = nearestFloorEdge(x, z).distanceMm / 1000;
-              // Parallel-plate viscous loss. Mean sideways speed grows with the
-              // tributary path length, approximately |vNormal| * length / (2 * gap).
-              this.deskGapDrag[i + GRID_NX * k] = 6 * AIR_KINEMATIC_VISCOSITY * length ** 2 / (GRID_DX * deskGap ** 3);
+            if (bot === CELL_AMBIENT) {
+              const x = xMinMm + (i + 0.5) * 10;
+              const maxX = isVertical ? VERTICAL_CASE_DEPTH_MM : CASE_FRONT_MM;
+              const length = nearestFloorEdge(x, z, maxX).distanceMm / 1000;
+              const faceYMm = yMinMm + j * 10;
+              const localGap = isVertical ? Math.max(deskGap, (faceYMm - VERTICAL_TABLE_Y_MM) / 1000) : deskGap;
+              this.deskGapDrag[i + nx * k] = 6 * AIR_KINEMATIC_VISCOSITY * length ** 2 / (GRID_DX * localGap ** 3);
             }
           } else {
             this.condY[fi] = Math.min(cellPermeability(bot), cellPermeability(top));
@@ -629,19 +892,22 @@ export class B4CFDSolver {
     }
 
     // Z-faces
-    for (let k = 0; k <= GRID_NZ; k++) {
-      for (let j = 0; j < GRID_NY; j++) {
-        for (let i = 0; i < GRID_NX; i++) {
-          const fi = wIndex(i, j, k);
-          const back = k > 0 ? this.cellType[cellIndex(i, j, k - 1)] : CELL_AMBIENT;
-          const front = k < GRID_NZ ? this.cellType[cellIndex(i, j, k)] : CELL_AMBIENT;
+    for (let k = 0; k <= nz; k++) {
+      for (let j = 0; j < ny; j++) {
+        const y = yMinMm + (j + 0.5) * 10;
+        for (let i = 0; i < nx; i++) {
+          const fi = wIndex(i, j, k, nx, ny);
+          const back = k > 0 ? this.cellType[cellIndex(i, j, k - 1, nx, ny)] : CELL_AMBIENT;
+          const front = k < nz ? this.cellType[cellIndex(i, j, k, nx, ny)] : CELL_AMBIENT;
           if (back === CELL_SOLID || front === CELL_SOLID || (back === CELL_AMBIENT && front === CELL_AMBIENT)) {
             this.condZ[fi] = 0;
             this.ambZ[fi] = 0;
           } else if (back === CELL_AMBIENT || front === CELL_AMBIENT) {
             const inner = back === CELL_AMBIENT ? front : back;
-            const x = X_MIN_MM + (i + 0.5) * 10 - RADIATOR_X_SHIFT_MM;
-            const isSideFilterArea = k === GRID_NZ && x >= 30 && x <= 390 && j >= 12 && j <= 24;
+            const x = xMinMm + (i + 0.5) * 10;
+            const [xh, yh] = isVertical ? toHorizontalCoords([x, y, 0]) : [x, y, 0];
+            const radX = xh - RADIATOR_X_SHIFT_MM;
+            const isSideFilterArea = hasSideFilter && k === nz && radX >= 30 && radX <= 390 && yh >= 127 && yh <= 247;
             const fDrop = isSideFilterArea ? clamp(1 / (0.6 + 0.45 * filt), 0.3, 1.1) : baseOpenCond;
             this.condZ[fi] = cellPermeability(inner) * fDrop;
             this.ambZ[fi] = back === CELL_AMBIENT ? 1 : 2;
@@ -654,38 +920,127 @@ export class B4CFDSolver {
     }
   }
 
-  private rebuildTopology() {
+  private rebuildTopology(hasSideFilter: boolean) {
+    const b = this.bounds;
+    const { nx, ny, nz, slab, xMinMm, yMinMm } = b;
+    const isVertical = b.layout === 'verticalAerodeck';
+    const hasBottom = this.profile ? Boolean(this.profile.controls.bottom) : true;
+    const uStrideY = nx + 1;
+    const uStrideZ = uStrideY * ny;
+    const vStrideZ = nx * (ny + 1);
+
     const cells: number[] = [];
     const openings: BoundaryFace[] = [];
-    this.fanFacesY.fill(-1);
-    this.fanFacesZ.fill(-1);
+    const gpuPlenum: number[] = [];
+    const topPlenum: number[] = [];
+    const hosePocket: number[] = [];
+    const radRear: number[] = [];
+    const radMid: number[] = [];
+    const radFront: number[] = [];
+    const botOutlet: number[] = [];
+    const botBypass: number[] = [];
+    const aerodeckOutlet: number[] = [];
+    const topRear: number[] = [];
+    const topCenter: number[] = [];
+    const gpuScreen: number[] = [];
+    const gpuSideBack: number[] = [];
+    const gpuSideFront: number[] = [];
+
+    this.fanFacesX.fill(-1, 0, this.u.length);
+    this.fanFacesY.fill(-1, 0, this.v.length);
+    this.fanFacesZ.fill(-1, 0, this.w.length);
     for (const disk of this.fanDisks) disk.faces.length = 0;
-    for (let k = 0; k < GRID_NZ; k++) {
+    for (let k = 0; k < nz; k++) {
       const z = (k + 0.5) * 10;
-      for (let j = 0; j < GRID_NY; j++) {
-        const y = (j + 0.5) * 10;
-        for (let i = 0; i < GRID_NX; i++) {
-          const x = X_MIN_MM + (i + 0.5) * 10;
-          const c = cellIndex(i, j, k);
-          if (!isFluid(this.cellType[c])) {
+      for (let j = 0; j < ny; j++) {
+        const y = yMinMm + (j + 0.5) * 10;
+        for (let i = 0; i < nx; i++) {
+          const x = xMinMm + (i + 0.5) * 10;
+          const [xh, yh] = isVertical ? toHorizontalCoords([x, y, z]) : [x, y, z];
+          const c = cellIndex(i, j, k, nx, ny);
+          const ct = this.cellType[c];
+          if (!isFluid(ct)) {
             this.p[c] = 0;
             this.div[c] = 0;
             this.temp[c] = this.field.ambientC;
             continue;
           }
+          const idx = cells.length;
           cells.push(c);
-          const left = uIndex(i, j, k), right = left + 1;
-          const bottom = vIndex(i, j, k), top = bottom + GRID_NX;
-          const back = wIndex(i, j, k), front = back + GRID_NX * GRID_NY;
-          if (this.ambX[left]) openings.push({ axis: 0, index: left, sign: -1, x: x - 4, y, z });
-          if (this.ambX[right]) openings.push({ axis: 0, index: right, sign: 1, x: x + 4, y, z });
-          if (this.ambY[bottom]) openings.push({ axis: 1, index: bottom, sign: -1, x, y: y - 4, z });
-          if (this.ambY[top]) openings.push({ axis: 1, index: top, sign: 1, x, y: y + 4, z });
-          if (this.ambZ[back]) openings.push({ axis: 2, index: back, sign: -1, x, y, z: z - 4 });
-          if (this.ambZ[front]) openings.push({ axis: 2, index: front, sign: 1, x, y, z: z + 4 });
+          const left = uIndex(i, j, k, nx, ny), right = left + 1;
+          const bottom = vIndex(i, j, k, nx, ny), top = bottom + nx;
+          const back = wIndex(i, j, k, nx, ny), front = back + slab;
+          this.cellFaceX[idx] = left;
+          this.cellFaceY[idx] = bottom;
 
-          if (j > 0 && this.condY[bottom] > 0 && !this.ambY[bottom]) {
-            const other = c - GRID_NX;
+          const pushOpening = (axis: 0 | 1 | 2, index: number, sign: number, ox: number, oy: number, oz: number) => {
+            const [oxh, oyh] = isVertical ? toHorizontalCoords([ox, oy, oz]) : [ox, oy, oz];
+            const isSideFilter = hasSideFilter && axis === 2 && sign > 0 && oz >= 180 && oxh >= 30 && oxh <= 390 && oyh >= 127 && oyh <= 247;
+            const isFloorFilter = !isVertical
+              ? (axis === 1 && sign < 0 && oy < 10 && ox >= 8 * CASE_X_SCALE && ox <= 412 * CASE_X_SCALE && oz >= 20 && oz <= 170)
+              : (axis === 0 && sign > 0 && ox >= 320 && oy >= AERODECK_FAN_START_MM && oy <= AERODECK_ROOF_IO_Y && oz >= 10 && oz <= 180);
+            openings.push({
+              axis,
+              index,
+              sign,
+              x: ox,
+              y: oy,
+              z: oz,
+              cell: c,
+              filtered: isSideFilter || isFloorFilter,
+              rearBleed: !isVertical ? (axis === 0 && sign < 0 && ox < 10) : (axis === 1 && sign < 0 && oy < 10),
+              frontBleed: !isVertical ? (axis === 0 && sign > 0 && ox >= CASE_FRONT_MM - 6) : (axis === 1 && sign > 0 && oy >= CASE_FRONT_MM - 6),
+            });
+          };
+          if (this.ambX[left]) pushOpening(0, left, -1, x - 4, y, z);
+          if (this.ambX[right]) pushOpening(0, right, 1, x + 4, y, z);
+          if (this.ambY[bottom]) pushOpening(1, bottom, -1, x, y - 4, z);
+          if (this.ambY[top]) pushOpening(1, top, 1, x, y + 4, z);
+          if (this.ambZ[back]) pushOpening(2, back, -1, x, y, z - 4);
+          if (this.ambZ[front]) pushOpening(2, front, 1, x, y, z + 4);
+
+          if (yh >= 15 && yh <= 48 && xh >= 15 && xh <= 295 && z >= 25 && z <= 145) gpuPlenum.push(c);
+          if (yh >= 245 && yh <= 270 && xh >= 35 && xh <= 280 && z >= 35 && z <= 150) topPlenum.push(c);
+          if (xh >= 40 && xh <= 145 && yh >= 170 && yh <= 245 && z >= 45 && z <= 125) hosePocket.push(c);
+
+          if (ct === CELL_POROUS_RAD && k === 13) {
+            if (xh < 150 + RADIATOR_X_SHIFT_MM) radRear.push(back);
+            else if (xh < 270 + RADIATOR_X_SHIFT_MM) radMid.push(back);
+            else radFront.push(back);
+          }
+          if (!isVertical) {
+            if (j === 3 && this.botZone[cellIndex(i, 2, k, nx, ny)] >= 0) {
+              botOutlet.push(bottom);
+              if (x >= 300) botBypass.push(bottom);
+            }
+            if (j === 28 && this.topZone[cellIndex(i, 27, k, nx, ny)] >= 0) {
+              if (x < 160) topRear.push(bottom);
+              else topCenter.push(bottom);
+            }
+            if (j === 9 && x >= 237 && x <= 286 && z >= 38 && z <= 121) gpuScreen.push(bottom);
+          } else {
+            if (hasBottom && i === 27 && this.botZone[cellIndex(28, j, k, nx, ny)] >= 0) {
+              botOutlet.push(right);
+              if (y >= 300) botBypass.push(right);
+            } else if (!hasBottom && i === 27 && y >= 300 && y < 345 && z >= 35 && z <= 155) {
+              botBypass.push(right);
+            }
+            if (i === 31 && this.aerodeckZone[cellIndex(32, j, k, nx, ny)] >= 0) {
+              aerodeckOutlet.push(right);
+            }
+            if (i === 3 && this.topZone[c] >= 0) {
+              if (y < 160) topRear.push(left);
+              else topCenter.push(left);
+            }
+            if (i === 21 && y >= 237 && y <= 286 && z >= 38 && z <= 121) gpuScreen.push(left);
+          }
+          if (ct === CELL_POROUS_GPU_FINS && yh >= 55 && yh <= 88 && xh >= 15 && xh <= 285) {
+            if (k === 13) gpuSideFront.push(front);
+            if (k === 1) gpuSideBack.push(back);
+          }
+
+          if (!isVertical && j > 0 && this.condY[bottom] > 0 && !this.ambY[bottom]) {
+            const other = c - nx;
             let disk = -1;
             if (j === 1 || j === 2) disk = Math.max(this.botZone[c], this.botZone[other]);
             else if (j === 27 || j === 28) {
@@ -699,9 +1054,27 @@ export class B4CFDSolver {
               this.fanFacesY[bottom] = disk;
               if (j === 2 || j === 28 || j === 5) this.fanDisks[disk].faces.push(bottom);
             }
+          } else if (isVertical && i > 0 && this.condX[left] > 0 && !this.ambX[left]) {
+            const other = c - 1;
+            let disk = -1;
+            if (i === 29 || i === 30) disk = Math.max(this.botZone[c], this.botZone[other]);
+            else if (i === 3 || i === 4) {
+              const zone = Math.max(this.topZone[c], this.topZone[other]);
+              if (zone >= 0) disk = 3 + zone;
+            } else if (i === 25 || i === 26) {
+              const zone = Math.max(this.gpuZone[c], this.gpuZone[other]);
+              if (zone >= 0) disk = 5 + zone;
+            } else if (i === 33 || i === 34) {
+              const zone = Math.max(this.aerodeckZone[c], this.aerodeckZone[other]);
+              if (zone >= 0) disk = 11 + zone;
+            }
+            if (disk >= 0) {
+              this.fanFacesX[left] = disk;
+              if (i === 29 || i === 3 || i === 25 || i === 33) this.fanDisks[disk].faces.push(left);
+            }
           }
           if ((k === 16 || k === 17) && this.condZ[back] > 0) {
-            const zone = Math.max(this.rsZone[c], this.rsZone[c - GRID_NX * GRID_NY]);
+            const zone = Math.max(this.rsZone[c], this.rsZone[c - slab]);
             if (zone >= 0) {
               const disk = 8 + zone;
               this.fanFacesZ[back] = disk;
@@ -713,8 +1086,133 @@ export class B4CFDSolver {
     }
     this.cells = Uint32Array.from(cells);
     this.openings = openings;
-    this.pressure.rebuild(this.cells, [this.condX, this.condY, this.condZ], [this.ambX, this.ambY, this.ambZ]);
+    this.gpuPlenumCells = Uint32Array.from(gpuPlenum);
+    this.topPlenumCells = Uint32Array.from(topPlenum);
+    this.hosePocketCells = Uint32Array.from(hosePocket);
+    this.radRearFaces = Uint32Array.from(radRear);
+    this.radMidFaces = Uint32Array.from(radMid);
+    this.radFrontFaces = Uint32Array.from(radFront);
+    this.botOutletFaces = Uint32Array.from(botOutlet);
+    this.botBypassFaces = Uint32Array.from(botBypass);
+    this.aerodeckOutletFaces = Uint32Array.from(aerodeckOutlet);
+    this.topRearFaces = Uint32Array.from(topRear);
+    this.topCenterFaces = Uint32Array.from(topCenter);
+    this.gpuScreenFaces = Uint32Array.from(gpuScreen);
+    this.gpuSideBackFaces = Uint32Array.from(gpuSideBack);
+    this.gpuSideFrontFaces = Uint32Array.from(gpuSideFront);
+
+    this.compileActiveFaces(nx, ny, nz, slab, uStrideY, uStrideZ, vStrideZ);
+    this.pressure.rebuild(
+      this.cells,
+      [this.condX.subarray(0, this.u.length), this.condY.subarray(0, this.v.length), this.condZ.subarray(0, this.w.length)],
+      [this.ambX.subarray(0, this.u.length), this.ambY.subarray(0, this.v.length), this.ambZ.subarray(0, this.w.length)],
+      nx,
+      ny,
+    );
     this.thermal.rebuild(this.field, this.cells);
+  }
+
+  private compileActiveFaces(nx: number, ny: number, nz: number, slab: number, uStrideY: number, uStrideZ: number, vStrideZ: number) {
+    let ambU = 0, intU = 0;
+    for (let k = 0; k < nz; k++) {
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i <= nx; i++) {
+          const fi = uIndex(i, j, k, nx, ny);
+          if (this.condX[fi] === 0) {
+            this.u[fi] = 0;
+            continue;
+          }
+          if (this.ambX[fi] !== 0) {
+            const inner = this.ambX[fi] === 1 ? cellIndex(i, j, k, nx, ny) : cellIndex(i - 1, j, k, nx, ny);
+            this.ambUFi[ambU] = fi;
+            this.ambUDrag[ambU] = Math.max(1.2, this.dragX[inner]);
+            ambU++;
+            continue;
+          }
+          const cL = cellIndex(i - 1, j, k, nx, ny);
+          this.intUFi[intU] = fi;
+          this.intUYm[intU] = j > 0 ? fi - uStrideY : fi;
+          this.intUYp[intU] = j < ny - 1 ? fi + uStrideY : fi;
+          this.intUZm[intU] = k > 0 ? fi - uStrideZ : fi;
+          this.intUZp[intU] = k < nz - 1 ? fi + uStrideZ : fi;
+          this.intUVBase[intU] = vIndex(i - 1, j, k, nx, ny);
+          this.intUWBase[intU] = wIndex(i - 1, j, k, nx, ny);
+          this.intUDisk[intU] = this.fanFacesX[fi];
+          this.intUDrag[intU] = 0.5 * (this.dragX[cL] + this.dragX[cL + 1]);
+          intU++;
+        }
+      }
+    }
+    this.ambUCount = ambU;
+    this.intUCount = intU;
+
+    let ambV = 0, intV = 0;
+    for (let k = 0; k < nz; k++) {
+      for (let j = 0; j <= ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const fi = vIndex(i, j, k, nx, ny);
+          if (this.condY[fi] === 0) {
+            this.v[fi] = 0;
+            continue;
+          }
+          if (this.ambY[fi] !== 0) {
+            const inner = this.ambY[fi] === 1 ? cellIndex(i, j, k, nx, ny) : cellIndex(i, j - 1, k, nx, ny);
+            this.ambVFi[ambV] = fi;
+            this.ambVDrag[ambV] = Math.max(1.2, this.dragY[inner]);
+            this.ambVDesk[ambV] = this.ambY[fi] === 1 ? this.deskGapDrag[i + nx * k] : 0;
+            ambV++;
+            continue;
+          }
+          const cB = cellIndex(i, j - 1, k, nx, ny);
+          this.intVFi[intV] = fi;
+          this.intVXm[intV] = i > 0 ? fi - 1 : fi;
+          this.intVXp[intV] = i < nx - 1 ? fi + 1 : fi;
+          this.intVZm[intV] = k > 0 ? fi - vStrideZ : fi;
+          this.intVZp[intV] = k < nz - 1 ? fi + vStrideZ : fi;
+          this.intVUBase[intV] = uIndex(i, j - 1, k, nx, ny);
+          this.intVWBase[intV] = wIndex(i, j - 1, k, nx, ny);
+          this.intVCB[intV] = cB;
+          this.intVDisk[intV] = this.fanFacesY[fi];
+          this.intVDrag[intV] = 0.5 * (this.dragY[cB] + this.dragY[cB + nx]);
+          intV++;
+        }
+      }
+    }
+    this.ambVCount = ambV;
+    this.intVCount = intV;
+
+    let ambW = 0, intW = 0;
+    for (let k = 0; k <= nz; k++) {
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const fi = wIndex(i, j, k, nx, ny);
+          if (this.condZ[fi] === 0) {
+            this.w[fi] = 0;
+            continue;
+          }
+          if (this.ambZ[fi] !== 0) {
+            const inner = this.ambZ[fi] === 1 ? cellIndex(i, j, k, nx, ny) : cellIndex(i, j, k - 1, nx, ny);
+            this.ambWFi[ambW] = fi;
+            this.ambWDrag[ambW] = Math.max(1.2, this.dragZ[inner]);
+            ambW++;
+            continue;
+          }
+          const cBack = cellIndex(i, j, k - 1, nx, ny);
+          this.intWFi[intW] = fi;
+          this.intWXm[intW] = i > 0 ? fi - 1 : fi;
+          this.intWXp[intW] = i < nx - 1 ? fi + 1 : fi;
+          this.intWYm[intW] = j > 0 ? fi - nx : fi;
+          this.intWYp[intW] = j < ny - 1 ? fi + nx : fi;
+          this.intWUBase[intW] = uIndex(i, j, k - 1, nx, ny);
+          this.intWVBase[intW] = vIndex(i, j, k - 1, nx, ny);
+          this.intWDisk[intW] = this.fanFacesZ[fi];
+          this.intWDrag[intW] = 0.5 * (this.dragZ[cBack] + this.dragZ[cBack + slab]);
+          intW++;
+        }
+      }
+    }
+    this.ambWCount = ambW;
+    this.intWCount = intW;
   }
 
   getFieldSnapshot(): AirflowSnapshot {
@@ -730,7 +1228,7 @@ export class B4CFDSolver {
         inlets.push(x, y, z, axis, cumulative);
       }
       if (Math.abs(speed) < 0.015) continue;
-      const cell = gridCellAt(x, y, z);
+      const cell = gridCellAt(x, y, z, this.bounds);
       cumulativeRoom += Math.abs(speed) * FACE_AREA;
       roomVents.push(x + (axis === 0 ? 2 * sign : 0), y + (axis === 1 ? 2 * sign : 0),
         z + (axis === 2 ? 2 * sign : 0), axis, sign, speed,
@@ -745,7 +1243,7 @@ export class B4CFDSolver {
   }
 
   sampleField(x: number, y: number, z: number) {
-    const c = gridCellAt(x, y, z);
+    const c = gridCellAt(x, y, z, this.bounds);
     const isAir = c >= 0 && isFluid(this.cellType[c]);
     const velocity = new Float32Array(3);
     if (isAir) sampleVelocity(this.field, x, y, z, velocity);
@@ -771,21 +1269,57 @@ export class B4CFDSolver {
     };
   }
 
+  private seriesFanMismatch(): { ratedRpmRatio: number; pressureMismatch: number } {
+    const adModel = this.profile.fanHardware?.aerodeck;
+    const botModel = this.profile.fanHardware?.bottom;
+    const adRatedRpm = adModel ? ratedFanRpm(adModel) : FAN_CURVES.aerodeck.rpm;
+    const botRatedRpm = botModel ? ratedFanRpm(botModel) : FAN_CURVES.bottom.rpm;
+    const adMaxH2o = adModel?.pressureByCfm[0]?.[1] ?? FAN_CURVES.aerodeck.points[0][1];
+    const botMaxH2o = botModel?.pressureByCfm[0]?.[1] ?? FAN_CURVES.bottom.points[0][1];
+    return {
+      ratedRpmRatio: Math.max(adRatedRpm, botRatedRpm) / Math.max(1, Math.min(adRatedRpm, botRatedRpm)),
+      pressureMismatch: Math.abs(adMaxH2o - botMaxH2o) / Math.max(1e-3, Math.max(adMaxH2o, botMaxH2o)),
+    };
+  }
+
   private updateFanPressure(density: number) {
+    const isVertical = this.bounds.layout === 'verticalAerodeck';
+    const adRpm = this.rpms.aerodeck ?? 0;
+    const botRpm = this.rpms.bottom ?? 0;
+    const seriesActive = isVertical && adRpm > 5 && botRpm > 5;
+    const { ratedRpmRatio, pressureMismatch } = seriesActive
+      ? this.seriesFanMismatch()
+      : { ratedRpmRatio: 1, pressureMismatch: 0 };
     this.fanDisks.forEach(({ bank, faces }, disk) => {
+      if (!faces.length) {
+        this.fanPressure[disk] = 0;
+        this.fanDrag[disk] = 0;
+        return;
+      }
       const config = FAN_CURVES[bank];
-      const ratio = this.rpms[bank] / config.rpm;
+      const model = bank === 'gpu' ? undefined : this.profile.fanHardware?.[bank];
+      const ratio = (this.rpms[bank] ?? 0) / (model ? ratedFanRpm(model) : config.rpm);
+      const points = model?.pressureByCfm ?? config.points;
       const side = bank === 'radiator';
-      const velocity = side ? this.w : this.v;
-      const sign = side ? -1 : 1;
+      const radExhaust = side && this.profile?.radiatorDirection === 'exhaust';
+      const velocity = side ? this.w : isVertical ? this.u : this.v;
+      const sign = radExhaust ? 1 : side || isVertical ? -1 : 1;
       let referenceCfm = 0;
       if (ratio > 0) {
         for (const f of faces) referenceCfm += sign * velocity[f];
         referenceCfm *= FACE_AREA * M3S_TO_CFM / ratio;
       }
+      let pressureScale = 1;
+      if (seriesActive && bank === 'bottom' && ratio > 0) {
+        const swirlFactor = clamp(1 - 0.14 * clamp(ratedRpmRatio - 1.15, 0, 0.5) - 0.06 * pressureMismatch, 0.88, 1);
+        const starveFactor = botRpm > adRpm
+          ? clamp(1 - 0.40 * (botRpm / Math.max(100, adRpm) - 1), 0.50, 1)
+          : 1;
+        pressureScale = swirlFactor * starveFactor;
+      }
       // Fan affinity laws, with the pressure jump distributed over two grid faces.
       this.fanPressure[disk] = ratio > 0
-        ? sign * MMH2O_TO_PA * interpolateCurve(config.points, Math.max(0, referenceCfm)) * ratio ** 2 * density / 1.2
+        ? sign * MMH2O_TO_PA * interpolateCurve(points, Math.max(0, referenceCfm)) * ratio ** 2 * density / 1.2 * pressureScale
         : 0;
       this.fanDrag[disk] = ratio > 0 ? 0 : config.stoppedDrag;
     });
@@ -793,169 +1327,137 @@ export class B4CFDSolver {
 
   private applyFanMomentumAndDrag(dt: number, density: number) {
     this.updateFanPressure(density);
+    const { nx, ny, slab } = this.bounds;
+    const uStrideY = nx + 1;
+    const uStrideZ = uStrideY * ny;
+    const vStrideZ = nx * (ny + 1);
     const fanAcceleration = dt / (density * 2 * GRID_DX);
     const buoyancy = 9.81 / (this.field.ambientC + 273.15);
     // Upwind momentum predictor followed by a pressure projection.
-    this.uTmp.set(this.u);
-    this.vTmp.set(this.v);
-    this.wTmp.set(this.w);
+    const u = this.u, v = this.v, w = this.w;
+    const uTmp = this.uTmp, vTmp = this.vTmp, wTmp = this.wTmp;
+    uTmp.set(u);
+    vTmp.set(v);
+    wTmp.set(w);
 
     const advection = dt / GRID_DX;
     const viscosity = AIR_KINEMATIC_VISCOSITY * dt / GRID_DX ** 2;
+    const fanPressure = this.fanPressure;
+    const fanDrag = this.fanDrag;
 
-    // Update U (X-faces, including ambient boundaries i=0, NX and rear x=0 vents)
-    for (let k = 0; k < GRID_NZ; k++) {
-      for (let j = 0; j < GRID_NY; j++) {
-        for (let i = 0; i <= GRID_NX; i++) {
-          const fi = uIndex(i, j, k);
-          if (this.condX[fi] === 0) {
-            this.u[fi] = 0;
-            continue;
-          }
-          if (this.ambX[fi] !== 0) {
-            const inner = this.ambX[fi] === 1 ? cellIndex(i, j, k) : cellIndex(i - 1, j, k);
-            const uOld = this.uTmp[fi];
-            const drag = Math.max(1.2, this.dragX[inner]);
-            this.u[fi] = uOld / (1 + dt * drag * (1 + 0.65 * Math.abs(uOld)));
-            continue;
-          }
-          const cL = cellIndex(i - 1, j, k);
-          const cR = cellIndex(i, j, k);
-          const uOld = this.uTmp[fi];
-          const vAvg =
-            0.25 *
-            (this.vTmp[vIndex(i - 1, j, k)] +
-              this.vTmp[vIndex(i, j, k)] +
-              this.vTmp[vIndex(i - 1, j + 1, k)] +
-              this.vTmp[vIndex(i, j + 1, k)]);
-          const wAvg =
-            0.25 *
-            (this.wTmp[wIndex(i - 1, j, k)] +
-              this.wTmp[wIndex(i, j, k)] +
-              this.wTmp[wIndex(i - 1, j, k + 1)] +
-              this.wTmp[wIndex(i, j, k + 1)]);
-
-          // Upwind advection
-          const xm = this.uTmp[uIndex(Math.max(0, i - 1), j, k)], xp = this.uTmp[uIndex(Math.min(GRID_NX, i + 1), j, k)];
-          const ym = this.uTmp[uIndex(i, Math.max(0, j - 1), k)], yp = this.uTmp[uIndex(i, Math.min(GRID_NY - 1, j + 1), k)];
-          const zm = this.uTmp[uIndex(i, j, Math.max(0, k - 1))], zp = this.uTmp[uIndex(i, j, Math.min(GRID_NZ - 1, k + 1))];
-          const uAdv = uOld
-            - advection * (upwind(uOld, xm, xp, uOld) + upwind(uOld, ym, yp, vAvg) + upwind(uOld, zm, zp, wAvg))
-            + viscosity * (xm + xp + ym + yp + zm + zp - 6 * uOld);
-          const drag = 0.5 * (this.dragX[cL] + this.dragX[cR]);
-          this.u[fi] = uAdv / (1 + dt * drag * (1 + 0.65 * Math.abs(uOld)));
-        }
+    // Update U (ambient boundaries + interior active X-faces)
+    const ambUCount = this.ambUCount, ambUFi = this.ambUFi, ambUDrag = this.ambUDrag;
+    for (let idx = 0; idx < ambUCount; idx++) {
+      const fi = ambUFi[idx];
+      const uOld = uTmp[fi];
+      u[fi] = uOld / (1 + dt * ambUDrag[idx] * (1 + 0.65 * (uOld < 0 ? -uOld : uOld)));
+    }
+    const intUCount = this.intUCount, intUFi = this.intUFi;
+    const intUYm = this.intUYm, intUYp = this.intUYp, intUZm = this.intUZm, intUZp = this.intUZp;
+    const intUVBase = this.intUVBase, intUWBase = this.intUWBase, intUDisk = this.intUDisk, intUDrag = this.intUDrag;
+    for (let idx = 0; idx < intUCount; idx++) {
+      const fi = intUFi[idx];
+      const uOld = uTmp[fi];
+      const vb = intUVBase[idx];
+      const wb = intUWBase[idx];
+      const vAvg = 0.25 * (vTmp[vb] + vTmp[vb + 1] + vTmp[vb + nx] + vTmp[vb + nx + 1]);
+      const wAvg = 0.25 * (wTmp[wb] + wTmp[wb + 1] + wTmp[wb + slab] + wTmp[wb + slab + 1]);
+      const xm = uTmp[fi - 1], xp = uTmp[fi + 1];
+      const ym = uTmp[intUYm[idx]], yp = uTmp[intUYp[idx]];
+      const zm = uTmp[intUZm[idx]], zp = uTmp[intUZp[idx]];
+      let uAdv = uOld
+        - advection * (upwind(uOld, xm, xp, uOld) + upwind(uOld, ym, yp, vAvg) + upwind(uOld, zm, zp, wAvg))
+        + viscosity * (xm + xp + ym + yp + zm + zp - 6 * uOld);
+      const disk = intUDisk[idx];
+      let drag = intUDrag[idx];
+      if (disk >= 0) {
+        drag += fanDrag[disk];
+        uAdv += fanAcceleration * fanPressure[disk];
       }
+      u[fi] = uAdv / (1 + dt * drag * (1 + 0.65 * (uOld < 0 ? -uOld : uOld)));
     }
 
-    // Update V (Y-faces: bottom, top and GPU fan disks and Boussinesq buoyancy).
-    for (let k = 0; k < GRID_NZ; k++) {
-      for (let j = 0; j <= GRID_NY; j++) {
-        for (let i = 0; i < GRID_NX; i++) {
-          const fi = vIndex(i, j, k);
-          if (this.condY[fi] === 0) {
-            this.v[fi] = 0;
-            continue;
-          }
-          if (this.ambY[fi] !== 0) {
-            const inner = this.ambY[fi] === 1 ? cellIndex(i, j, k) : cellIndex(i, j - 1, k);
-            const vOld = this.vTmp[fi];
-            const drag = Math.max(1.2, this.dragY[inner]);
-            const desk = j === 0 ? this.deskGapDrag[i + GRID_NX * k] : 0;
-            this.v[fi] = vOld / (1 + dt * (desk + drag * (1 + 0.65 * Math.abs(vOld))));
-            continue;
-          }
-          const cB = cellIndex(i, j - 1, k);
-          const cT = cellIndex(i, j, k);
-          const vOld = this.vTmp[fi];
-          const uAvg =
-            0.25 *
-            (this.uTmp[uIndex(i, j - 1, k)] +
-              this.uTmp[uIndex(i + 1, j - 1, k)] +
-              this.uTmp[uIndex(i, j, k)] +
-              this.uTmp[uIndex(i + 1, j, k)]);
-          const wAvg =
-            0.25 *
-            (this.wTmp[wIndex(i, j - 1, k)] +
-              this.wTmp[wIndex(i, j, k)] +
-              this.wTmp[wIndex(i, j - 1, k + 1)] +
-              this.wTmp[wIndex(i, j, k + 1)]);
-
-          const xm = this.vTmp[vIndex(Math.max(0, i - 1), j, k)], xp = this.vTmp[vIndex(Math.min(GRID_NX - 1, i + 1), j, k)];
-          const ym = this.vTmp[vIndex(i, Math.max(0, j - 1), k)], yp = this.vTmp[vIndex(i, Math.min(GRID_NY, j + 1), k)];
-          const zm = this.vTmp[vIndex(i, j, Math.max(0, k - 1))], zp = this.vTmp[vIndex(i, j, Math.min(GRID_NZ - 1, k + 1))];
-          let vAdv = vOld
-            - advection * (upwind(vOld, xm, xp, uAvg) + upwind(vOld, ym, yp, vOld) + upwind(vOld, zm, zp, wAvg))
-            + viscosity * (xm + xp + ym + yp + zm + zp - 6 * vOld);
-
-          const dT = 0.5 * (this.temp[cB] + this.temp[cT]) - this.field.ambientC;
-          vAdv += dt * buoyancy * dT;
-          const disk = this.fanFacesY[fi];
-          const drag = 0.5 * (this.dragY[cB] + this.dragY[cT]) + (disk >= 0 ? this.fanDrag[disk] : 0);
-          if (disk >= 0) vAdv += fanAcceleration * this.fanPressure[disk];
-          this.v[fi] = vAdv / (1 + dt * drag * (1 + 0.65 * Math.abs(vOld)));
-        }
+    // Update V (ambient boundaries + interior Y-faces with fan disks and Boussinesq buoyancy)
+    const ambVCount = this.ambVCount, ambVFi = this.ambVFi, ambVDrag = this.ambVDrag, ambVDesk = this.ambVDesk;
+    for (let idx = 0; idx < ambVCount; idx++) {
+      const fi = ambVFi[idx];
+      const vOld = vTmp[fi];
+      v[fi] = vOld / (1 + dt * (ambVDesk[idx] + ambVDrag[idx] * (1 + 0.65 * (vOld < 0 ? -vOld : vOld))));
+    }
+    const intVCount = this.intVCount, intVFi = this.intVFi;
+    const intVXm = this.intVXm, intVXp = this.intVXp, intVZm = this.intVZm, intVZp = this.intVZp;
+    const intVUBase = this.intVUBase, intVWBase = this.intVWBase;
+    const intVCB = this.intVCB, intVDisk = this.intVDisk, intVDrag = this.intVDrag;
+    const temp = this.temp;
+    const ambientC = this.field.ambientC;
+    const buoyDt = dt * buoyancy;
+    for (let idx = 0; idx < intVCount; idx++) {
+      const fi = intVFi[idx];
+      const vOld = vTmp[fi];
+      const ub = intVUBase[idx];
+      const wb = intVWBase[idx];
+      const uAvg = 0.25 * (uTmp[ub] + uTmp[ub + 1] + uTmp[ub + uStrideY] + uTmp[ub + uStrideY + 1]);
+      const wAvg = 0.25 * (wTmp[wb] + wTmp[wb + nx] + wTmp[wb + slab] + wTmp[wb + slab + nx]);
+      const xm = vTmp[intVXm[idx]], xp = vTmp[intVXp[idx]];
+      const ym = vTmp[fi - nx], yp = vTmp[fi + nx];
+      const zm = vTmp[intVZm[idx]], zp = vTmp[intVZp[idx]];
+      let vAdv = vOld
+        - advection * (upwind(vOld, xm, xp, uAvg) + upwind(vOld, ym, yp, vOld) + upwind(vOld, zm, zp, wAvg))
+        + viscosity * (xm + xp + ym + yp + zm + zp - 6 * vOld);
+      const cB = intVCB[idx];
+      vAdv += buoyDt * (0.5 * (temp[cB] + temp[cB + nx]) - ambientC);
+      const disk = intVDisk[idx];
+      let drag = intVDrag[idx];
+      if (disk >= 0) {
+        drag += fanDrag[disk];
+        vAdv += fanAcceleration * fanPressure[disk];
       }
+      v[fi] = vAdv / (1 + dt * drag * (1 + 0.65 * (vOld < 0 ? -vOld : vOld)));
     }
 
-    // Update W (Z-faces: Corsair RS120 side intake pushing -Z)
-    for (let k = 0; k <= GRID_NZ; k++) {
-      for (let j = 0; j < GRID_NY; j++) {
-        for (let i = 0; i < GRID_NX; i++) {
-          const fi = wIndex(i, j, k);
-          if (this.condZ[fi] === 0) {
-            this.w[fi] = 0;
-            continue;
-          }
-          if (this.ambZ[fi] !== 0) {
-            const inner = this.ambZ[fi] === 1 ? cellIndex(i, j, k) : cellIndex(i, j, k - 1);
-            const wOld = this.wTmp[fi];
-            const drag = Math.max(1.2, this.dragZ[inner]);
-            this.w[fi] = wOld / (1 + dt * drag * (1 + 0.65 * Math.abs(wOld)));
-            continue;
-          }
-          const cBack = cellIndex(i, j, k - 1);
-          const cFront = cellIndex(i, j, k);
-          const wOld = this.wTmp[fi];
-          const uAvg =
-            0.25 *
-            (this.uTmp[uIndex(i, j, k - 1)] +
-              this.uTmp[uIndex(i + 1, j, k - 1)] +
-              this.uTmp[uIndex(i, j, k)] +
-              this.uTmp[uIndex(i + 1, j, k)]);
-          const vAvg =
-            0.25 *
-            (this.vTmp[vIndex(i, j, k - 1)] +
-              this.vTmp[vIndex(i, j + 1, k - 1)] +
-              this.vTmp[vIndex(i, j, k)] +
-              this.vTmp[vIndex(i, j + 1, k)]);
-
-          const xm = this.wTmp[wIndex(Math.max(0, i - 1), j, k)], xp = this.wTmp[wIndex(Math.min(GRID_NX - 1, i + 1), j, k)];
-          const ym = this.wTmp[wIndex(i, Math.max(0, j - 1), k)], yp = this.wTmp[wIndex(i, Math.min(GRID_NY - 1, j + 1), k)];
-          const zm = this.wTmp[wIndex(i, j, Math.max(0, k - 1))], zp = this.wTmp[wIndex(i, j, Math.min(GRID_NZ, k + 1))];
-          let wAdv = wOld
-            - advection * (upwind(wOld, xm, xp, uAvg) + upwind(wOld, ym, yp, vAvg) + upwind(wOld, zm, zp, wOld))
-            + viscosity * (xm + xp + ym + yp + zm + zp - 6 * wOld);
-
-          const disk = this.fanFacesZ[fi];
-          const drag = 0.5 * (this.dragZ[cBack] + this.dragZ[cFront]) + (disk >= 0 ? this.fanDrag[disk] : 0);
-          if (disk >= 0) wAdv += fanAcceleration * this.fanPressure[disk];
-          this.w[fi] = wAdv / (1 + dt * drag * (1 + 0.65 * Math.abs(wOld)));
-        }
+    // Update W (ambient boundaries + interior Z-faces including RS120 radiator intake)
+    const ambWCount = this.ambWCount, ambWFi = this.ambWFi, ambWDrag = this.ambWDrag;
+    for (let idx = 0; idx < ambWCount; idx++) {
+      const fi = ambWFi[idx];
+      const wOld = wTmp[fi];
+      w[fi] = wOld / (1 + dt * ambWDrag[idx] * (1 + 0.65 * (wOld < 0 ? -wOld : wOld)));
+    }
+    const intWCount = this.intWCount, intWFi = this.intWFi;
+    const intWXm = this.intWXm, intWXp = this.intWXp, intWYm = this.intWYm, intWYp = this.intWYp;
+    const intWUBase = this.intWUBase, intWVBase = this.intWVBase;
+    const intWDisk = this.intWDisk, intWDrag = this.intWDrag;
+    for (let idx = 0; idx < intWCount; idx++) {
+      const fi = intWFi[idx];
+      const wOld = wTmp[fi];
+      const ub = intWUBase[idx];
+      const vb = intWVBase[idx];
+      const uAvg = 0.25 * (uTmp[ub] + uTmp[ub + 1] + uTmp[ub + uStrideZ] + uTmp[ub + uStrideZ + 1]);
+      const vAvg = 0.25 * (vTmp[vb] + vTmp[vb + nx] + vTmp[vb + vStrideZ] + vTmp[vb + vStrideZ + nx]);
+      const xm = wTmp[intWXm[idx]], xp = wTmp[intWXp[idx]];
+      const ym = wTmp[intWYm[idx]], yp = wTmp[intWYp[idx]];
+      const zm = wTmp[fi - slab], zp = wTmp[fi + slab];
+      let wAdv = wOld
+        - advection * (upwind(wOld, xm, xp, uAvg) + upwind(wOld, ym, yp, vAvg) + upwind(wOld, zm, zp, wOld))
+        + viscosity * (xm + xp + ym + yp + zm + zp - 6 * wOld);
+      const disk = intWDisk[idx];
+      let drag = intWDrag[idx];
+      if (disk >= 0) {
+        drag += fanDrag[disk];
+        wAdv += fanAcceleration * fanPressure[disk];
       }
+      w[fi] = wAdv / (1 + dt * drag * (1 + 0.65 * (wOld < 0 ? -wOld : wOld)));
     }
   }
 
   private relaxAirflow(density: number, passes: number) {
     for (let pass = 0; pass < passes; pass++) {
-      let maxU = 0, maxV = 0, maxW = 0;
-      for (let f = 0; f < this.u.length; f++) maxU = Math.max(maxU, Math.abs(this.u[f]));
-      for (let f = 0; f < this.v.length; f++) maxV = Math.max(maxV, Math.abs(this.v[f]));
-      for (let f = 0; f < this.w.length; f++) maxW = Math.max(maxW, Math.abs(this.w[f]));
-      const dt = Math.min(0.0035, 0.75 * GRID_DX / Math.max(0.01, maxU + maxV + maxW));
+      const dt = Math.min(0.0035, 0.75 * GRID_DX / Math.max(0.01, maxAbs(this.u) + maxAbs(this.v) + maxAbs(this.w)));
       this.applyFanMomentumAndDrag(dt, density);
       this.pressure.project(
-        this.field, this.cells, [this.condX, this.condY, this.condZ], [this.ambX, this.ambY, this.ambZ],
+        this.field,
+        this.cells,
+        [this.condX.subarray(0, this.u.length), this.condY.subarray(0, this.v.length), this.condZ.subarray(0, this.w.length)],
+        [this.ambX.subarray(0, this.u.length), this.ambY.subarray(0, this.v.length), this.ambZ.subarray(0, this.w.length)],
         density, dt, this.simTime === 0 && pass === 0 ? 100 : 60,
       );
     }
@@ -963,39 +1465,40 @@ export class B4CFDSolver {
 
   private computeNoiseDba(rpms: FanSpeeds, filterDrag: number, dust: number): number {
     const turb = 2.2 * dust + 1.2 * Math.max(0, filterDrag - 1);
-    const banks: Array<[rpm: number, refRpm: number, refDba: number, slope: number, hasFilter: boolean]> = [
-      [rpms.radiator, 2100, 38.5, 42, true],
-      [rpms.top, 2015, 39.5, 40, false],
-      [rpms.bottom, 3000, 44.5, 42, true],
-      [rpms.gpu, 3843, 43.0, 42, false],
-      [rpms.pump, 3169, 25.5, 28, false],
-      [rpms.psu, 3000, 37.0, 38, false],
-    ];
+    const hasSideFilter = this.profile?.radiatorDirection !== 'exhaust';
     let energy = 10 ** 1.8; // 18 dBA ambient room floor
-    for (const [rpm, refRpm, refDba, slope, hasFilter] of banks) {
+    let seriesEnergy = 0;
+    const adRpm = rpms.aerodeck ?? 0;
+    const botRpm = rpms.bottom ?? 0;
+    const seriesActive = this.bounds.layout === 'verticalAerodeck' && adRpm > 5 && botRpm > 5;
+    for (let i = 0; i < NOISE_BANKS.length; i++) {
+      const [key, refRpm, refDba, slope, hasFilter] = NOISE_BANKS[i];
+      const rpm = rpms[key] ?? 0;
       if (rpm <= 5) continue;
       const ratio = clamp(rpm / refRpm, 0.08, 1.5);
-      const spl = refDba + slope * Math.log10(ratio) + (hasFilter ? turb : 0.4 * turb);
-      energy += 10 ** (spl / 10);
+      const applyFilterTurb = hasFilter && (key !== 'radiator' || hasSideFilter);
+      const spl = refDba + slope * Math.log10(ratio) + (applyFilterTurb ? turb : 0.4 * turb);
+      const bankEnergy = 10 ** (spl / 10);
+      if (seriesActive && (key === 'aerodeck' || key === 'bottom')) {
+        seriesEnergy += bankEnergy;
+      } else {
+        energy += bankEnergy;
+      }
+    }
+    if (seriesActive && seriesEnergy > 0) {
+      const { ratedRpmRatio, pressureMismatch } = this.seriesFanMismatch();
+      const rpmGap = Math.abs(adRpm - botRpm);
+      const meanRpm = 0.5 * (adRpm + botRpm);
+      const speedScale = clamp((meanRpm - 400) / 1400, 0.25, 1);
+      const mismatchScale = clamp(0.35 + 1.3 * clamp(ratedRpmRatio - 1.0, 0, 0.5) + 0.35 * pressureMismatch, 0.35, 1.0);
+      const beatFactor = clamp(1 - rpmGap / 120, 0, 1) * (rpmGap >= 5 ? 1 : 0.35);
+      const beatPenaltyDb = 3.2 * mismatchScale * speedScale * beatFactor;
+      const chokePenaltyDb = botRpm > adRpm
+        ? clamp(((botRpm - adRpm) / Math.max(300, adRpm)) * 8, 0, 5.0)
+        : 0;
+      energy += seriesEnergy * 10 ** ((beatPenaltyDb + chokePenaltyDb) / 10);
     }
     return 10 * Math.log10(energy);
-  }
-
-  private computePowerW(rpms: FanSpeeds): number {
-    const banks: Array<[number, number, number]> = [
-      [rpms.radiator, 2100, 14.4],
-      [rpms.top, 2015, 6],
-      [rpms.bottom, 3000, 14.4],
-      [rpms.gpu, 3843, 9],
-      [rpms.pump, 3169, 5],
-      [rpms.psu, 3000, 3],
-    ];
-    let total = 0;
-    for (const [rpm, ref, watts] of banks) {
-      const r = Math.max(0, rpm / ref);
-      total += watts * (0.18 * r + 0.82 * r ** 3);
-    }
-    return total;
   }
 
   private computeMetricsSnapshot(inputs: SimulationInputs): CFDMetrics {
@@ -1007,8 +1510,11 @@ export class B4CFDSolver {
     let radRear = 0;
     let radMid = 0;
     let radFront = 0;
+    const { nx, slab, layout } = this.bounds;
+    const isVertical = layout === 'verticalAerodeck';
     let botTotal = 0;
     let botBypass = 0;
+    let aerodeckTotal = 0;
     let topRear = 0;
     let topCenter = 0;
     let gpuScreen = 0;
@@ -1023,141 +1529,183 @@ export class B4CFDSolver {
     let maxDiv = 0;
 
     let pSum = 0;
-    let pCount = 0;
-    let pGpuSum = 0;
-    let pGpuCnt = 0;
-    let pTopSum = 0;
-    let pTopCnt = 0;
-    let pHoseSum = 0;
-    let pHoseCnt = 0;
+    const cells = this.cells;
+    const cellCount = cells.length;
+    const cellFaceX = this.cellFaceX;
+    const cellFaceY = this.cellFaceY;
+    const u = this.u, v = this.v, w = this.w, p = this.p, div = this.div, temp = this.temp;
 
     let tSum = 0;
     let maxAirTempC = ambientC;
     let stagnantHotCount = 0;
-    let tHoseSum = 0;
-    let tHoseCnt = 0;
-    let tGpuSum = 0;
-    let tGpuCnt = 0;
+    const invDx = 1 / GRID_DX;
 
-    // 1. Exterior boundary mass balance across every ambient-adjacent face
-    for (let k = 0; k < GRID_NZ; k++) {
-      for (let j = 0; j < GRID_NY; j++) {
-        for (let i = 0; i < GRID_NX; i++) {
-          const idx = cellIndex(i, j, k);
-          const ct = this.cellType[idx];
-          if (ct === CELL_SOLID || ct === CELL_AMBIENT) continue;
-          const x = X_MIN_MM + (i + 0.5) * 10;
-          const y = Y_MIN_MM + (j + 0.5) * 10;
-          const z = Z_MIN_MM + (k + 0.5) * 10;
+    // 1. Interior fluid cell divergence, mean pressure/temperature, and stagnant hot pockets
+    for (let i = 0; i < cellCount; i++) {
+      const idx = cells[i];
+      const fx = cellFaceX[i];
+      const fy = cellFaceY[i];
+      const uL = u[fx], uR = u[fx + 1];
+      const vB = v[fy], vT = v[fy + nx];
+      const wBk = w[idx], wFr = w[idx + slab];
 
-          const uL = this.u[uIndex(i, j, k)];
-          const uR = this.u[uIndex(i + 1, j, k)];
-          const vB = this.v[vIndex(i, j, k)];
-          const vT = this.v[vIndex(i, j + 1, k)];
-          const wBk = this.w[wIndex(i, j, k)];
-          const wFr = this.w[wIndex(i, j, k + 1)];
+      const dVal = (uR - uL + vT - vB + wFr - wBk) * invDx;
+      div[idx] = dVal;
+      const ad = dVal < 0 ? -dVal : dVal;
+      if (ad > maxDiv) maxDiv = ad;
+      pSum += p[idx];
 
-          this.div[idx] = (uR - uL + vT - vB + wFr - wBk) / GRID_DX;
-          maxDiv = Math.max(maxDiv, Math.abs(this.div[idx]));
-          pSum += this.p[idx];
-          pCount++;
-
-          const tCell = this.temp[idx];
-          tSum += tCell;
-          if (tCell > maxAirTempC) maxAirTempC = tCell;
-          if (tCell - ambientC >= 10 && (uL + uR) ** 2 + (vB + vT) ** 2 + (wBk + wFr) ** 2 < 0.30 ** 2) {
-            stagnantHotCount++;
-          }
-
-          if (y >= 15 && y <= 48 && x >= 15 && x <= 295 && z >= 25 && z <= 145) {
-            pGpuSum += this.p[idx];
-            pGpuCnt++;
-            tGpuSum += tCell;
-            tGpuCnt++;
-          }
-          if (y >= 245 && y <= 270 && x >= 35 && x <= 280 && z >= 35 && z <= 150) {
-            pTopSum += this.p[idx];
-            pTopCnt++;
-          }
-          if (x >= 40 && x <= 145 && y >= 170 && y <= 245 && z >= 45 && z <= 125) {
-            pHoseSum += this.p[idx];
-            pHoseCnt++;
-            tHoseSum += tCell;
-            tHoseCnt++;
-          }
-
-          // Radiator outlet plane at k = 13 (w points -Z into case)
-          if (ct === CELL_POROUS_RAD && k === 13) {
-            const q = -wBk * faceArea;
-            if (q < 0) backflowM3s += -q;
-            if (x < 150 + RADIATOR_X_SHIFT_MM) radRear += q;
-            else if (x < 270 + RADIATOR_X_SHIFT_MM) radMid += q;
-            else radFront += q;
-          }
-
-          // Bottom fan outlet plane at j = 3 (y = 30 mm)
-          if (j === 3 && this.botZone[cellIndex(i, 2, k)] >= 0) {
-            const q = vB * faceArea;
-            if (q < 0) backflowM3s += -q;
-            botTotal += q;
-            if (x >= 300) botBypass += q;
-          }
-
-          // Top exhaust outlet plane at j = 28 (y = 280 mm)
-          if (j === 28 && this.topZone[cellIndex(i, 27, k)] >= 0) {
-            const q = vB * faceArea;
-            if (q < 0) backflowM3s += -q;
-            if (x < 160) topRear += q;
-            else topCenter += q;
-          }
-
-          // GPU Screen Cooling outlet at y = 90 mm (x = 237..286, z = 38..121).
-          if (j === 9 && x >= 237 && x <= 286 && z >= 38 && z <= 121) {
-            gpuScreen += Math.max(0, vB) * faceArea;
-          }
-
-          // GPU lateral fin discharge through the two faces of the porous fin bank.
-          if (ct === CELL_POROUS_GPU_FINS && y >= 55 && y <= 88 && x >= 15 && x <= 285) {
-            if (k === 13) gpuSide += Math.max(0, wFr) * faceArea;
-            if (k === 1) gpuSide += Math.max(0, -wBk) * faceArea;
-          }
-        }
+      const tCell = temp[idx];
+      tSum += tCell;
+      if (tCell > maxAirTempC) maxAirTempC = tCell;
+      if (tCell - ambientC >= 10) {
+        const sx = uL + uR, sy = vB + vT, sz = wBk + wFr;
+        if (sx * sx + sy * sy + sz * sz < 0.09) stagnantHotCount++;
       }
     }
 
-    const velocities = [this.u, this.v, this.w];
-    for (const { axis, index, sign, x, y, z } of this.openings) {
-      const q = sign * velocities[axis][index] * faceArea;
+    let pGpuSum = 0, tGpuSum = 0;
+    const gpuPlenum = this.gpuPlenumCells;
+    for (let i = 0; i < gpuPlenum.length; i++) {
+      const c = gpuPlenum[i];
+      pGpuSum += p[c];
+      tGpuSum += temp[c];
+    }
+    let pTopSum = 0;
+    const topPlenum = this.topPlenumCells;
+    for (let i = 0; i < topPlenum.length; i++) pTopSum += p[topPlenum[i]];
+    let pHoseSum = 0, tHoseSum = 0;
+    const hosePocket = this.hosePocketCells;
+    for (let i = 0; i < hosePocket.length; i++) {
+      const c = hosePocket[i];
+      pHoseSum += p[c];
+      tHoseSum += temp[c];
+    }
+
+    const radDir: RadiatorDirection = this.profile?.radiatorDirection ?? 'intake';
+    const radSign = radDir === 'exhaust' ? 1 : -1;
+    const radRearFaces = this.radRearFaces;
+    for (let i = 0; i < radRearFaces.length; i++) {
+      const q = radSign * w[radRearFaces[i]] * faceArea;
+      if (q < 0) backflowM3s -= q;
+      radRear += q;
+    }
+    const radMidFaces = this.radMidFaces;
+    for (let i = 0; i < radMidFaces.length; i++) {
+      const q = radSign * w[radMidFaces[i]] * faceArea;
+      if (q < 0) backflowM3s -= q;
+      radMid += q;
+    }
+    const radFrontFaces = this.radFrontFaces;
+    for (let i = 0; i < radFrontFaces.length; i++) {
+      const q = radSign * w[radFrontFaces[i]] * faceArea;
+      if (q < 0) backflowM3s -= q;
+      radFront += q;
+    }
+
+    const botOutletFaces = this.botOutletFaces;
+    for (let i = 0; i < botOutletFaces.length; i++) {
+      const f = botOutletFaces[i];
+      const q = (isVertical ? -u[f] : v[f]) * faceArea;
+      if (q < 0) backflowM3s -= q;
+      botTotal += q;
+    }
+    const botBypassFaces = this.botBypassFaces;
+    for (let i = 0; i < botBypassFaces.length; i++) {
+      const f = botBypassFaces[i];
+      botBypass += (isVertical ? -u[f] : v[f]) * faceArea;
+    }
+    const aerodeckOutletFaces = this.aerodeckOutletFaces;
+    for (let i = 0; i < aerodeckOutletFaces.length; i++) {
+      const q = -u[aerodeckOutletFaces[i]] * faceArea;
+      if (q < 0) backflowM3s -= q;
+      aerodeckTotal += q;
+    }
+
+    const topRearFaces = this.topRearFaces;
+    for (let i = 0; i < topRearFaces.length; i++) {
+      const f = topRearFaces[i];
+      const q = (isVertical ? -u[f] : v[f]) * faceArea;
+      if (q < 0) backflowM3s -= q;
+      topRear += q;
+    }
+    const topCenterFaces = this.topCenterFaces;
+    for (let i = 0; i < topCenterFaces.length; i++) {
+      const f = topCenterFaces[i];
+      const q = (isVertical ? -u[f] : v[f]) * faceArea;
+      if (q < 0) backflowM3s -= q;
+      topCenter += q;
+    }
+
+    const gpuScreenFaces = this.gpuScreenFaces;
+    for (let i = 0; i < gpuScreenFaces.length; i++) {
+      const f = gpuScreenFaces[i];
+      const vb = isVertical ? -u[f] : v[f];
+      if (vb > 0) gpuScreen += vb * faceArea;
+    }
+    const gpuSideFrontFaces = this.gpuSideFrontFaces;
+    for (let i = 0; i < gpuSideFrontFaces.length; i++) {
+      const wf = w[gpuSideFrontFaces[i]];
+      if (wf > 0) gpuSide += wf * faceArea;
+    }
+    const gpuSideBackFaces = this.gpuSideBackFaces;
+    for (let i = 0; i < gpuSideBackFaces.length; i++) {
+      const wb = -w[gpuSideBackFaces[i]];
+      if (wb > 0) gpuSide += wb * faceArea;
+    }
+
+    const openings = this.openings;
+    for (let i = 0; i < openings.length; i++) {
+      const op = openings[i];
+      const vel = op.axis === 0 ? u[op.index] : op.axis === 1 ? v[op.index] : w[op.index];
+      const q = op.sign * vel * faceArea;
       if (q > 0) netOut += q;
       else {
         const inQ = -q;
         netIn += inQ;
-        const isSideFilter = axis === 2 && sign > 0 && z >= 180 && x >= 30 && x <= 390 && y >= 127 && y <= 247;
-        const isFloorFilter = axis === 1 && sign < 0 && y < 10 && x >= 8 * CASE_X_SCALE && x <= 412 * CASE_X_SCALE && z >= 20 && z <= 170;
-        if (isSideFilter || isFloorFilter) filteredIn += inQ;
+        if (op.filtered) filteredIn += inQ;
         else unfilteredIn += inQ;
       }
-      if (axis === 0 && sign < 0 && x < 10) rearBleed += q;
-      if (axis === 0 && sign > 0 && x >= CASE_FRONT_MM - 6) frontBleed += q;
+      if (op.rearBleed) rearBleed += q;
+      if (op.frontBleed) frontBleed += q;
     }
 
     const radTotal = radRear + radMid + radFront;
     const topTotal = topRear + topCenter;
     const physicalTemps = this.thermal.temperatures();
-    const caseMean = pCount > 0 ? pSum / pCount : 0;
+    const caseMean = cellCount > 0 ? pSum / cellCount : 0;
     const filteredIntakeCfm = filteredIn * M3S_TO_CFM;
     const unfilteredIntakeCfm = unfilteredIn * M3S_TO_CFM;
     // Indoor PM (~35 ug/m^3 -> 0.0595 mg/hr per CFM); dust filters trap ~78%.
     const mgPerHrPerCfm = 0.0595;
     const filterLoadMgHr = filteredIntakeCfm * mgPerHrPerCfm * 0.78;
     const dustIngressMgHr = unfilteredIntakeCfm * mgPerHrPerCfm + filteredIntakeCfm * mgPerHrPerCfm * 0.22;
-    const powerW = this.computePowerW(rpms);
+    const fanHardware = this.profile.fanHardware;
+    const powerW = estimateCoolingPower(rpms, fanHardware);
+    const hasBottom = this.duties.bottom !== undefined;
+    const hasAerodeck = this.duties.aerodeck !== undefined || isVertical;
+    const fansStoppedByPwm = fanHardware && CHASSIS_FAN_BANKS.filter((bank) =>
+      fanHardware[bank] && this.commands[bank] !== undefined && (this.commands[bank] === 0 || (this.commands[bank] ?? 0) < fanHardware[bank].rpmByPwm[0][0]));
     const bottomCfm = botTotal * M3S_TO_CFM;
     const bypassCfm = botBypass * M3S_TO_CFM;
-    const activeCoolingCfm = Math.max(0, radTotal * M3S_TO_CFM) + Math.max(0, bottomCfm) + Math.max(0, topTotal * M3S_TO_CFM);
+    const aerodeckCfm = aerodeckTotal * M3S_TO_CFM;
+    const frontIntakeCfm = hasBottom ? bottomCfm : aerodeckCfm;
+    const activeCoolingCfm = Math.max(0, radTotal * M3S_TO_CFM) + Math.max(0, frontIntakeCfm) + Math.max(0, topTotal * M3S_TO_CFM);
+    const meanAirTempC = cellCount > 0 ? tSum / cellCount : ambientC;
+    this.lastMaxDiv = maxDiv;
+    this.lastMeanAirC = meanAirTempC;
+    const caseShellTempC = this.thermal.chassisC;
+    const airAdded = this.thermal.airWarmingAddedC(this.field, this.cells);
+    const pGpuCnt = gpuPlenum.length;
+    const pTopCnt = topPlenum.length;
+    const pHoseCnt = hosePocket.length;
 
     return {
       simTimeSec: this.simTime,
+      ...(isVertical ? { caseLayout: layout } : {}),
+      ...(radDir === 'exhaust' ? { radiatorDirection: radDir } : {}),
+      ...(fanHardware ? { fanHardware } : {}),
+      ...(fansStoppedByPwm?.length ? { fansStoppedByPwm } : {}),
       physicalTemps,
       reportedReadings: reported,
       coolantC: this.thermal.coolantC,
@@ -1168,8 +1716,9 @@ export class B4CFDSolver {
         radiatorRear: radRear * M3S_TO_CFM,
         radiatorMid: radMid * M3S_TO_CFM,
         radiatorFront: radFront * M3S_TO_CFM,
-        bottom: bottomCfm,
+        ...(hasBottom ? { bottom: bottomCfm } : {}),
         bottomBypass: bypassCfm,
+        ...(hasAerodeck ? { aerodeck: aerodeckCfm } : {}),
         top: topTotal * M3S_TO_CFM,
         topRear: topRear * M3S_TO_CFM,
         topCenter: topCenter * M3S_TO_CFM,
@@ -1197,16 +1746,28 @@ export class B4CFDSolver {
         dustIngressMgHr,
         filterLoadMgHr,
         backflowCfm: backflowM3s * M3S_TO_CFM,
-        bypassPct: bottomCfm > 0.5 ? clamp((Math.max(0, bypassCfm) / bottomCfm) * 100, 0, 100) : 0,
-        stagnantHotPct: pCount > 0 ? (stagnantHotCount / pCount) * 100 : 0,
-        meanAirTempC: pCount > 0 ? tSum / pCount : ambientC,
+        bypassPct: frontIntakeCfm > 0.5 ? clamp((Math.max(0, bypassCfm) / frontIntakeCfm) * 100, 0, 100) : 0,
+        stagnantHotPct: cellCount > 0 ? (stagnantHotCount / cellCount) * 100 : 0,
+        meanAirTempC,
         maxAirTempC,
-        hosePocketTempC: tHoseCnt > 0 ? tHoseSum / tHoseCnt : ambientC,
-        gpuIntakeTempC: tGpuCnt > 0 ? tGpuSum / tGpuCnt : ambientC,
+        hosePocketTempC: pHoseCnt > 0 ? tHoseSum / pHoseCnt : ambientC,
+        gpuIntakeTempC: pGpuCnt > 0 ? tGpuSum / pGpuCnt : ambientC,
         cpuCoolantDeltaC: physicalTemps.cpu - this.thermal.coolantC,
         gpuHotspotDeltaC: physicalTemps.hotspot - physicalTemps.edge,
         negativePressurePa: Math.max(0, -caseMean),
         cfmPerWatt: powerW > 0 ? activeCoolingCfm / powerW : 0,
+        psuC: this.thermal.psuC,
+        gpuHeatsinkC: this.thermal.gpuHeatsinkC,
+        caseShellTempC,
+        caseAirRiseC: meanAirTempC - ambientC,
+        caseShellRiseC: caseShellTempC - ambientC,
+        coolantRiseC: this.thermal.coolantC - ambientC,
+        psuRiseC: this.thermal.psuC - ambientC,
+        soakRateCPerMin: this.soakRateCPerMin,
+        radAirAddedC: airAdded.loop,
+        gpuAirAddedC: airAdded.gpu,
+        ssdAirAddedC: airAdded.ssd,
+        dimmAirAddedC: airAdded.dimm,
       },
     };
   }
@@ -1217,7 +1778,7 @@ export class B4CFDSolver {
   }
 
   private refreshFanCommands(inputs: SimulationInputs, dt: number, steady: boolean) {
-    this.commands = this.runtime.step(getProfile(inputs.profileId), this.getReportedReadings(inputs.faults), dt, steady, {
+    this.commands = this.runtime.step(this.profile, this.getReportedReadings(inputs.faults), dt, steady, {
       ambientC: inputs.ambientC,
       dustBuildup: inputs.uncertainties.dustBuildup,
     });
@@ -1230,7 +1791,15 @@ export class B4CFDSolver {
       faults.loseGpuHotspotOnly,
       faults.loseSsdSensor,
       faults.loseDimmSensor,
+      faults.stallAerodeckFans,
     ].map((flag) => Number(Boolean(flag))).join(':');
+  }
+
+  private chassisFanRpm(bank: ChassisFanBank): number {
+    const model = this.profile.fanHardware?.[bank];
+    const duty = this.duties[bank] ?? 0;
+    if (!model) return interpolateCurve(RPM_CALIBRATION[bank === 'aerodeck' ? 'bottom' : bank], duty);
+    return duty === 0 || duty < model.rpmByPwm[0][0] ? 0 : interpolateCurve(model.rpmByPwm, duty);
   }
 
   private updateActuators(inputs: SimulationInputs) {
@@ -1241,20 +1810,23 @@ export class B4CFDSolver {
     const systemDcW = this.effectiveCpuWatts(inputs) + inputs.gpuWatts + AUXILIARY_DC_W;
     const psu = systemDcW > 340 ? clamp(20 + (systemDcW - 340) / 510 * 80, 20, 100) : 0;
     const pumpDuty = inputs.faults.stallPump ? 0 : this.commands.pump;
+    const hasBottom = Boolean(this.profile.controls.bottom);
+    const hasAerodeck = this.commands.aerodeck !== undefined || this.bounds.layout === 'verticalAerodeck';
     this.duties = {
-      ...this.commands,
       radiator: inputs.faults.stallRadiatorFans ? 0 : this.commands.radiator,
       top: inputs.faults.stallTopFans ? 0 : this.commands.top,
-      bottom: inputs.faults.stallBottomFans ? 0 : this.commands.bottom,
+      ...(hasBottom ? { bottom: inputs.faults.stallBottomFans ? 0 : (this.commands.bottom ?? 0) } : {}),
+      ...(hasAerodeck ? { aerodeck: inputs.faults.stallAerodeckFans ? 0 : (this.commands.aerodeck ?? 0) } : {}),
       pump: pumpDuty,
       gpu,
       psu,
     };
     const d = this.duties;
     this.rpms = {
-      radiator: interpolateCurve(RPM_CALIBRATION.radiator, d.radiator),
-      top: interpolateCurve(RPM_CALIBRATION.top, d.top),
-      bottom: interpolateCurve(RPM_CALIBRATION.bottom, d.bottom),
+      radiator: this.chassisFanRpm('radiator'),
+      top: this.chassisFanRpm('top'),
+      ...(hasBottom ? { bottom: this.chassisFanRpm('bottom') } : {}),
+      ...(hasAerodeck ? { aerodeck: this.chassisFanRpm('aerodeck') } : {}),
       pump: inputs.faults.stallPump ? 0 : interpolateCurve(RPM_CALIBRATION.pump, d.pump),
       gpu: interpolateCurve(RPM_CALIBRATION.gpu, d.gpu),
       psu: psu > 0 ? 750 + 22.5 * psu : 0,
@@ -1270,14 +1842,59 @@ export class B4CFDSolver {
     dtSeconds = 0.25,
     options?: { steadyFan?: boolean; fluidSubsteps?: number; skipFlow?: boolean },
   ): CFDMetrics {
+    return this.stepSteps(inputs, dtSeconds, options).next().value as CFDMetrics;
+  }
+
+  stepAsync(
+    inputs: SimulationInputs,
+    dtSeconds = 0.25,
+    options?: { steadyFan?: boolean; fluidSubsteps?: number; skipFlow?: boolean },
+  ): Promise<CFDMetrics> {
+    return this.runAsyncSteps(this.stepSteps(inputs, dtSeconds, options, this.gpuThermal));
+  }
+
+  private async runAsyncSteps(steps: Generator<Promise<HeatBalance>, CFDMetrics, HeatBalance>): Promise<CFDMetrics> {
+    let step = steps.next();
+    while (!step.done) step = steps.next(await step.value);
+    return step.value;
+  }
+
+  private *stepSteps(
+    inputs: SimulationInputs,
+    dtSeconds: number,
+    options?: { steadyFan?: boolean; fluidSubsteps?: number; skipFlow?: boolean },
+    gpu?: GpuThermalSolver,
+  ): Generator<Promise<HeatBalance>, CFDMetrics, HeatBalance> {
     if (!(dtSeconds > 0) || !Number.isFinite(dtSeconds)) return this.lastMetrics;
     this.field.ambientC = inputs.ambientC;
     this.rebuildGeometry(inputs.uncertainties);
     const density = 101325 / (287.05 * (273.15 + inputs.ambientC));
-    if (this.controlProfile !== inputs.profileId) {
+    if (this.profile.id !== inputs.profileId) {
+      const nextProfile = getProfile(inputs.profileId);
+      const prevLayout = this.bounds.layout;
+      const nextLayout = nextProfile.caseLayout ?? 'horizontal';
+      const prevHasBottom = Boolean(this.profile.controls.bottom);
+      const nextHasBottom = Boolean(nextProfile.controls.bottom);
+      const prevRadDir = this.profile.radiatorDirection ?? 'intake';
+      const nextRadDir = nextProfile.radiatorDirection ?? 'intake';
       this.runtime.reset();
-      this.controlProfile = inputs.profileId;
+      this.profile = nextProfile;
+      if (prevLayout !== nextLayout || prevHasBottom !== nextHasBottom || prevRadDir !== nextRadDir) {
+        if (prevLayout !== nextLayout) {
+          this.configureBounds(nextLayout);
+          this.u.fill(0);
+          this.v.fill(0);
+          this.w.fill(0);
+          this.p.fill(0);
+          this.div.fill(0);
+          this.temp.fill(Number.isFinite(this.lastMeanAirC) ? this.lastMeanAirC : inputs.ambientC);
+        }
+        this.lastGeometryKey = '';
+        this.rebuildGeometry(inputs.uncertainties);
+        this.flowSolvedGeometryKey = '';
+      }
       this.refreshFanCommands(inputs, 0, true);
+      this.flowSolvedWorkloadKey = '';
     }
     const faultKey = this.getFaultKey(inputs.faults);
     const dust = clamp(inputs.uncertainties.dustBuildup ?? 0, 0, 1);
@@ -1294,20 +1911,81 @@ export class B4CFDSolver {
       this.updateActuators(inputs);
       const substeps = options?.fluidSubsteps ?? (this.simTime === 0 ? 10 : 4);
       if (!options?.skipFlow && substeps > 0 && !flowSolved) {
-        this.relaxAirflow(density, substeps);
-        this.thermal.markTransportDirty();
+        const workloadKey = `${this.effectiveCpuWatts(inputs)}:${inputs.gpuWatts}:${faultKey}`;
+        const rpmChanged =
+          Math.abs(this.rpms.radiator - this.flowSolvedRpms.radiator) > 0.5 ||
+          Math.abs(this.rpms.top - this.flowSolvedRpms.top) > 0.5 ||
+          Math.abs((this.rpms.bottom ?? 0) - this.flowSolvedRpms.bottom) > 0.5 ||
+          Math.abs((this.rpms.aerodeck ?? 0) - this.flowSolvedRpms.aerodeck) > 0.5 ||
+          Math.abs(this.rpms.gpu - this.flowSolvedRpms.gpu) > 0.5;
+        const tempChanged = Math.abs(this.lastMeanAirC - this.flowSolvedMeanAirC) >= 0.35;
+        const stateChanged =
+          this.simTime === 0 ||
+          this.flowSolvedGeometryKey !== this.lastGeometryKey ||
+          this.flowSolvedAmbientC !== inputs.ambientC ||
+          this.flowSolvedWorkloadKey !== workloadKey;
+
+        if (stateChanged || rpmChanged) this.flowSettleTicks = 2;
+        if (stateChanged || rpmChanged || tempChanged || this.flowSettleTicks > 0 || this.lastMaxDiv >= 1.5) {
+          const passes = stateChanged || rpmChanged ? substeps : Math.min(substeps, 2);
+          this.relaxAirflow(density, passes);
+          this.thermal.markTransportDirty();
+          this.flowSolvedGeometryKey = this.lastGeometryKey;
+          this.flowSolvedAmbientC = inputs.ambientC;
+          this.flowSolvedWorkloadKey = workloadKey;
+          this.flowSolvedMeanAirC = this.lastMeanAirC;
+          this.flowSolvedRpms.radiator = this.rpms.radiator;
+          this.flowSolvedRpms.top = this.rpms.top;
+          this.flowSolvedRpms.bottom = this.rpms.bottom ?? 0;
+          this.flowSolvedRpms.aerodeck = this.rpms.aerodeck ?? 0;
+          this.flowSolvedRpms.gpu = this.rpms.gpu;
+          if (this.flowSettleTicks > 0) this.flowSettleTicks--;
+        }
         flowSolved = true;
       }
-      this.heatBalance = this.thermal.advance(
+      const thermalArgs = [
         dt, this.field, this.cells, [this.ambX, this.ambY, this.ambZ], density,
         this.effectiveCpuWatts(inputs), inputs.gpuWatts, this.rpms.pump, this.rpms.psu, dust,
-      );
+      ] satisfies Parameters<ThermalModel['advance']>;
+      this.heatBalance = gpu?.available
+        ? yield this.thermal.advanceAsync(gpu, ...thermalArgs)
+        : this.thermal.advance(...thermalArgs);
+      const soakAlpha = 1 - Math.exp(-dt / 6);
+      this.soakRateCPerMin += soakAlpha * (this.thermal.lastSlowClimbCPerMin - this.soakRateCPerMin);
       this.controllerElapsed += dt;
       this.simTime += dt;
       remaining -= dt;
     }
     this.lastMetrics = this.computeMetricsSnapshot(inputs);
     return this.lastMetrics;
+  }
+
+  /** Advances multi-second thermal soak efficiently by pairing exact 0.5 s boundary solves with slow-mass extrapolation. */
+  stepThermalMacro(inputs: SimulationInputs, dtMacro = 10, fluidSubsteps = 0): CFDMetrics {
+    return this.macroSteps(inputs, dtMacro, fluidSubsteps).next().value as CFDMetrics;
+  }
+
+  stepThermalMacroAsync(inputs: SimulationInputs, dtMacro = 10, fluidSubsteps = 0): Promise<CFDMetrics> {
+    return this.runAsyncSteps(this.macroSteps(inputs, dtMacro, fluidSubsteps, this.gpuThermal));
+  }
+
+  private *macroSteps(
+    inputs: SimulationInputs, dtMacro: number, fluidSubsteps: number, gpu?: GpuThermalSolver,
+  ): Generator<Promise<HeatBalance>, CFDMetrics, HeatBalance> {
+    if (dtMacro <= 1.5 || !Number.isFinite(dtMacro)) return yield* this.stepSteps(inputs, dtMacro, { fluidSubsteps }, gpu);
+    const preDt = 0.5;
+    const postDt = 0.5;
+    const jump = dtMacro - preDt - postDt;
+    const before = this.thermal.snapshotNodes();
+    yield* this.stepSteps(inputs, preDt, { fluidSubsteps }, gpu);
+    this.thermal.extrapolateSlowSoak(before, preDt, jump, this.field, this.cells);
+    this.simTime += jump;
+    this.controllerElapsed += jump;
+    const result = yield* this.stepSteps(inputs, postDt, { fluidSubsteps: fluidSubsteps > 0 ? Math.min(2, fluidSubsteps) : 0 }, gpu);
+    const soakAlpha = 1 - Math.exp(-jump / 6);
+    this.soakRateCPerMin += soakAlpha * (this.thermal.lastSlowClimbCPerMin - this.soakRateCPerMin);
+    result.diagnostics.soakRateCPerMin = this.soakRateCPerMin;
+    return result;
   }
 
   /** Offline coarse soak with settled controller targets. */
@@ -1324,6 +2002,8 @@ export class B4CFDSolver {
 
   reset(ambientC = 25, inputs: SimulationInputs = { ...INITIAL_INPUTS, ambientC }) {
     this.runtime.reset();
+    this.profile = getProfile(inputs.profileId);
+    this.configureBounds(this.profile.caseLayout ?? 'horizontal');
     this.u.fill(0);
     this.v.fill(0);
     this.w.fill(0);
@@ -1331,11 +2011,20 @@ export class B4CFDSolver {
     this.div.fill(0);
     this.temp.fill(ambientC);
     this.field.ambientC = ambientC;
-    this.thermal.reset(ambientC);
+    this.thermal.reset(ambientC, inputs.cpuWatts);
+    this.lastGeometryKey = '';
     this.rebuildGeometry(inputs.uncertainties);
     this.simTime = 0;
     this.controllerElapsed = 0;
-    this.controlProfile = inputs.profileId;
+    this.soakRateCPerMin = 0;
+    this.lastMaxDiv = Infinity;
+    this.lastMeanAirC = ambientC;
+    this.flowSolvedGeometryKey = '';
+    this.flowSolvedAmbientC = NaN;
+    this.flowSolvedWorkloadKey = '';
+    this.flowSolvedMeanAirC = NaN;
+    this.flowSolvedRpms = { radiator: -1, top: -1, bottom: -1, aerodeck: -1, gpu: -1 };
+    this.flowSettleTicks = 0;
     this.controlFaultKey = this.getFaultKey(inputs.faults);
     this.gpuSpinning = false;
     this.heatBalance = EMPTY_HEAT_BALANCE;

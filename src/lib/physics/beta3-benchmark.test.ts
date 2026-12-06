@@ -88,12 +88,12 @@ describe('0.1.0-beta.3 control and CFD improvements', () => {
       const prev = burstSolver.getMetrics();
       const sample = burstSolver.step(inBurst ? burst : light, 0.25, { fluidSubsteps: 1 });
       if (s0 === 3 || s0 === 12) {
-        baselineRpm = prev.rpms.radiator + prev.rpms.top + prev.rpms.bottom;
+        baselineRpm = prev.rpms.radiator + prev.rpms.top + (prev.rpms.bottom ?? 0);
       }
       if ((s0 >= 3 && s0 < 8) || (s0 >= 12 && s0 < 17)) {
         maxBurstDelta = Math.max(
           maxBurstDelta,
-          sample.rpms.radiator + sample.rpms.top + sample.rpms.bottom - baselineRpm,
+          sample.rpms.radiator + sample.rpms.top + (sample.rpms.bottom ?? 0) - baselineRpm,
         );
       }
     }

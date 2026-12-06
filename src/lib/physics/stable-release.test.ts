@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { ADRENALIN_GPU_CURVE, FanControlRuntime, PROFILES, gpuCurveDuty } from '@/lib/fanProfiles';
+import { GET as listProfiles } from '@/app/api/profiles/route';
+import {
+  ADRENALIN_GPU_CURVE,
+  FanControlRuntime,
+  PROFILES,
+  getAdrenalinGpuCurve,
+  gpuCurveDuty,
+  interpolateCurve,
+  registerProfiles,
+  type ProfileDefinition,
+  type SensorKey,
+  type SensorReadings,
+} from '@/lib/fanProfiles';
 import {
   B4CFDSolver,
   DEFAULT_FAULTS,
@@ -15,6 +27,11 @@ const WARM_IDLE = {
   gpuZeroRpm: true,
   uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: 0 },
   faults: { ...DEFAULT_FAULTS },
+};
+
+const WARM_AERODECK_IDLE = {
+  ...WARM_IDLE,
+  ambientC: 32,
 };
 
 describe('1.0.0 Stable & 1.0.0-lite releases', () => {
@@ -62,9 +79,9 @@ describe('1.0.0 Stable & 1.0.0-lite releases', () => {
         const inBurst = (s0 >= 3 && s0 < 6) || (s0 >= 12 && s0 < 15);
         const prev = burstSolver.getMetrics();
         const sample = burstSolver.step(inBurst ? pulse : light, 0.25, { fluidSubsteps: 1 });
-        if (s0 === 3 || s0 === 12) baselineRpm = prev.rpms.radiator + prev.rpms.top + prev.rpms.bottom;
+        if (s0 === 3 || s0 === 12) baselineRpm = prev.rpms.radiator + prev.rpms.top + (prev.rpms.bottom ?? 0);
         if ((s0 >= 3 && s0 < 8) || (s0 >= 12 && s0 < 17)) {
-          maxBurstDelta = Math.max(maxBurstDelta, sample.rpms.radiator + sample.rpms.top + sample.rpms.bottom - baselineRpm);
+          maxBurstDelta = Math.max(maxBurstDelta, sample.rpms.radiator + sample.rpms.top + (sample.rpms.bottom ?? 0) - baselineRpm);
         }
       }
       expect(maxBurstDelta).toBeLessThan(150);
@@ -76,6 +93,498 @@ describe('1.0.0 Stable & 1.0.0-lite releases', () => {
       for (let t = 0; t < 25 * 2; t++) {
         const m = cdSolver.step(base, 0.5, { fluidSubsteps: 1 });
         if (coolingPerformance(m, 35, base.faults).issues.some((i) => i.id === 'idle-fallback-leak')) {
+          leakDetected = true;
+        }
+      }
+      expect(leakDetected).toBe(false);
+    },
+    30_000,
+  );
+});
+
+const ALL_SENSORS: SensorKey[] = ['cpu', 'edge', 'hotspot', 'vram', 'ssd', 'dimm1', 'dimm3'];
+
+describe('1.1.0-aerodeck & 1.1.0-lite-aerodeck stable releases', () => {
+  async function loadAerodeckProfiles() {
+    const { profiles } = (await (await listProfiles()).json()) as { profiles: ProfileDefinition[] };
+    registerProfiles(profiles);
+    return {
+      full: profiles.find((p) => p.id === 'stable110Aerodeck')!,
+      lite: profiles.find((p) => p.id === 'stable110LiteAerodeck')!,
+    };
+  }
+
+  it('keeps curves monotonic, preserves paired Adrenalin GPU curves, and passes all 128 telemetry-loss states', async () => {
+    const { full, lite } = await loadAerodeckProfiles();
+    expect(full.curves).toHaveLength(79);
+    expect(lite.curves).toHaveLength(45);
+    expect(getAdrenalinGpuCurve(full.id)).toEqual(ADRENALIN_GPU_CURVE.stable);
+    expect(getAdrenalinGpuCurve(lite.id)).toEqual(ADRENALIN_GPU_CURVE.stableLite);
+
+    const base: SensorReadings = { cpu: 55, edge: 45, hotspot: 48, vram: 50, ssd: 49, dimm1: 41, dimm3: 41 };
+    for (const profile of [full, lite]) {
+      for (const curve of profile.curves) {
+        if (curve.kind !== 'graph') continue;
+        let prev = -Infinity;
+        for (let t = 0; t <= 105; t += 1) {
+          const duty = interpolateCurve(curve.points, t);
+          expect(duty).toBeGreaterThanOrEqual(prev - 1e-9);
+          prev = duty;
+        }
+      }
+
+      for (let mask = 0; mask < 128; mask++) {
+        const readings: SensorReadings = { ...base };
+        ALL_SENSORS.forEach((sensor, bit) => {
+          if ((mask & (1 << bit)) !== 0) readings[sensor] = null;
+        });
+        const out = new FanControlRuntime().step(profile, readings, 1, true);
+        if (readings.cpu === null) {
+          expect(out.radiator).toBe(100);
+          expect(out.top).toBeGreaterThanOrEqual(60);
+          expect(out.pump).toBe(100);
+        }
+        if (readings.edge === null || readings.hotspot === null || readings.vram === null) {
+          expect(out.top).toBeGreaterThanOrEqual(48);
+          expect(out.bottom!).toBeGreaterThanOrEqual(48);
+          expect(out.aerodeck!).toBeGreaterThanOrEqual(48);
+        }
+        if (readings.ssd === null) {
+          expect(out.top).toBeGreaterThanOrEqual(47);
+          expect(out.bottom!).toBeGreaterThanOrEqual(28);
+          expect(out.aerodeck!).toBeGreaterThanOrEqual(28);
+        }
+        if (readings.dimm1 === null || readings.dimm3 === null) {
+          expect(out.top).toBeGreaterThanOrEqual(34);
+        }
+      }
+    }
+  });
+
+  it.each(['stable110Aerodeck', 'stable110LiteAerodeck'] as const)(
+    'rejects Stage 2 CPU micro-bursts at 32 C and avoids Stage 6 idle-fallback-leak (%s)',
+    async (profileId) => {
+      await loadAerodeckProfiles();
+      const base = { ...WARM_AERODECK_IDLE, profileId };
+      const burstSolver = new B4CFDSolver(base);
+      for (let t = 0; t < 15 * 2; t++) {
+        burstSolver.step(base, 0.5, { fluidSubsteps: 1 });
+      }
+      const light = { ...base, ...WORKLOAD_PRESETS.light };
+      const pulse = { ...light, faults: { ...light.faults, burstActive: true } };
+      let baselineRpm = 0;
+      let maxBurstDelta = 0;
+      for (let tick = 0; tick < 20 * 4; tick++) {
+        const s0 = tick * 0.25;
+        const inBurst = (s0 >= 3 && s0 < 6) || (s0 >= 12 && s0 < 15);
+        const prev = burstSolver.getMetrics();
+        const sample = burstSolver.step(inBurst ? pulse : light, 0.25, { fluidSubsteps: 1 });
+        if (s0 === 3 || s0 === 12) {
+          baselineRpm = prev.rpms.radiator + prev.rpms.top + (prev.rpms.bottom ?? 0) + (prev.rpms.aerodeck ?? 0);
+        }
+        if ((s0 >= 3 && s0 < 8) || (s0 >= 12 && s0 < 17)) {
+          maxBurstDelta = Math.max(
+            maxBurstDelta,
+            sample.rpms.radiator + sample.rpms.top + (sample.rpms.bottom ?? 0) + (sample.rpms.aerodeck ?? 0) - baselineRpm,
+          );
+        }
+      }
+      expect(maxBurstDelta).toBeLessThan(150);
+
+      const combined = { ...base, ...WORKLOAD_PRESETS.combined };
+      const cdSolver = new B4CFDSolver(combined);
+      for (let t = 0; t < 35; t++) cdSolver.step(combined, 1, { fluidSubsteps: 1 });
+      let leakDetected = false;
+      for (let t = 0; t < 25 * 2; t++) {
+        const m = cdSolver.step(base, 0.5, { fluidSubsteps: 1 });
+        if (coolingPerformance(m, 32, base.faults).issues.some((i) => i.id === 'idle-fallback-leak')) {
+          leakDetected = true;
+        }
+      }
+      expect(leakDetected).toBe(false);
+    },
+    30_000,
+  );
+});
+
+describe('1.1.5-aerodeck & 1.1.5-lite-aerodeck stable releases', () => {
+  async function loadAerodeck115Profiles() {
+    const { profiles } = (await (await listProfiles()).json()) as { profiles: ProfileDefinition[] };
+    registerProfiles(profiles);
+    return {
+      full: profiles.find((p) => p.id === 'stable115Aerodeck')!,
+      lite: profiles.find((p) => p.id === 'stable115LiteAerodeck')!,
+    };
+  }
+
+  it('keeps curves monotonic, preserves paired Adrenalin GPU curves, and passes all 128 telemetry-loss states', async () => {
+    const { full, lite } = await loadAerodeck115Profiles();
+    expect(full.curves).toHaveLength(79);
+    expect(lite.curves).toHaveLength(45);
+    expect(getAdrenalinGpuCurve(full.id)).toEqual(ADRENALIN_GPU_CURVE.stable);
+    expect(getAdrenalinGpuCurve(lite.id)).toEqual(ADRENALIN_GPU_CURVE.stableLite);
+
+    const base: SensorReadings = { cpu: 55, edge: 45, hotspot: 48, vram: 50, ssd: 49, dimm1: 41, dimm3: 41 };
+    for (const profile of [full, lite]) {
+      for (const curve of profile.curves) {
+        if (curve.kind !== 'graph') continue;
+        let prev = -Infinity;
+        for (let t = 0; t <= 105; t += 1) {
+          const duty = interpolateCurve(curve.points, t);
+          expect(duty).toBeGreaterThanOrEqual(prev - 1e-9);
+          prev = duty;
+        }
+      }
+
+      for (let mask = 0; mask < 128; mask++) {
+        const readings: SensorReadings = { ...base };
+        ALL_SENSORS.forEach((sensor, bit) => {
+          if ((mask & (1 << bit)) !== 0) readings[sensor] = null;
+        });
+        const out = new FanControlRuntime().step(profile, readings, 1, true);
+        if (readings.cpu === null) {
+          expect(out.radiator).toBe(100);
+          expect(out.top).toBeGreaterThanOrEqual(60);
+          expect(out.pump).toBe(100);
+        }
+        if (readings.edge === null || readings.hotspot === null || readings.vram === null) {
+          expect(out.top).toBeGreaterThanOrEqual(48);
+          expect(out.bottom!).toBeGreaterThanOrEqual(48);
+          expect(out.aerodeck!).toBeGreaterThanOrEqual(48);
+        }
+        if (readings.ssd === null) {
+          expect(out.top).toBeGreaterThanOrEqual(47);
+          expect(out.bottom!).toBeGreaterThanOrEqual(28);
+          expect(out.aerodeck!).toBeGreaterThanOrEqual(34);
+        }
+        if (readings.dimm1 === null || readings.dimm3 === null) {
+          expect(out.top).toBeGreaterThanOrEqual(34);
+        }
+      }
+    }
+  });
+
+  it.each(['stable115Aerodeck', 'stable115LiteAerodeck'] as const)(
+    'keeps AeroDeck RPM strictly ahead of bottom across steady workloads and 4K warming (%s)',
+    async (profileId) => {
+      await loadAerodeck115Profiles();
+      for (const wl of ['idle', 'light', 'gaming', 'gaming4k', 'combined'] as const) {
+        const inputs = {
+          ambientC: wl === 'gaming4k' ? 30 : 25,
+          profileId,
+          ...WORKLOAD_PRESETS[wl],
+          gpuZeroRpm: true,
+          uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: wl === 'gaming4k' ? 0.5 : 0 },
+          faults: { ...DEFAULT_FAULTS },
+        };
+        const solver = new B4CFDSolver(inputs);
+        const m = solver.equilibrate(inputs, 20);
+        expect(m.rpms.aerodeck!).toBeGreaterThan(m.rpms.bottom!);
+        expect(m.pressuresPa.gpuPlenum).toBeGreaterThan(0);
+      }
+    },
+    30_000,
+  );
+
+  it.each(['stable115Aerodeck', 'stable115LiteAerodeck'] as const)(
+    'rejects Stage 2 CPU micro-bursts at 32 C and avoids Stage 6 idle-fallback-leak (%s)',
+    async (profileId) => {
+      await loadAerodeck115Profiles();
+      const base = { ...WARM_AERODECK_IDLE, profileId };
+      const burstSolver = new B4CFDSolver(base);
+      for (let t = 0; t < 15 * 2; t++) {
+        burstSolver.step(base, 0.5, { fluidSubsteps: 1 });
+      }
+      const light = { ...base, ...WORKLOAD_PRESETS.light };
+      const pulse = { ...light, faults: { ...light.faults, burstActive: true } };
+      let baselineRpm = 0;
+      let maxBurstDelta = 0;
+      for (let tick = 0; tick < 20 * 4; tick++) {
+        const s0 = tick * 0.25;
+        const inBurst = (s0 >= 3 && s0 < 6) || (s0 >= 12 && s0 < 15);
+        const prev = burstSolver.getMetrics();
+        const sample = burstSolver.step(inBurst ? pulse : light, 0.25, { fluidSubsteps: 1 });
+        if (s0 === 3 || s0 === 12) {
+          baselineRpm = prev.rpms.radiator + prev.rpms.top + (prev.rpms.bottom ?? 0) + (prev.rpms.aerodeck ?? 0);
+        }
+        if ((s0 >= 3 && s0 < 8) || (s0 >= 12 && s0 < 17)) {
+          maxBurstDelta = Math.max(
+            maxBurstDelta,
+            sample.rpms.radiator + sample.rpms.top + (sample.rpms.bottom ?? 0) + (sample.rpms.aerodeck ?? 0) - baselineRpm,
+          );
+        }
+      }
+      expect(maxBurstDelta).toBeLessThan(150);
+
+      const combined = { ...base, ...WORKLOAD_PRESETS.combined };
+      const cdSolver = new B4CFDSolver(combined);
+      for (let t = 0; t < 35; t++) cdSolver.step(combined, 1, { fluidSubsteps: 1 });
+      let leakDetected = false;
+      for (let t = 0; t < 25 * 2; t++) {
+        const m = cdSolver.step(base, 0.5, { fluidSubsteps: 1 });
+        if (coolingPerformance(m, 32, base.faults).issues.some((i) => i.id === 'idle-fallback-leak')) {
+          leakDetected = true;
+        }
+      }
+      expect(leakDetected).toBe(false);
+    },
+    30_000,
+  );
+});
+
+describe('1.5.0 & 1.7.0 swapped-radiator AeroDeck stable releases', () => {
+  const RELEASE_PAIRS = [
+    { fullId: 'stable150Aerodeck', liteId: 'stable150LiteAerodeck' },
+    { fullId: 'stable170Aerodeck', liteId: 'stable170LiteAerodeck' },
+  ] as const;
+  const ALL_SWAPPED_IDS = ['stable150Aerodeck', 'stable150LiteAerodeck', 'stable170Aerodeck', 'stable170LiteAerodeck'] as const;
+
+  async function ensureRegistered() {
+    const { profiles } = (await (await listProfiles()).json()) as { profiles: ProfileDefinition[] };
+    registerProfiles(profiles);
+    return profiles;
+  }
+
+  it.each(RELEASE_PAIRS)(
+    'keeps curves monotonic, preserves paired Adrenalin curves, and passes 128 telemetry-loss states ($fullId / $liteId)',
+    async ({ fullId, liteId }) => {
+      const profiles = await ensureRegistered();
+      const full = profiles.find((p) => p.id === fullId)!;
+      const lite = profiles.find((p) => p.id === liteId)!;
+      expect(full.curves).toHaveLength(79);
+      expect(lite.curves).toHaveLength(45);
+      expect(getAdrenalinGpuCurve(full.id)).toEqual(ADRENALIN_GPU_CURVE.stable);
+      expect(getAdrenalinGpuCurve(lite.id)).toEqual(ADRENALIN_GPU_CURVE.stableLite);
+
+      const base: SensorReadings = { cpu: 55, edge: 45, hotspot: 48, vram: 50, ssd: 49, dimm1: 41, dimm3: 41 };
+      for (const profile of [full, lite]) {
+        for (const curve of profile.curves) {
+          if (curve.kind !== 'graph') continue;
+          let prev = -Infinity;
+          for (let t = 0; t <= 105; t += 1) {
+            const duty = interpolateCurve(curve.points, t);
+            expect(duty).toBeGreaterThanOrEqual(prev - 1e-9);
+            prev = duty;
+          }
+        }
+
+        for (let mask = 0; mask < 128; mask++) {
+          const readings: SensorReadings = { ...base };
+          ALL_SENSORS.forEach((sensor, bit) => {
+            if ((mask & (1 << bit)) !== 0) readings[sensor] = null;
+          });
+          const out = new FanControlRuntime().step(profile, readings, 1, true);
+          if (readings.cpu === null) {
+            expect(out.radiator).toBe(100);
+            expect(out.top).toBeGreaterThanOrEqual(60);
+            expect(out.pump).toBe(100);
+          }
+          if (readings.edge === null || readings.hotspot === null || readings.vram === null) {
+            expect(out.top).toBeGreaterThanOrEqual(48);
+            expect(out.bottom!).toBeGreaterThanOrEqual(48);
+            expect(out.aerodeck!).toBeGreaterThanOrEqual(48);
+          }
+          if (readings.ssd === null) {
+            expect(out.top).toBeGreaterThanOrEqual(47);
+            expect(out.bottom!).toBeGreaterThanOrEqual(28);
+            expect(out.aerodeck!).toBeGreaterThanOrEqual(34);
+          }
+          if (readings.dimm1 === null || readings.dimm3 === null) {
+            expect(out.top).toBeGreaterThanOrEqual(34);
+          }
+        }
+      }
+    },
+  );
+
+  it.each(ALL_SWAPPED_IDS)(
+    'keeps Corsair RS120 AeroDeck RPM ahead of P12 Pro Reverse bottom across steady workloads and 4K warming (%s)',
+    async (profileId) => {
+      await ensureRegistered();
+      for (const wl of ['idle', 'light', 'gaming', 'gaming4k', 'combined'] as const) {
+        const inputs = {
+          ambientC: wl === 'gaming4k' ? 30 : 25,
+          profileId,
+          ...WORKLOAD_PRESETS[wl],
+          gpuZeroRpm: true,
+          uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: wl === 'gaming4k' ? 0.5 : 0 },
+          faults: { ...DEFAULT_FAULTS },
+        };
+        const m = new B4CFDSolver(inputs).equilibrate(inputs, 20);
+        expect(m.rpms.aerodeck!).toBeGreaterThan(m.rpms.bottom!);
+        expect(m.pressuresPa.gpuPlenum).toBeGreaterThan(0);
+      }
+    },
+    30_000,
+  );
+
+  it.each(ALL_SWAPPED_IDS)(
+    'rejects Stage 2 CPU micro-bursts at 32 C and avoids Stage 6 idle-fallback-leak (%s)',
+    async (profileId) => {
+      await ensureRegistered();
+      const base = { ...WARM_AERODECK_IDLE, profileId };
+      const burstSolver = new B4CFDSolver(base);
+      for (let t = 0; t < 15 * 2; t++) {
+        burstSolver.step(base, 0.5, { fluidSubsteps: 1 });
+      }
+      const light = { ...base, ...WORKLOAD_PRESETS.light };
+      const pulse = { ...light, faults: { ...light.faults, burstActive: true } };
+      let baselineRpm = 0;
+      let maxBurstDelta = 0;
+      for (let tick = 0; tick < 20 * 4; tick++) {
+        const s0 = tick * 0.25;
+        const inBurst = (s0 >= 3 && s0 < 6) || (s0 >= 12 && s0 < 15);
+        const prev = burstSolver.getMetrics();
+        const sample = burstSolver.step(inBurst ? pulse : light, 0.25, { fluidSubsteps: 1 });
+        if (s0 === 3 || s0 === 12) {
+          baselineRpm = prev.rpms.radiator + prev.rpms.top + (prev.rpms.bottom ?? 0) + (prev.rpms.aerodeck ?? 0);
+        }
+        if ((s0 >= 3 && s0 < 8) || (s0 >= 12 && s0 < 17)) {
+          maxBurstDelta = Math.max(
+            maxBurstDelta,
+            sample.rpms.radiator + sample.rpms.top + (sample.rpms.bottom ?? 0) + (sample.rpms.aerodeck ?? 0) - baselineRpm,
+          );
+        }
+      }
+      expect(maxBurstDelta).toBeLessThan(150);
+
+      const combined = { ...base, ...WORKLOAD_PRESETS.combined };
+      const cdSolver = new B4CFDSolver(combined);
+      for (let t = 0; t < 35; t++) cdSolver.step(combined, 1, { fluidSubsteps: 1 });
+      let leakDetected = false;
+      for (let t = 0; t < 25 * 2; t++) {
+        const m = cdSolver.step(base, 0.5, { fluidSubsteps: 1 });
+        if (coolingPerformance(m, 32, base.faults).issues.some((i) => i.id === 'idle-fallback-leak')) {
+          leakDetected = true;
+        }
+      }
+      expect(leakDetected).toBe(false);
+    },
+    30_000,
+  );
+});
+
+describe('2.0.0-aerodeck, 2.0.0-lite-aerodeck, and 2.0.2-lite-aerodeck stable releases', () => {
+  const RELEASE_PAIRS_200 = [
+    { fullId: 'stable200Aerodeck', liteId: 'stable200LiteAerodeck' },
+    { fullId: 'stable200Aerodeck', liteId: 'stable202LiteAerodeck' },
+  ] as const;
+  const ALL_200_IDS = ['stable200Aerodeck', 'stable200LiteAerodeck', 'stable202LiteAerodeck'] as const;
+
+  async function ensureRegistered200() {
+    const { profiles } = (await (await listProfiles()).json()) as { profiles: ProfileDefinition[] };
+    registerProfiles(profiles);
+    return profiles;
+  }
+
+  it.each(RELEASE_PAIRS_200)(
+    'keeps curves monotonic, preserves paired Adrenalin curves, and passes 128 telemetry-loss states ($fullId / $liteId)',
+    async ({ fullId, liteId }) => {
+      const profiles = await ensureRegistered200();
+      const full = profiles.find((p) => p.id === fullId)!;
+      const lite = profiles.find((p) => p.id === liteId)!;
+      expect(full.curves).toHaveLength(83);
+      expect(lite.curves).toHaveLength(51);
+      expect(getAdrenalinGpuCurve(full.id)).toEqual(ADRENALIN_GPU_CURVE.stable);
+      expect(getAdrenalinGpuCurve(lite.id)).toEqual(ADRENALIN_GPU_CURVE.stableLite);
+
+      const base: SensorReadings = { cpu: 55, edge: 45, hotspot: 48, vram: 50, ssd: 49, dimm1: 41, dimm3: 41 };
+      for (const profile of [full, lite]) {
+        for (const curve of profile.curves) {
+          if (curve.kind !== 'graph') continue;
+          let prev = -Infinity;
+          for (let t = 0; t <= 105; t += 1) {
+            const duty = interpolateCurve(curve.points, t);
+            expect(duty).toBeGreaterThanOrEqual(prev - 1e-9);
+            prev = duty;
+          }
+        }
+
+        for (let mask = 0; mask < 128; mask++) {
+          const readings: SensorReadings = { ...base };
+          ALL_SENSORS.forEach((sensor, bit) => {
+            if ((mask & (1 << bit)) !== 0) readings[sensor] = null;
+          });
+          const out = new FanControlRuntime().step(profile, readings, 1, true);
+          if (readings.cpu === null) {
+            expect(out.radiator).toBe(98);
+            expect(out.top).toBeGreaterThanOrEqual(50);
+            expect(out.pump).toBe(100);
+          }
+          if (readings.edge === null || readings.hotspot === null || readings.vram === null) {
+            expect(out.top).toBeGreaterThanOrEqual(45);
+            expect(out.bottom!).toBeGreaterThanOrEqual(45);
+            expect(out.aerodeck!).toBeGreaterThanOrEqual(50);
+          }
+          if (readings.ssd === null) {
+            expect(out.top).toBeGreaterThanOrEqual(47);
+            expect(out.bottom!).toBeGreaterThanOrEqual(28);
+            expect(out.aerodeck!).toBeGreaterThanOrEqual(34);
+          }
+          if (readings.dimm1 === null || readings.dimm3 === null) {
+            expect(out.top).toBeGreaterThanOrEqual(34);
+          }
+        }
+      }
+    },
+  );
+
+  it.each(ALL_200_IDS)(
+    'keeps P12 Pro PST CO AeroDeck RPM ahead of P12 Pro Reverse bottom across steady workloads and 4K warming (%s)',
+    async (profileId) => {
+      await ensureRegistered200();
+      for (const wl of ['idle', 'light', 'gaming', 'gaming4k', 'combined'] as const) {
+        const inputs = {
+          ambientC: wl === 'gaming4k' ? 30 : 25,
+          profileId,
+          ...WORKLOAD_PRESETS[wl],
+          gpuZeroRpm: true,
+          uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: wl === 'gaming4k' ? 0.5 : 0 },
+          faults: { ...DEFAULT_FAULTS },
+        };
+        const m = new B4CFDSolver(inputs).equilibrate(inputs, 20);
+        expect(m.rpms.aerodeck!).toBeGreaterThan(m.rpms.bottom!);
+        expect(m.pressuresPa.gpuPlenum).toBeGreaterThan(0);
+      }
+    },
+    30_000,
+  );
+
+  it.each(ALL_200_IDS)(
+    'rejects Stage 2 CPU micro-bursts at 32 C and avoids Stage 6 idle-fallback-leak (%s)',
+    async (profileId) => {
+      await ensureRegistered200();
+      const base = { ...WARM_AERODECK_IDLE, profileId };
+      const burstSolver = new B4CFDSolver(base);
+      for (let t = 0; t < 30; t++) burstSolver.step(base, 0.5, { fluidSubsteps: 1 });
+      const light = { ...base, ...WORKLOAD_PRESETS.light };
+      const pulse = { ...light, faults: { ...light.faults, burstActive: true } };
+      let baselineRpm = 0;
+      let maxBurstDelta = 0;
+      for (let tick = 0; tick < 80; tick++) {
+        const s0 = tick * 0.25;
+        const inBurst = (s0 >= 3 && s0 < 6) || (s0 >= 12 && s0 < 15);
+        const prev = burstSolver.getMetrics();
+        const sample = burstSolver.step(inBurst ? pulse : light, 0.25, { fluidSubsteps: 1 });
+        if (s0 === 3 || s0 === 12) {
+          baselineRpm = prev.rpms.radiator + prev.rpms.top + (prev.rpms.bottom ?? 0) + (prev.rpms.aerodeck ?? 0);
+        }
+        if ((s0 >= 3 && s0 < 8) || (s0 >= 12 && s0 < 17)) {
+          maxBurstDelta = Math.max(
+            maxBurstDelta,
+            sample.rpms.radiator + sample.rpms.top + (sample.rpms.bottom ?? 0) + (sample.rpms.aerodeck ?? 0) - baselineRpm,
+          );
+        }
+      }
+      expect(maxBurstDelta).toBeLessThan(150);
+
+      const combined = { ...base, ...WORKLOAD_PRESETS.combined };
+      const cdSolver = new B4CFDSolver(combined);
+      for (let t = 0; t < 35; t++) cdSolver.step(combined, 1, { fluidSubsteps: 1 });
+      let leakDetected = false;
+      for (let t = 0; t < 50; t++) {
+        const m = cdSolver.step(base, 0.5, { fluidSubsteps: 1 });
+        if (coolingPerformance(m, 32, base.faults).issues.some((i) => i.id === 'idle-fallback-leak')) {
           leakDetected = true;
         }
       }

@@ -1,4 +1,5 @@
 import { clamp } from '@/lib/caseGeometry';
+import type { CaseLayoutId } from '@/lib/fanHardware';
 import { FIELD_SCALES, sampleFieldColor } from './fieldColors';
 
 export const GRID_NX = 44;
@@ -9,6 +10,57 @@ export const CELL_MM = GRID_DX * 1000;
 export const ROOM_VENT_STRIDE = 8;
 export const GRID_TOTAL = GRID_NX * GRID_NY * GRID_NZ;
 export const X_MIN_MM = -20;
+
+export interface GridBounds {
+  layout: CaseLayoutId;
+  nx: number;
+  ny: number;
+  nz: number;
+  slab: number;
+  total: number;
+  xMinMm: number;
+  yMinMm: number;
+  zMinMm: number;
+}
+
+export const HORIZONTAL_GRID_BOUNDS: GridBounds = {
+  layout: 'horizontal',
+  nx: GRID_NX,
+  ny: GRID_NY,
+  nz: GRID_NZ,
+  slab: GRID_NX * GRID_NY,
+  total: GRID_TOTAL,
+  xMinMm: X_MIN_MM,
+  yMinMm: 0,
+  zMinMm: 0,
+};
+
+// Vertical mode (288 × 400 × 191 mm) + 41.2 mm front AeroDeck (-20..340 in X, -20..410 in Y, 0..190 in Z).
+export const VERTICAL_AERODECK_GRID_BOUNDS: GridBounds = {
+  layout: 'verticalAerodeck',
+  nx: 36,
+  ny: 43,
+  nz: 19,
+  slab: 36 * 43,
+  total: 36 * 43 * 19,
+  xMinMm: -20,
+  yMinMm: -20,
+  zMinMm: 0,
+};
+
+export const MAX_GRID_TOTAL = Math.max(
+  HORIZONTAL_GRID_BOUNDS.nx * HORIZONTAL_GRID_BOUNDS.ny * HORIZONTAL_GRID_BOUNDS.nz,
+  VERTICAL_AERODECK_GRID_BOUNDS.nx * VERTICAL_AERODECK_GRID_BOUNDS.ny * VERTICAL_AERODECK_GRID_BOUNDS.nz,
+);
+
+export const MAX_GRID_SLAB = Math.max(
+  HORIZONTAL_GRID_BOUNDS.nx * HORIZONTAL_GRID_BOUNDS.ny,
+  VERTICAL_AERODECK_GRID_BOUNDS.nx * VERTICAL_AERODECK_GRID_BOUNDS.ny,
+);
+
+export function gridBoundsForLayout(layout: CaseLayoutId = 'horizontal'): GridBounds {
+  return layout === 'verticalAerodeck' ? VERTICAL_AERODECK_GRID_BOUNDS : HORIZONTAL_GRID_BOUNDS;
+}
 
 export const CELL_AIR = 0;
 export const CELL_SOLID = 1;
@@ -22,6 +74,13 @@ export type SliceMetric = 'temp' | 'speed' | 'pressure';
 
 export interface AirflowSnapshot {
   ambientC: number;
+  layout?: CaseLayoutId;
+  nx?: number;
+  ny?: number;
+  nz?: number;
+  xMinMm?: number;
+  yMinMm?: number;
+  zMinMm?: number;
   cellType: Uint8Array;
   u: Float32Array;
   v: Float32Array;
@@ -32,14 +91,35 @@ export interface AirflowSnapshot {
   roomVents: Float32Array; // room-side x/y/z, normal axis/sign, outward m/s, air °C, cumulative absolute flux
 }
 
-export function cellIndex(i: number, j: number, k: number): number {
-  return i + GRID_NX * (j + GRID_NY * k);
+export function getFieldBounds(
+  field?: Pick<AirflowSnapshot, 'layout' | 'nx' | 'ny' | 'nz' | 'xMinMm' | 'yMinMm' | 'zMinMm'> | null,
+): GridBounds {
+  if (!field || (field.nx === undefined && field.layout === undefined)) return HORIZONTAL_GRID_BOUNDS;
+  const fallback = gridBoundsForLayout(field.layout);
+  const nx = field.nx ?? fallback.nx;
+  const ny = field.ny ?? fallback.ny;
+  const nz = field.nz ?? fallback.nz;
+  return {
+    layout: field.layout ?? fallback.layout,
+    nx,
+    ny,
+    nz,
+    slab: nx * ny,
+    total: nx * ny * nz,
+    xMinMm: field.xMinMm ?? fallback.xMinMm,
+    yMinMm: field.yMinMm ?? fallback.yMinMm,
+    zMinMm: field.zMinMm ?? fallback.zMinMm,
+  };
 }
-export function uIndex(i: number, j: number, k: number): number {
-  return i + (GRID_NX + 1) * (j + GRID_NY * k);
+
+export function cellIndex(i: number, j: number, k: number, nx = GRID_NX, ny = GRID_NY): number {
+  return i + nx * (j + ny * k);
 }
-export function vIndex(i: number, j: number, k: number): number {
-  return i + GRID_NX * (j + (GRID_NY + 1) * k);
+export function uIndex(i: number, j: number, k: number, nx = GRID_NX, ny = GRID_NY): number {
+  return i + (nx + 1) * (j + ny * k);
+}
+export function vIndex(i: number, j: number, k: number, nx = GRID_NX, ny = GRID_NY): number {
+  return i + nx * (j + (ny + 1) * k);
 }
 export const wIndex = cellIndex;
 
@@ -47,17 +127,18 @@ export function isFluid(type: number) {
   return type !== CELL_SOLID && type !== CELL_AMBIENT;
 }
 
-export function gridCellAt(x: number, y: number, z: number) {
-  const i = Math.floor((x - X_MIN_MM) / CELL_MM);
-  const j = Math.floor(y / CELL_MM);
-  const k = Math.floor(z / CELL_MM);
-  if (i < 0 || i >= GRID_NX || j < 0 || j >= GRID_NY || k < 0 || k >= GRID_NZ) return -1;
-  return cellIndex(i, j, k);
+export function gridCellAt(x: number, y: number, z: number, bounds: GridBounds = HORIZONTAL_GRID_BOUNDS) {
+  const i = Math.floor((x - bounds.xMinMm) / CELL_MM);
+  const j = Math.floor((y - bounds.yMinMm) / CELL_MM);
+  const k = Math.floor((z - bounds.zMinMm) / CELL_MM);
+  if (i < 0 || i >= bounds.nx || j < 0 || j >= bounds.ny || k < 0 || k >= bounds.nz) return -1;
+  return cellIndex(i, j, k, bounds.nx, bounds.ny);
 }
 
-export function slicePositionMm(axis: SliceAxis, fraction: number) {
-  const count = axis === 'x' ? GRID_NX : axis === 'y' ? GRID_NY : GRID_NZ;
-  return (axis === 'x' ? X_MIN_MM : 0) + (Math.round(clamp(fraction, 0, 1) * (count - 1)) + 0.5) * CELL_MM;
+export function slicePositionMm(axis: SliceAxis, fraction: number, bounds: GridBounds = HORIZONTAL_GRID_BOUNDS) {
+  const count = axis === 'x' ? bounds.nx : axis === 'y' ? bounds.ny : bounds.nz;
+  const minMm = axis === 'x' ? bounds.xMinMm : axis === 'y' ? bounds.yMinMm : bounds.zMinMm;
+  return minMm + (Math.round(clamp(fraction, 0, 1) * (count - 1)) + 0.5) * CELL_MM;
 }
 
 // Trilinear interpolation on the component's staggered lattice.
@@ -82,18 +163,20 @@ function sampleFace(field: Float32Array, x: number, y: number, z: number, nx: nu
 }
 
 export function sampleVelocity(field: AirflowSnapshot, x: number, y: number, z: number, out: Float32Array) {
-  const gx = (x - X_MIN_MM) / CELL_MM;
-  const gy = y / CELL_MM;
-  const gz = z / CELL_MM;
-  out[0] = sampleFace(field.u, gx, gy - 0.5, gz - 0.5, GRID_NX + 1, GRID_NY, GRID_NZ);
-  out[1] = sampleFace(field.v, gx - 0.5, gy, gz - 0.5, GRID_NX, GRID_NY + 1, GRID_NZ);
-  out[2] = sampleFace(field.w, gx - 0.5, gy - 0.5, gz, GRID_NX, GRID_NY, GRID_NZ + 1);
+  const b = getFieldBounds(field);
+  const gx = (x - b.xMinMm) / CELL_MM;
+  const gy = (y - b.yMinMm) / CELL_MM;
+  const gz = (z - b.zMinMm) / CELL_MM;
+  out[0] = sampleFace(field.u, gx, gy - 0.5, gz - 0.5, b.nx + 1, b.ny, b.nz);
+  out[1] = sampleFace(field.v, gx - 0.5, gy, gz - 0.5, b.nx, b.ny + 1, b.nz);
+  out[2] = sampleFace(field.w, gx - 0.5, gy - 0.5, gz, b.nx, b.ny, b.nz + 1);
 }
 
 export function sampleAirScalar(field: AirflowSnapshot, scalar: Float32Array, x: number, y: number, z: number) {
-  const fx = clamp((x - X_MIN_MM) / CELL_MM - 0.5, 0, GRID_NX - 1.00001);
-  const fy = clamp(y / CELL_MM - 0.5, 0, GRID_NY - 1.00001);
-  const fz = clamp(z / CELL_MM - 0.5, 0, GRID_NZ - 1.00001);
+  const b = getFieldBounds(field);
+  const fx = clamp((x - b.xMinMm) / CELL_MM - 0.5, 0, b.nx - 1.00001);
+  const fy = clamp((y - b.yMinMm) / CELL_MM - 0.5, 0, b.ny - 1.00001);
+  const fz = clamp((z - b.zMinMm) / CELL_MM - 0.5, 0, b.nz - 1.00001);
   const i = Math.floor(fx);
   const j = Math.floor(fy);
   const k = Math.floor(fz);
@@ -105,7 +188,7 @@ export function sampleAirScalar(field: AirflowSnapshot, scalar: Float32Array, x:
   for (let dz = 0; dz <= 1; dz++) {
     for (let dy = 0; dy <= 1; dy++) {
       for (let dx = 0; dx <= 1; dx++) {
-        const index = cellIndex(i + dx, j + dy, k + dz);
+        const index = cellIndex(i + dx, j + dy, k + dz, b.nx, b.ny);
         if (!isFluid(field.cellType[index])) continue;
         const weight = (dx ? tx : 1 - tx) * (dy ? ty : 1 - ty) * (dz ? tz : 1 - tz);
         weighted += scalar[index] * weight;
@@ -117,7 +200,8 @@ export function sampleAirScalar(field: AirflowSnapshot, scalar: Float32Array, x:
 }
 
 export function probeAir(field: AirflowSnapshot, x: number, y: number, z: number) {
-  const index = gridCellAt(x, y, z);
+  const b = getFieldBounds(field);
+  const index = gridCellAt(x, y, z, b);
   if (index < 0 || field.cellType[index] === CELL_AMBIENT) {
     return { kind: 'room' as const, tempC: field.ambientC, speedMs: 0, pressurePa: 0 };
   }
@@ -143,30 +227,34 @@ export interface SliceTextureData {
   rgba: Uint8Array;
 }
 
-function cellSpeed(field: AirflowSnapshot, i: number, j: number, k: number): number {
-  const uC = 0.5 * (field.u[uIndex(i, j, k)] + field.u[uIndex(i + 1, j, k)]);
-  const vC = 0.5 * (field.v[vIndex(i, j, k)] + field.v[vIndex(i, j + 1, k)]);
-  const wC = 0.5 * (field.w[wIndex(i, j, k)] + field.w[wIndex(i, j, k + 1)]);
+function cellSpeed(field: AirflowSnapshot, i: number, j: number, k: number, nx: number, ny: number): number {
+  const uIdx = uIndex(i, j, k, nx, ny);
+  const vIdx = vIndex(i, j, k, nx, ny);
+  const wIdx = wIndex(i, j, k, nx, ny);
+  const uC = 0.5 * (field.u[uIdx] + field.u[uIdx + 1]);
+  const vC = 0.5 * (field.v[vIdx] + field.v[vIdx + nx]);
+  const wC = 0.5 * (field.w[wIdx] + field.w[wIdx + nx * ny]);
   return Math.hypot(uC, vC, wC);
 }
 
 export function extractAirSlice(field: AirflowSnapshot, axis: SliceAxis, fraction01: number, metric: SliceMetric): SliceTextureData {
+  const b = getFieldBounds(field);
   const f = clamp(fraction01, 0, 1);
-  let width = GRID_NX;
-  let height = GRID_NY;
+  let width = b.nx;
+  let height = b.ny;
   let fixedIdx = 0;
   if (axis === 'x') {
-    width = GRID_NZ;
-    height = GRID_NY;
-    fixedIdx = clamp(Math.round(f * (GRID_NX - 1)), 0, GRID_NX - 1);
+    width = b.nz;
+    height = b.ny;
+    fixedIdx = clamp(Math.round(f * (b.nx - 1)), 0, b.nx - 1);
   } else if (axis === 'y') {
-    width = GRID_NX;
-    height = GRID_NZ;
-    fixedIdx = clamp(Math.round(f * (GRID_NY - 1)), 0, GRID_NY - 1);
+    width = b.nx;
+    height = b.nz;
+    fixedIdx = clamp(Math.round(f * (b.ny - 1)), 0, b.ny - 1);
   } else {
-    width = GRID_NX;
-    height = GRID_NY;
-    fixedIdx = clamp(Math.round(f * (GRID_NZ - 1)), 0, GRID_NZ - 1);
+    width = b.nx;
+    height = b.ny;
+    fixedIdx = clamp(Math.round(f * (b.nz - 1)), 0, b.nz - 1);
   }
 
   const len = width * height;
@@ -197,14 +285,14 @@ export function extractAirSlice(field: AirflowSnapshot, axis: SliceAxis, fractio
         i = col;
         j = row;
       }
-      const idx = cellIndex(i, j, k);
+      const idx = cellIndex(i, j, k, b.nx, b.ny);
       const ct = field.cellType[idx];
       const outIdx = row * width + col;
       solidMask[outIdx] = ct === CELL_SOLID ? 1 : ct === CELL_AMBIENT ? 2 : 0;
 
       let val = 0;
       if (metric === 'temp') val = field.temp[idx];
-      else if (metric === 'speed') val = cellSpeed(field, i, j, k);
+      else if (metric === 'speed') val = cellSpeed(field, i, j, k, b.nx, b.ny);
       else val = field.p[idx];
       values[outIdx] = val;
 
@@ -224,5 +312,5 @@ export function extractAirSlice(field: AirflowSnapshot, axis: SliceAxis, fractio
     }
   }
 
-  return { width, height, positionMm: slicePositionMm(axis, f), minVal, maxVal, values, solidMask, rgba };
+  return { width, height, positionMm: slicePositionMm(axis, f, b), minVal, maxVal, values, solidMask, rgba };
 }
