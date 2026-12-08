@@ -20,6 +20,7 @@ import { aerodeck170LiteCurveShift } from '../../stable/1.7.0-lite-aerodeck/envi
 import { aerodeck200CurveShift } from '../../stable/2.0.0-aerodeck/environment.mjs';
 import { aerodeck200LiteCurveShift } from '../../stable/2.0.0-lite-aerodeck/environment.mjs';
 import { aerodeck202LiteCurveShift } from '../../stable/2.0.2-lite-aerodeck/environment.mjs';
+import { gen2OptCurveShift } from '../../stable/2.0.2-gen2-opt/environment.mjs';
 import { aerodeck210CurveShift } from '../../stable/2.1.0-aerodeck/environment.mjs';
 import { aerodeck210LiteCurveShift } from '../../stable/2.1.0-lite-aerodeck/environment.mjs';
 import { FanControl as beta3Config } from '../../beta/0.1.0-beta.3/fancontrol-b4-matx.json';
@@ -296,6 +297,7 @@ const ENVIRONMENT_CURVE_SHIFTS = new Map<ProfileId, (curveName: string, env: Coo
   ['stable200Aerodeck', aerodeck200CurveShift],
   ['stable200LiteAerodeck', aerodeck200LiteCurveShift],
   ['stable202LiteAerodeck', aerodeck202LiteCurveShift],
+  ['stable202Gen2Opt', gen2OptCurveShift],
   ['stable210Aerodeck', aerodeck210CurveShift],
   ['stable210LiteAerodeck', aerodeck210LiteCurveShift],
   ['custom:test-profiles/2.0.2-lite-aerodeck-rad-exhaust/fancontrol-b4-matx.json', makeDirectionalShift(aerodeck202LiteCurveShift, 'exhaust')],

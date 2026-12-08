@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.2-gen2-opt · 2026-12-08
+
+- Added consolidated **Layout A** noise-free PFPS release [`stable/2.0.2-gen2-opt`](stable/2.0.2-gen2-opt/README.md) (`50` V287 curves vs `83` in `2.0.0-aerodeck`, `-39.8%` curve count) keeping all 7 thermal sensors active (CPU, GPU edge/hotspot/VRAM across radiator & both front intake banks, SSD, DIMM 1 & DIMM 3) and all `128` telemetry-loss fault masks safe via shared fallback buses.
+- Replaced trigger recovery curves with hysteresis-only cooldown (`0.01 °C` CPU / `0.02 °C` coolant parity) and tuned dual-slope radiator control (`6 s` burst-immune plateau + `0 s` `85–91 °C` high-temp guard), strictly beating `2.0.0-aerodeck` & `2.0.2-lite-aerodeck` on noise-free PFPS at both `25 °C / 0%` (`84.75` vs `84.63`/`82.35`, `8.6 s` Stage 29 vs `9.3 s`/`834.0 s`, `negPa = 0.00`) and `30 °C / 5%` (`78.70` vs `78.61`/`77.27`, `negPa = 0.00`).
+- Added standalone GPU-proxy Gigabyte Smart Fan 6 BIOS fallback curves ([`bios-smart-fan-6.md`](stable/2.0.2-gen2-opt/bios-smart-fan-6.md)), registered `stable202Gen2Opt` in `/api/profiles` and `ENVIRONMENT_CURVE_SHIFTS`, and added full CFD/fault/burst regression tests in `src/lib/physics/stable-release.test.ts`.
+
 ## 2.0.2-lite-aerodeck · 2026-12-04
 
 Added [2.0.2-lite-aerodeck](stable/2.0.2-lite-aerodeck/fancontrol-b4-matx.json) (`51` curves) combining `2.0.0-lite-aerodeck`'s stock-radiator Vertical AeroDeck chassis/radiator calibration with [`1.7.0-lite-aerodeck`](stable/1.7.0-lite-aerodeck/fancontrol-b4-matx.json)'s **`75%–100%`** (`61–70 °C`) AIO pump curve (`MinimumPercent: 75`, `Nautilus pump · constant floor` `75%`, `Nautilus pump · CPU boost` `25→75, 61→75, 70→100`, and `1.7.0` pump environmental shift `{ room: 0.45, dust: 4.0 }` in [`environment.mjs`](stable/2.0.2-lite-aerodeck/environment.mjs)), plus companion [Smart Fan 6 BIOS curves](stable/2.0.2-lite-aerodeck/bios-smart-fan-6.md). Achieves `25 °C` `full` **`77.99 [A]`**, `30 °C / 0%` **`71.06 [C]`**, `30 °C / 5%` **`70.70 [C]`**, and passes the `32 °C` CPU-burst gate.

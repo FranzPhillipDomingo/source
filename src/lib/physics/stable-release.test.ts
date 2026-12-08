@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GET as listProfiles } from '@/app/api/profiles/route';
 import {
@@ -592,4 +594,153 @@ describe('2.0.0-aerodeck, 2.0.0-lite-aerodeck, and 2.0.2-lite-aerodeck stable re
     },
     30_000,
   );
+});
+
+describe('2.0.2-gen2-opt stable release', { timeout: 60_000 }, () => {
+  const GEN2_SENSORS: SensorKey[] = ['cpu', 'edge', 'hotspot', 'vram', 'ssd', 'dimm1', 'dimm3'];
+  const FULL_READINGS: SensorReadings = {
+    cpu: 40,
+    edge: 32,
+    hotspot: 35,
+    vram: 38,
+    ssd: 32,
+    dimm1: 31,
+    dimm3: 31,
+  };
+
+  async function registerStableProfiles() {
+    const res = await listProfiles();
+    const { profiles } = (await res.json()) as { profiles: ProfileDefinition[] };
+    registerProfiles(profiles);
+    const gen2 = profiles.find((p) => p.id === 'stable202Gen2Opt');
+    expect(gen2).toBeDefined();
+    return gen2!;
+  }
+
+  it('consolidates into 50 monotonic V287 curves and stays safe across all 128 sensor-loss masks', async () => {
+    const raw = JSON.parse(
+      readFileSync(join(process.cwd(), 'stable/2.0.2-gen2-opt/fancontrol-b4-matx.json'), 'utf8'),
+    );
+    expect(raw.__VERSION__).toBe('287');
+    expect(raw.FanControl.FanCurves).toHaveLength(50);
+
+    const profile = await registerStableProfiles();
+    for (const c of profile.curves) {
+      if (c.kind !== 'graph' || c.points.length < 2 || c.name.endsWith('reading present')) continue;
+      for (let t = 25; t < 110; t += 5) {
+        expect(interpolateCurve(c.points, t + 5)).toBeGreaterThanOrEqual(interpolateCurve(c.points, t) - 1e-9);
+      }
+    }
+
+    for (let mask = 0; mask < 128; mask++) {
+      const readings: SensorReadings = { ...FULL_READINGS };
+      GEN2_SENSORS.forEach((key, bit) => {
+        if ((mask >> bit) & 1) readings[key] = null;
+      });
+      const rt = new FanControlRuntime();
+      let d = rt.step(profile, readings, 1, true);
+      for (let s = 1; s <= 15; s++) d = rt.step(profile, readings, 1, false);
+
+      expect(d.radiator).toBeGreaterThanOrEqual(20);
+      expect(d.top).toBeGreaterThanOrEqual(10);
+      expect(d.top).toBeLessThanOrEqual(50);
+      expect(d.bottom!).toBeGreaterThanOrEqual(5);
+      expect(d.aerodeck!).toBeGreaterThanOrEqual(8);
+
+      if (readings.cpu == null) {
+        expect(d.radiator).toBe(100);
+        expect(d.top).toBe(50);
+        expect(d.pump).toBe(100);
+      }
+      if (readings.edge == null || readings.hotspot == null || readings.vram == null) {
+        expect(d.top).toBeGreaterThanOrEqual(45);
+        expect(d.bottom!).toBeGreaterThanOrEqual(45);
+        expect(d.aerodeck!).toBeGreaterThanOrEqual(50);
+      }
+      if (readings.ssd == null) {
+        expect(d.top).toBeGreaterThanOrEqual(42);
+        expect(d.bottom!).toBeGreaterThanOrEqual(28);
+        expect(d.aerodeck!).toBeGreaterThanOrEqual(42);
+      }
+      if (readings.dimm1 == null || readings.dimm3 == null) {
+        expect(d.top).toBeGreaterThanOrEqual(30);
+      }
+    }
+  });
+
+  it('maintains AeroDeck > Bottom lead, zero negative pressure, Top <= 26%, 32 C burst immunity, and combined < 90 C', async () => {
+    await registerStableProfiles();
+
+    const steadyWorkloads: Array<{ name: string; workload: keyof typeof WORKLOAD_PRESETS; ambientC: number; dust: number }> = [
+      { name: 'idle', workload: 'idle', ambientC: 25, dust: 0 },
+      { name: 'light', workload: 'light', ambientC: 25, dust: 0 },
+      { name: 'gaming', workload: 'gaming', ambientC: 25, dust: 0 },
+      { name: 'gaming4k', workload: 'gaming4k', ambientC: 25, dust: 0 },
+      { name: 'cpu', workload: 'cpu', ambientC: 25, dust: 0 },
+      { name: 'combined', workload: 'combined', ambientC: 25, dust: 0 },
+      { name: 'gaming4k dusty', workload: 'gaming4k', ambientC: 30, dust: 0.5 },
+      { name: 'combined dusty', workload: 'combined', ambientC: 30, dust: 0.55 },
+    ];
+
+    for (const w of steadyWorkloads) {
+      const cfg = {
+        profileId: 'stable202Gen2Opt' as const,
+        ambientC: w.ambientC,
+        ...WORKLOAD_PRESETS[w.workload],
+        gpuZeroRpm: true,
+        uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: w.dust },
+        faults: { ...DEFAULT_FAULTS },
+      };
+      const m = new B4CFDSolver(cfg).equilibrate(cfg, 28);
+
+      expect(m.rpms.aerodeck!, `${w.name} aerodeck lead`).toBeGreaterThan(m.rpms.bottom!);
+      expect(m.pressuresPa.gpuPlenum, `${w.name} gpuPlenum`).toBeGreaterThan(0);
+      expect(m.diagnostics.negativePressurePa, `${w.name} negPa`).toBe(0);
+      expect(m.duties.top, `${w.name} top duty`).toBeLessThanOrEqual(26);
+      const perf = coolingPerformance(m, w.ambientC, cfg.faults);
+      expect(perf.subScores.airflowDust, `${w.name} airflowDust`).toBeGreaterThanOrEqual(w.ambientC >= 30 ? 92 : 96);
+      if (w.workload === 'combined' && w.ambientC === 30) {
+        expect(m.physicalTemps.cpu).toBeLessThan(90);
+      }
+    }
+
+    const base = { ...WARM_AERODECK_IDLE, profileId: 'stable202Gen2Opt' as const };
+    const light = { ...base, ...WORKLOAD_PRESETS.light };
+    const pulse = { ...light, faults: { ...light.faults, burstActive: true } };
+    const solver = new B4CFDSolver(base);
+    for (let t = 0; t < 30; t++) solver.step(base, 0.5, { fluidSubsteps: 1 });
+    let baseChassisRpm = 0;
+    let basePumpRpm = 0;
+    let maxBurstDelta = 0;
+    let maxPumpDelta = 0;
+    for (let tick = 0; tick < 80; tick++) {
+      const s0 = tick * 0.25;
+      const inLight = s0 < 12 || s0 >= 15;
+      const sample = solver.step(inLight ? light : pulse, 0.25, { fluidSubsteps: 1 });
+      if (Math.abs(s0 - 11.75) < 1e-6) {
+        baseChassisRpm = sample.rpms.radiator + sample.rpms.top + (sample.rpms.bottom ?? 0) + (sample.rpms.aerodeck ?? 0);
+        basePumpRpm = sample.rpms.pump;
+      } else if (s0 >= 12 && s0 <= 16.5) {
+        maxBurstDelta = Math.max(
+          maxBurstDelta,
+          sample.rpms.radiator + sample.rpms.top + (sample.rpms.bottom ?? 0) + (sample.rpms.aerodeck ?? 0) - baseChassisRpm,
+        );
+        maxPumpDelta = Math.max(maxPumpDelta, sample.rpms.pump - basePumpRpm);
+      }
+    }
+    expect(maxBurstDelta).toBeLessThan(150);
+    expect(maxPumpDelta).toBeLessThan(50);
+
+    const combined = { ...base, ...WORKLOAD_PRESETS.combined };
+    const cdSolver = new B4CFDSolver(combined);
+    for (let t = 0; t < 35; t++) cdSolver.step(combined, 1, { fluidSubsteps: 1 });
+    let leakDetected = false;
+    for (let t = 0; t < 50; t++) {
+      const m = cdSolver.step(base, 0.5, { fluidSubsteps: 1 });
+      if (coolingPerformance(m, 32, base.faults).issues.some((i) => i.id === 'idle-fallback-leak')) {
+        leakDetected = true;
+      }
+    }
+    expect(leakDetected).toBe(false);
+  });
 });

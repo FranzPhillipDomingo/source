@@ -1617,7 +1617,7 @@
   "MainWindow": {
     "Fahrenheit": false,
     "HideCalibration": false,
-    "HideFanSpeedCards": true,
+    "HideFanSpeedCards": false,
     "HorizontalUIOrientation": false,
     "PrimaryColor": "#FF000000",
     "SecondaryColor": "#FFFFFFFF",

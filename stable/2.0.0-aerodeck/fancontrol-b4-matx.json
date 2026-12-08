@@ -1,5 +1,5 @@
 {
-  "__VERSION__": "286",
+  "__VERSION__": "287",
   "FanControl": {
     "Controls": [
       {
@@ -255,7 +255,63 @@
         "ManualControlValue": 50,
         "ManualControl": false,
         "ForceApply": false,
-        "Calibration": []
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            10,
+            609,
+            false
+          ],
+          [
+            20,
+            885,
+            false
+          ],
+          [
+            30,
+            1146,
+            false
+          ],
+          [
+            40,
+            1411,
+            false
+          ],
+          [
+            50,
+            1672,
+            false
+          ],
+          [
+            60,
+            1935,
+            false
+          ],
+          [
+            70,
+            2200,
+            false
+          ],
+          [
+            80,
+            2466,
+            false
+          ],
+          [
+            90,
+            2725,
+            false
+          ],
+          [
+            100,
+            3013,
+            false
+          ]
+        ]
       },
       {
         "NickName": "AIO Pump - Nautilus 360 RS",
@@ -1101,7 +1157,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 3,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1128,7 +1184,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 3,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1154,7 +1210,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 3,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1305,7 +1361,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1332,7 +1388,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1358,7 +1414,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1481,7 +1537,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1507,7 +1563,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1533,7 +1589,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1697,7 +1753,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1724,7 +1780,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1750,7 +1806,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1774,7 +1830,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1948,7 +2004,6 @@
         "Name": "Top exhaust · CPU contribution to simultaneous load or zero",
         "IsHidden": true,
         "CommandMode": 0,
-        "SelectedMixFunction": 0,
         "SelectedFanCurves": [
           {
             "Name": "Top exhaust · CPU contribution to simultaneous load"
@@ -1956,13 +2011,13 @@
           {
             "Name": "Top exhaust · no simultaneous-load demand"
           }
-        ]
+        ],
+        "SelectedMixFunction": 0
       },
       {
         "Name": "Top exhaust · GPU contribution to simultaneous load or zero",
         "IsHidden": true,
         "CommandMode": 0,
-        "SelectedMixFunction": 0,
         "SelectedFanCurves": [
           {
             "Name": "Top exhaust · GPU contribution to simultaneous load"
@@ -1970,13 +2025,13 @@
           {
             "Name": "Top exhaust · no simultaneous-load demand"
           }
-        ]
+        ],
+        "SelectedMixFunction": 0
       },
       {
         "Name": "Top exhaust · simultaneous CPU and GPU load",
         "IsHidden": true,
         "CommandMode": 0,
-        "SelectedMixFunction": 3,
         "SelectedFanCurves": [
           {
             "Name": "Top exhaust · CPU contribution to simultaneous load or zero"
@@ -1984,7 +2039,8 @@
           {
             "Name": "Top exhaust · GPU contribution to simultaneous load or zero"
           }
-        ]
+        ],
+        "SelectedMixFunction": 3
       },
       {
         "Name": "Exhaust · GPU telemetry fallback duty",
@@ -2271,7 +2327,7 @@
     "PrimaryColor": "#FF3A3B3B",
     "SecondaryColor": "#FFF8F8F8",
     "SelectedTheme": "",
-    "ShowHiddenCards": false,
+    "ShowHiddenCards": true,
     "SyncThemeWithWindows": true,
     "SyncTrayIconColorWithWindows": true,
     "TrayIconColor": null,

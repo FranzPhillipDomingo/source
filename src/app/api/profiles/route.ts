@@ -22,6 +22,7 @@ interface DetectedProfileMeta {
 const CANONICAL_PROFILES: Record<string, { id: string; label: string }> = {
   'stable/2.1.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable210Aerodeck', label: '2.1.0-aerodeck' },
   'stable/2.1.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable210LiteAerodeck', label: '2.1.0-lite-aerodeck' },
+  'stable/2.0.2-gen2-opt/fancontrol-b4-matx.json': { id: 'stable202Gen2Opt', label: '2.0.2-gen2-opt' },
   'stable/2.0.2-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable202LiteAerodeck', label: '2.0.2-lite-aerodeck' },
   'stable/2.0.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable200Aerodeck', label: '2.0.0-aerodeck' },
   'stable/2.0.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable200LiteAerodeck', label: '2.0.0-lite-aerodeck' },

@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FanControlRuntime, PROFILES, hasEnvironmentCompensation, profileCategory, type ProfileDefinition } from '@/lib/fanProfiles';
+import {
+  FanControlRuntime,
+  PROFILES,
+  getBenchmarkProfileCategory,
+  hasEnvironmentCompensation,
+  profileCategory,
+  type ProfileDefinition,
+} from '@/lib/fanProfiles';
 import { GET } from './route';
 
 describe('GET /api/profiles', () => {
@@ -635,5 +642,37 @@ describe('GET /api/profiles', () => {
     const load = { cpu: 72, edge: 68, hotspot: 82, vram: 72, ssd: 48, dimm1: 42, dimm3: 42 };
     expect(new FanControlRuntime().step(profile, load, 1, true, { ambientC: 30, dustBuildup: 0.5 }))
       .toEqual(new FanControlRuntime().step(base, load, 1, true, { ambientC: 30, dustBuildup: 0.5 }));
+  });
+
+  it('loads 2.0.2-gen2-opt as stable202Gen2Opt under Version 2.0 with independent gen2OptCurveShift compensation', async () => {
+    const { profiles, profileSources } = (await (await GET()).json()) as {
+      profiles: ProfileDefinition[];
+      profileSources: Array<{ id: string; relPath: string }>;
+    };
+    expect(profileSources.find((source) => source.id === 'stable202Gen2Opt')?.relPath)
+      .toBe('stable/2.0.2-gen2-opt/fancontrol-b4-matx.json');
+
+    const profile = profiles.find((candidate) => candidate.id === 'stable202Gen2Opt')!;
+    expect(profile).toBeDefined();
+    expect(profile.label).toBe('2.0.2-gen2-opt');
+    expect(profileCategory(profile)).toBe('Stable releases');
+    expect(getBenchmarkProfileCategory(profile, [2, 1])).toBe('Version 2.0');
+    expect(profile.baseProfileId).toBe('stable110');
+    expect(profile.caseLayout).toBe('verticalAerodeck');
+    expect(profile.fanHardware?.top).toMatchObject({ name: 'Lian Li B4 stock 120×15 mm slim', ratedCurrentA: 0.18 });
+    expect(profile.fanHardware?.bottom).toMatchObject({ name: 'ARCTIC P12 Pro Reverse', ratedCurrentA: 0.4 });
+    expect(profile.fanHardware?.aerodeck).toMatchObject({ name: 'ARCTIC P12 Pro PST CO', ratedCurrentA: 0.33 });
+    expect(hasEnvironmentCompensation(profile.id)).toBe(true);
+
+    const idle = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    const warmIdle = new FanControlRuntime().step(profile, idle, 1, true, { ambientC: 30, dustBuildup: 0 });
+    expect(warmIdle).toEqual({ radiator: 20, top: 10, bottom: 5, aerodeck: 8, pump: 0 });
+
+    const load = { ...idle, cpu: 72, hotspot: 84, edge: 68 };
+    const clean = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 25, dustBuildup: 0 });
+    const dusty = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 30, dustBuildup: 0.55 });
+    expect(dusty.radiator).toBeGreaterThan(clean.radiator);
+    expect(dusty.aerodeck!).toBeGreaterThan(clean.aerodeck!);
+    expect(dusty.aerodeck! - clean.aerodeck!).toBeGreaterThanOrEqual(dusty.bottom! - clean.bottom!);
   });
 });
