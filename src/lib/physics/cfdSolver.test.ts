@@ -920,4 +920,161 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     expect(switchedOut.radiatorDirection).toBe('exhaust');
     expect(solver.sampleField(100, 200, 175).vz).toBeGreaterThan(0.2);
   });
+
+  it('models top fans as intake inward without false backflow and updates cleanly on profile switch', () => {
+    const base = PROFILES.stable;
+    const common = {
+      ...base,
+      caseLayout: 'verticalAerodeck' as const,
+      fanHardware: readFanHardware({
+        top: 'lianLiB4StockSlim',
+        bottom: 'arcticP12ProReverse',
+        aerodeck: 'arcticP12ProPstCo',
+      }),
+      controls: {
+        radiator: { ...base.controls.radiator, curve: 'ti-rad', minPercent: 20 },
+        top: { ...base.controls.top, curve: 'ti-top', minPercent: 12 },
+        bottom: { ...base.controls.bottom!, curve: 'ti-bot', minPercent: 5 },
+        aerodeck: { ...base.controls.bottom!, curve: 'ti-ad', minPercent: 8 },
+        pump: { ...base.controls.pump, curve: 'ti-pump', minPercent: 75 },
+      },
+      curves: [
+        { kind: 'flat' as const, name: 'ti-rad', percent: 36 },
+        { kind: 'flat' as const, name: 'ti-top', percent: 34 },
+        { kind: 'flat' as const, name: 'ti-bot', percent: 15 },
+        { kind: 'flat' as const, name: 'ti-ad', percent: 20 },
+        { kind: 'flat' as const, name: 'ti-pump', percent: 75 },
+      ],
+    };
+    registerProfiles([
+      { ...common, id: 'topIntakeCheck', label: 'topIntakeCheck', radiatorDirection: 'intake', topDirection: 'intake' },
+      { ...common, id: 'topExhaustCheck', label: 'topExhaustCheck', radiatorDirection: 'intake', topDirection: 'exhaust' },
+    ]);
+
+    const inInputs = makeInputs({ profileId: 'topIntakeCheck', cpuWatts: 120, gpuWatts: 180 });
+    const solver = new B4CFDSolver(inInputs);
+    const metrics = solver.equilibrate(inInputs, 12);
+    expect(metrics.topDirection).toBe('intake');
+    expect(metrics.flowsCfm.top).toBeGreaterThan(15);
+    expect(metrics.diagnostics.backflowCfm).toBeLessThan(0.5);
+    expect(metrics.diagnostics.unfilteredIntakeCfm).toBeGreaterThan(metrics.flowsCfm.top * 0.8);
+    expect(metrics.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
+    expect(Math.abs(metrics.heatBalance.residualW)).toBeLessThan(0.2);
+
+    // Top-as-intake draws room air inward along +X (vx > 0.2) in vertical layout; switching back to exhaust reverses it.
+    expect(solver.sampleField(45, 160, 95).vx).toBeGreaterThan(0.2);
+    const exInputs = makeInputs({ profileId: 'topExhaustCheck', cpuWatts: 120, gpuWatts: 180 });
+    const switchedOut = solver.equilibrate(exInputs, 6);
+    expect(switchedOut.topDirection).toBeUndefined();
+    expect(solver.sampleField(45, 160, 95).vx).toBeLessThan(-0.2);
+  });
+
+  it('deflects upper inner-front airflow downward onto the GPU and cuts front bypass when upperGpuLouver is enabled', () => {
+    const base = PROFILES.stable;
+    const common = {
+      ...base,
+      caseLayout: 'verticalAerodeck' as const,
+      fanHardware: readFanHardware({
+        top: 'lianLiB4StockSlim',
+        bottom: 'arcticP12ProReverse',
+        aerodeck: 'arcticP12ProPstCo',
+      }),
+      controls: {
+        radiator: { ...base.controls.radiator, curve: 'lv-rad', minPercent: 20 },
+        top: { ...base.controls.top, curve: 'lv-top', minPercent: 10 },
+        bottom: { ...base.controls.bottom!, curve: 'lv-bot', minPercent: 5 },
+        aerodeck: { ...base.controls.bottom!, curve: 'lv-ad', minPercent: 8 },
+        pump: { ...base.controls.pump, curve: 'lv-pump', minPercent: 0 },
+      },
+      curves: [
+        { kind: 'flat' as const, name: 'lv-rad', percent: 36 },
+        { kind: 'flat' as const, name: 'lv-top', percent: 18 },
+        { kind: 'flat' as const, name: 'lv-bot', percent: 28 },
+        { kind: 'flat' as const, name: 'lv-ad', percent: 34 },
+        { kind: 'flat' as const, name: 'lv-pump', percent: 0 },
+      ],
+    };
+    registerProfiles([
+      { ...common, id: 'louverOffCheck', label: 'louverOffCheck' },
+      { ...common, id: 'louverOnCheck', label: 'louverOnCheck', bottomMod: 'upperGpuLouver' },
+    ]);
+
+    const baseInputs = makeInputs({ profileId: 'louverOffCheck', cpuWatts: 72, gpuWatts: 270 });
+    const modInputs = makeInputs({ profileId: 'louverOnCheck', cpuWatts: 72, gpuWatts: 270 });
+
+    const baseline = new B4CFDSolver(baseInputs).equilibrate(baseInputs, 16);
+    const modSolver = new B4CFDSolver(modInputs);
+    const modded = modSolver.equilibrate(modInputs, 16);
+
+    expect(baseline.bottomMod).toBeUndefined();
+    expect(modded.bottomMod).toBe('upperGpuLouver');
+    expect(modded.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
+    expect(Math.abs(modded.heatBalance.residualW)).toBeLessThan(0.2);
+
+    expect(baseline.flowsCfm.bottomBypass).toBeGreaterThan(2.5);
+    expect(modded.flowsCfm.bottomBypass).toBeLessThan(baseline.flowsCfm.bottomBypass * 0.4);
+    expect(modded.diagnostics.bypassPct).toBeLessThan(baseline.diagnostics.bypassPct * 0.4);
+
+    // At the upper fan louver exit (X=245, Y=295, Z=95), flow bends strongly downward (-Y) toward the GPU
+    const baseSolver = new B4CFDSolver(baseInputs);
+    baseSolver.equilibrate(baseInputs, 16);
+    const baseJet = baseSolver.sampleField(245, 295, 95);
+    const modJet = modSolver.sampleField(245, 295, 95);
+    expect(modJet.vy).toBeLessThan(-0.35);
+    expect(modJet.vy).toBeLessThan(baseJet.vy - 0.3);
+
+    // Switching back to unmodded in the same solver restores baseline straight flow
+    const switchedBack = modSolver.equilibrate(baseInputs, 6);
+    expect(switchedBack.bottomMod).toBeUndefined();
+    expect(switchedBack.flowsCfm.bottomBypass).toBeGreaterThan(2.5);
+  });
+
+  it('models 12 mm GPU-side spacers above lower and middle P12 Pro Reverse fans with higher GPU plenum pressure and clean switching', () => {
+    const base = PROFILES.stable;
+    const common = {
+      ...base,
+      caseLayout: 'verticalAerodeck' as const,
+      fanHardware: readFanHardware({
+        top: 'lianLiB4StockSlim',
+        bottom: 'arcticP12ProReverse',
+        aerodeck: 'arcticP12ProPstCo',
+      }),
+      controls: {
+        radiator: { ...base.controls.radiator, curve: 'sp-rad', minPercent: 20 },
+        top: { ...base.controls.top, curve: 'sp-top', minPercent: 10 },
+        bottom: { ...base.controls.bottom!, curve: 'sp-bot', minPercent: 5 },
+        aerodeck: { ...base.controls.bottom!, curve: 'sp-ad', minPercent: 8 },
+        pump: { ...base.controls.pump, curve: 'sp-pump', minPercent: 0 },
+      },
+      curves: [
+        { kind: 'flat' as const, name: 'sp-rad', percent: 36 },
+        { kind: 'flat' as const, name: 'sp-top', percent: 18 },
+        { kind: 'flat' as const, name: 'sp-bot', percent: 28 },
+        { kind: 'flat' as const, name: 'sp-ad', percent: 34 },
+        { kind: 'flat' as const, name: 'sp-pump', percent: 0 },
+      ],
+    };
+    registerProfiles([
+      { ...common, id: 'spacerOffCheck', label: 'spacerOffCheck', bottomMod: 'upperGpuLouver' },
+      { ...common, id: 'spacerOnCheck', label: 'spacerOnCheck', bottomMod: 'upperGpuLouver', bottomSpacers: true },
+    ]);
+
+    const offInputs = makeInputs({ profileId: 'spacerOffCheck', cpuWatts: 72, gpuWatts: 270 });
+    const onInputs = makeInputs({ profileId: 'spacerOnCheck', cpuWatts: 72, gpuWatts: 270 });
+
+    const louverOnly = new B4CFDSolver(offInputs).equilibrate(offInputs, 16);
+    const spacerSolver = new B4CFDSolver(onInputs);
+    const withSpacers = spacerSolver.equilibrate(onInputs, 16);
+
+    expect(louverOnly.bottomSpacers).toBeUndefined();
+    expect(withSpacers.bottomSpacers).toBe(true);
+    expect(withSpacers.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
+    expect(Math.abs(withSpacers.heatBalance.residualW)).toBeLessThan(0.2);
+    expect(withSpacers.pressuresPa.gpuPlenum).toBeGreaterThan(louverOnly.pressuresPa.gpuPlenum);
+    expect(withSpacers.flowsCfm.bottomBypass).toBeLessThan(2.5);
+
+    const switchedOff = spacerSolver.equilibrate(offInputs, 6);
+    expect(switchedOff.bottomSpacers).toBeUndefined();
+    expect(switchedOff.pressuresPa.gpuPlenum).toBeLessThan(withSpacers.pressuresPa.gpuPlenum);
+  });
 });

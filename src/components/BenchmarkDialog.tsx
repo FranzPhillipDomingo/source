@@ -7,7 +7,14 @@ import {
   type BenchmarkHistoryReport,
   type BenchmarkHistorySummary,
 } from '@/lib/benchmarkHistory';
-import { getAllProfiles, type ProfileDefinition, type ProfileId } from '@/lib/fanProfiles';
+import {
+  buildBenchmarkProfileGroups,
+  getAllProfiles,
+  getBenchmarkProfileCategory,
+  hasEnvironmentCompensation,
+  type ProfileDefinition,
+  type ProfileId,
+} from '@/lib/fanProfiles';
 import { DEFAULT_UNCERTAINTIES, WORKLOAD_PRESETS, type SimulationInputs } from '@/lib/physics/cfdSolver';
 import {
   COOLING_SCORE_WEIGHTS,
@@ -903,31 +910,6 @@ function BenchmarkResults({
   );
 }
 
-function parseStableVersion(label: string): [number, number] | null {
-  if (/^\d+\.\d+\.\d+-(alpha|beta)\b/i.test(label)) return null;
-  const match = label.match(/^(\d+)\.(\d+)(?:\.\d+)?/);
-  if (!match) return null;
-  return [Number(match[1]), Number(match[2])];
-}
-
-function getProfileCategory(
-  { id, label }: ProfileDefinition,
-  latestVersion: [number, number] | null,
-): string {
-  const version = parseStableVersion(label);
-  if (version) {
-    if (latestVersion && version[0] === latestVersion[0] && version[1] === latestVersion[1]) {
-      return `Latest (v${version[0]}.${version[1]})`;
-    }
-    return `Version ${version[0]}.${version[1]}`;
-  }
-  if (id === 'stable' || id === 'stableLite') return 'Stable releases';
-  if (id === 'main') return 'Baseline';
-  if (['average', 'basic', 'amateur'].includes(id)) return 'Curve presets';
-  if (/^\d+\.\d+\.\d+-(alpha|beta)\b/i.test(label)) return 'Pre-release versions';
-  return 'Other profiles';
-}
-
 const subscribeHardwareThreads = () => () => {};
 const getHardwareThreads = () =>
   typeof navigator !== 'undefined' && Number.isFinite(navigator.hardwareConcurrency) && navigator.hardwareConcurrency >= 1
@@ -951,35 +933,10 @@ export function BenchmarkDialog({
   );
   const available = useMemo(() => profiles ?? getAllProfiles(), [profiles]);
   const availableIds = useMemo(() => available.map((p) => p.id), [available]);
-  const { latestVersion, profileCategories, latestIds } = useMemo(() => {
-    const versions = new Map<string, [number, number]>();
-    for (const profile of available) {
-      const v = parseStableVersion(profile.label);
-      if (v) versions.set(`${v[0]}.${v[1]}`, v);
-    }
-    const sortedVersions = [...versions.values()].sort((a, b) => (b[0] - a[0]) || (b[1] - a[1]));
-    const latest = sortedVersions[0] ?? null;
-    const versionCategories = sortedVersions.map((v, index) =>
-      index === 0 ? `Latest (v${v[0]}.${v[1]})` : `Version ${v[0]}.${v[1]}`,
-    );
-    const categories = [
-      ...versionCategories,
-      'Stable releases',
-      'Pre-release versions',
-      'Baseline',
-      'Curve presets',
-      'Other profiles',
-    ];
-    const latestGroupIds = latest
-      ? available
-          .filter((p) => {
-            const v = parseStableVersion(p.label);
-            return v !== null && v[0] === latest[0] && v[1] === latest[1];
-          })
-          .map((p) => p.id)
-      : [];
-    return { latestVersion: latest, profileCategories: categories, latestIds: latestGroupIds };
-  }, [available]);
+  const { latestVersion, profileCategories, latestIds } = useMemo(
+    () => buildBenchmarkProfileGroups(available),
+    [available],
+  );
   const stableIds = availableIds.filter((id) => id === 'stable' || id === 'stableLite' || id === 'beta3');
   const betaIds = availableIds.filter((id) => id === 'beta3' || id === 'beta2' || id === 'profileAlpha');
 
@@ -1522,7 +1479,7 @@ export function BenchmarkDialog({
                         {profileCategories.map((category) => {
                           const group = available.filter(
                             (profile) =>
-                              getProfileCategory(profile, latestVersion) === category &&
+                              getBenchmarkProfileCategory(profile, latestVersion) === category &&
                               (!searchQuery || profile.label.toLowerCase().includes(searchQuery) || profile.id.toLowerCase().includes(searchQuery)),
                           );
                           if (!group.length) return null;
@@ -1555,7 +1512,7 @@ export function BenchmarkDialog({
                           <span>Run benchmark ({BENCHMARK_SPEEDS[speed].shortLabel})</span>
                         </button>
                         {selected.length < 2 && <span className="wb-warn-text">Select at least two profiles.</span>}
-                        {['stable', 'stableLite', 'beta3', 'beta2'].some((id) => selected.includes(id)) && (
+                        {selected.some((id) => hasEnvironmentCompensation(id)) && (
                           <p className="wb-setup-hint">
                             Compensated profiles read simulated room °C and dust buildup alongside paired GPU Adrenalin curves.
                           </p>

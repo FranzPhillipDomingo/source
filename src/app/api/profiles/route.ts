@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isCaseLayoutId, isRadiatorDirection, readFanHardware } from '@/lib/fanHardware';
+import { isBottomFanMod, isCaseLayoutId, isFanDirection, readFanHardware } from '@/lib/fanHardware';
 import { isProfileCategory, loadProfile, type NativeFanControlConfig, type ProfileDefinition } from '@/lib/fanProfiles';
 
 export const runtime = 'nodejs';
@@ -20,6 +20,8 @@ interface DetectedProfileMeta {
 }
 
 const CANONICAL_PROFILES: Record<string, { id: string; label: string }> = {
+  'stable/2.1.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable210Aerodeck', label: '2.1.0-aerodeck' },
+  'stable/2.1.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable210LiteAerodeck', label: '2.1.0-lite-aerodeck' },
   'stable/2.0.2-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable202LiteAerodeck', label: '2.0.2-lite-aerodeck' },
   'stable/2.0.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable200Aerodeck', label: '2.0.0-aerodeck' },
   'stable/2.0.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable200LiteAerodeck', label: '2.0.0-lite-aerodeck' },
@@ -70,20 +72,26 @@ function labelForCustomProfile(relPath: string): string {
 function readProfileHardware(root: string, relPath: string) {
   const sidecarPath = path.join(root, relPath.replace(/\.json$/, '.hardware.json'));
   if (!fs.existsSync(sidecarPath)) return undefined;
-  const { label, baseProfileId, layout, radiatorDirection, category, fans } = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as {
+  const { label, baseProfileId, layout, radiatorDirection, topDirection, bottomMod, bottomSpacers, category, fans } = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as {
     label?: unknown;
     baseProfileId?: unknown;
     layout?: unknown;
     radiatorDirection?: unknown;
+    topDirection?: unknown;
+    bottomMod?: unknown;
+    bottomSpacers?: unknown;
     category?: unknown;
     fans?: unknown;
   };
   if ((label !== undefined && (typeof label !== 'string' || !label.trim())) ||
     (baseProfileId !== undefined && (typeof baseProfileId !== 'string' || !baseProfileId.trim())) ||
     (layout !== undefined && !isCaseLayoutId(layout)) ||
-    (radiatorDirection !== undefined && !isRadiatorDirection(radiatorDirection)) ||
+    (radiatorDirection !== undefined && !isFanDirection(radiatorDirection)) ||
+    (topDirection !== undefined && !isFanDirection(topDirection)) ||
+    (bottomMod !== undefined && !isBottomFanMod(bottomMod)) ||
+    (bottomSpacers !== undefined && typeof bottomSpacers !== 'boolean') ||
     (category !== undefined && !isProfileCategory(category)) ||
-    (fans === undefined && radiatorDirection === undefined && category === undefined && layout === undefined)) {
+    (fans === undefined && radiatorDirection === undefined && topDirection === undefined && bottomMod === undefined && bottomSpacers === undefined && category === undefined && layout === undefined)) {
     throw new Error('Invalid fan hardware profile metadata.');
   }
   return {
@@ -91,6 +99,9 @@ function readProfileHardware(root: string, relPath: string) {
     baseProfileId: baseProfileId?.trim(),
     caseLayout: layout,
     radiatorDirection,
+    topDirection,
+    bottomMod,
+    bottomSpacers,
     category,
     fanHardware: fans !== undefined ? readFanHardware(fans) : undefined,
   };
@@ -134,6 +145,9 @@ export async function GET() {
         ...(sidecar.fanHardware ? { fanHardware: sidecar.fanHardware } : {}),
         ...(sidecar.caseLayout ? { caseLayout: sidecar.caseLayout } : {}),
         ...(sidecar.radiatorDirection ? { radiatorDirection: sidecar.radiatorDirection } : {}),
+        ...(sidecar.topDirection ? { topDirection: sidecar.topDirection } : {}),
+        ...(sidecar.bottomMod ? { bottomMod: sidecar.bottomMod } : {}),
+        ...(sidecar.bottomSpacers ? { bottomSpacers: sidecar.bottomSpacers } : {}),
         ...(sidecar.category ? { category: sidecar.category } : {}),
       };
       const definition = loadProfile(id, label, parsed.FanControl, metadata);

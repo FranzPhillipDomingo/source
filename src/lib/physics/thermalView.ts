@@ -1,4 +1,4 @@
-import { buildCaseGeometry, CaseLayoutId, clamp, cross, dot, FanRotorSpec, MeshGroup, RadiatorDirection, sub, toHorizontalCoords, unit, Vec3 } from '@/lib/caseGeometry';
+import { BottomFanMod, buildCaseGeometry, CaseLayoutId, clamp, cross, dot, FanDirection, FanRotorSpec, MeshGroup, RadiatorDirection, sub, toHorizontalCoords, unit, Vec3 } from '@/lib/caseGeometry';
 import {
   AirflowSnapshot,
   CELL_MM,
@@ -29,11 +29,14 @@ export function getSharedCaseMeshData(
   layout: CaseLayoutId = 'horizontal',
   hasBottomFans = true,
   radiatorDirection: RadiatorDirection = 'intake',
+  topDirection: FanDirection = 'exhaust',
+  bottomMod?: BottomFanMod,
+  bottomSpacers = false,
 ): SharedCaseMeshData {
-  const key = `${layout}:${hasBottomFans ? 'bottom' : 'nobottom'}:${radiatorDirection}`;
+  const key = `${layout}:${hasBottomFans ? 'bottom' : 'nobottom'}:${radiatorDirection}:${topDirection}:${bottomMod ?? 'none'}:${bottomSpacers ? 'spacers' : 'nospacers'}`;
   const existing = cachedSharedMeshes.get(key);
   if (existing) return existing;
-  const geom = buildCaseGeometry(layout, hasBottomFans, radiatorDirection);
+  const geom = buildCaseGeometry(layout, hasBottomFans, radiatorDirection, topDirection, bottomMod, bottomSpacers);
   let totalVertices = 0;
   for (const g of geom.groups) totalVertices += g.vertices.length / 6;
 

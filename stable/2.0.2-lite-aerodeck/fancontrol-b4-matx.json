@@ -1,5 +1,5 @@
 {
-  "__VERSION__": "286",
+  "__VERSION__": "287",
   "FanControl": {
     "Controls": [
       {
@@ -255,7 +255,63 @@
         "ManualControlValue": 50,
         "ManualControl": false,
         "ForceApply": false,
-        "Calibration": []
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            10,
+            609,
+            false
+          ],
+          [
+            20,
+            886,
+            false
+          ],
+          [
+            30,
+            1145,
+            false
+          ],
+          [
+            40,
+            1414,
+            false
+          ],
+          [
+            50,
+            1670,
+            false
+          ],
+          [
+            60,
+            1938,
+            false
+          ],
+          [
+            70,
+            2200,
+            false
+          ],
+          [
+            80,
+            2468,
+            false
+          ],
+          [
+            90,
+            2727,
+            false
+          ],
+          [
+            100,
+            3000,
+            false
+          ]
+        ]
       },
       {
         "NickName": "AIO Pump - Nautilus 360 RS",
@@ -445,6 +501,27 @@
     ],
     "CustomSensors": [
       {
+        "NickName": "Overall Temperature (Avg)",
+        "Identifier": "Mix/Overall Temperature (Avg)",
+        "IsHidden": false,
+        "AllowMissingSensor": false,
+        "SelectedMixFunction": 0,
+        "SelectedSensors": [
+          {
+            "Identifier": "Offset/CPU - Ryzen 9800X3D"
+          },
+          {
+            "Identifier": "Offset/GPU - Edge"
+          },
+          {
+            "Identifier": "Offset/SSD - Samsung 9100 PRO"
+          },
+          {
+            "Identifier": "Mix/RAM - DIMM Average"
+          }
+        ]
+      },
+      {
         "SelectedTempSource": {
           "Identifier": "/amdcpu/0/temperature/2"
         },
@@ -526,27 +603,6 @@
           },
           {
             "Identifier": "Offset/RAM - DIMM 3"
-          }
-        ]
-      },
-      {
-        "NickName": "Overall Temperature (Avg)",
-        "Identifier": "Mix/Overall Temperature (Avg)",
-        "IsHidden": false,
-        "AllowMissingSensor": false,
-        "SelectedMixFunction": 0,
-        "SelectedSensors": [
-          {
-            "Identifier": "Offset/CPU - Ryzen 9800X3D"
-          },
-          {
-            "Identifier": "Offset/GPU - Edge"
-          },
-          {
-            "Identifier": "Offset/SSD - Samsung 9100 PRO"
-          },
-          {
-            "Identifier": "Mix/RAM - DIMM Average"
           }
         ]
       },
@@ -939,7 +995,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 3,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -966,7 +1022,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 3,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1022,7 +1078,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1049,7 +1105,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1095,7 +1151,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1121,7 +1177,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1237,7 +1293,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1264,7 +1320,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1288,7 +1344,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 2,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1561,10 +1617,10 @@
   "MainWindow": {
     "Fahrenheit": false,
     "HideCalibration": false,
-    "HideFanSpeedCards": false,
+    "HideFanSpeedCards": true,
     "HorizontalUIOrientation": false,
-    "PrimaryColor": "#FF3A3B3B",
-    "SecondaryColor": "#FFF8F8F8",
+    "PrimaryColor": "#FF000000",
+    "SecondaryColor": "#FFFFFFFF",
     "SelectedTheme": "",
     "ShowHiddenCards": false,
     "SyncThemeWithWindows": true,
@@ -1575,7 +1631,7 @@
         "SensorId": {
           "Identifier": "Mix/Overall Temperature (Avg)"
         },
-        "Color": "#FF2677CC"
+        "Color": "#FFFFFFFF"
       }
     ]
   }

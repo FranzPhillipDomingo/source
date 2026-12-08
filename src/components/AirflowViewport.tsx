@@ -3,8 +3,10 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import * as THREE from 'three';
 import {
+  BottomFanMod,
   CASE_CENTER,
   CaseLayoutId,
+  FanDirection,
   FanRotorSpec,
   MaterialKey,
   MeshGroup,
@@ -124,6 +126,9 @@ export interface AirflowViewportProps {
   caseLayout?: CaseLayoutId;
   hasBottomFans?: boolean;
   radiatorDirection?: RadiatorDirection;
+  topDirection?: FanDirection;
+  bottomMod?: BottomFanMod;
+  bottomSpacers?: boolean;
   handleKeyboard?: boolean;
   label?: string;
   visibleParts: Record<string, boolean>;
@@ -223,6 +228,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     caseLayout = 'horizontal',
     hasBottomFans = true,
     radiatorDirection = 'intake',
+    topDirection = 'exhaust',
+    bottomMod,
+    bottomSpacers = false,
     handleKeyboard = true,
     label = 'Interactive 3D case viewport',
     visibleParts,
@@ -255,6 +263,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     caseLayout,
     hasBottomFans,
     radiatorDirection,
+    topDirection,
+    bottomMod,
+    bottomSpacers,
     visibleParts,
     visibleFlows,
     showSchematicArrows,
@@ -277,6 +288,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     caseLayout,
     hasBottomFans,
     radiatorDirection,
+    topDirection,
+    bottomMod,
+    bottomSpacers,
     visibleParts,
     visibleFlows,
     showSchematicArrows,
@@ -311,6 +325,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         propsRef.current.caseLayout,
         propsRef.current.hasBottomFans,
         propsRef.current.radiatorDirection,
+        propsRef.current.topDirection,
+        propsRef.current.bottomMod,
+        propsRef.current.bottomSpacers,
       ).geom.obj[partId];
       if (!g) return;
       camRef.current.target = mul(add(g.min, g.max), 0.5);
@@ -396,7 +413,10 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     let activeLayout: CaseLayoutId = propsRef.current.caseLayout;
     let activeBottomFans = propsRef.current.hasBottomFans;
     let activeRadDir: RadiatorDirection = propsRef.current.radiatorDirection;
-    let activeMesh = getSharedCaseMeshData(activeLayout, activeBottomFans, activeRadDir);
+    let activeTopDir: FanDirection = propsRef.current.topDirection;
+    let activeBottomMod: BottomFanMod | undefined = propsRef.current.bottomMod;
+    let activeBottomSpacers = propsRef.current.bottomSpacers;
+    let activeMesh = getSharedCaseMeshData(activeLayout, activeBottomFans, activeRadDir, activeTopDir, activeBottomMod, activeBottomSpacers);
     let geom = activeMesh.geom;
     let groupShades = activeMesh.shades;
     let thermalRgb = new Float32Array(activeMesh.totalVertices * 3);
@@ -781,12 +801,18 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       const layoutChanged =
         st.caseLayout !== activeLayout ||
         st.hasBottomFans !== activeBottomFans ||
-        st.radiatorDirection !== activeRadDir;
+        st.radiatorDirection !== activeRadDir ||
+        st.topDirection !== activeTopDir ||
+        st.bottomMod !== activeBottomMod ||
+        st.bottomSpacers !== activeBottomSpacers;
       if (layoutChanged) {
         activeLayout = st.caseLayout;
         activeBottomFans = st.hasBottomFans;
         activeRadDir = st.radiatorDirection;
-        activeMesh = getSharedCaseMeshData(activeLayout, activeBottomFans, activeRadDir);
+        activeTopDir = st.topDirection;
+        activeBottomMod = st.bottomMod;
+        activeBottomSpacers = st.bottomSpacers;
+        activeMesh = getSharedCaseMeshData(activeLayout, activeBottomFans, activeRadDir, activeTopDir, activeBottomMod, activeBottomSpacers);
         geom = activeMesh.geom;
         groupShades = activeMesh.shades;
         thermalRgb = new Float32Array(activeMesh.totalVertices * 3);

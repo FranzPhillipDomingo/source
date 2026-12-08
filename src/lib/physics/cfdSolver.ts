@@ -15,7 +15,7 @@ import {
   gpuCurveDuty,
   interpolateCurve,
 } from '@/lib/fanProfiles';
-import { CHASSIS_FAN_BANKS, ratedFanRpm, type ChassisFanBank, type FanHardwareOverrides, type RadiatorDirection } from '@/lib/fanHardware';
+import { type BottomFanMod, CHASSIS_FAN_BANKS, ratedFanRpm, type ChassisFanBank, type FanDirection, type FanHardwareOverrides, type RadiatorDirection } from '@/lib/fanHardware';
 import {
   AirflowSnapshot, CELL_AIR, CELL_AMBIENT, CELL_POROUS_GPU_FINS, CELL_POROUS_MESH, CELL_POROUS_RAD, CELL_SOLID,
   GRID_DX, GRID_NX, GRID_NY, GRID_NZ, GRID_TOTAL, GridBounds, HORIZONTAL_GRID_BOUNDS,
@@ -141,6 +141,9 @@ export interface CFDMetrics {
   simTimeSec: number;
   caseLayout?: CaseLayoutId;
   radiatorDirection?: RadiatorDirection;
+  topDirection?: FanDirection;
+  bottomMod?: BottomFanMod;
+  bottomSpacers?: boolean;
   fanHardware?: FanHardwareOverrides;
   fansStoppedByPwm?: ChassisFanBank[];
   physicalTemps: Record<'cpu' | 'edge' | 'hotspot' | 'vram' | 'ssd' | 'dimm1' | 'dimm3', number>;
@@ -534,6 +537,8 @@ export class B4CFDSolver {
   private readonly topZone = new Int8Array(MAX_GRID_TOTAL);
   private readonly gpuZone = new Int8Array(MAX_GRID_TOTAL);
   private readonly aerodeckZone = new Int8Array(MAX_GRID_TOTAL);
+  private readonly louverZone = new Uint8Array(MAX_GRID_TOTAL);
+  private readonly spacerSlot = new Uint8Array(MAX_GRID_TOTAL);
 
   // Exterior screen conductance for open boundary faces (0 = sealed, >0 = permeable to P_ext=0)
   private readonly condX = new Float32Array(MAX_U_LEN);
@@ -591,6 +596,7 @@ export class B4CFDSolver {
   private readonly intVWBase = new Uint32Array(MAX_V_LEN);
   private readonly intVCB = new Uint32Array(MAX_V_LEN);
   private readonly intVDisk = new Int8Array(MAX_V_LEN);
+  private readonly intVLouver = new Uint8Array(MAX_V_LEN);
   private readonly intVDrag = new Float32Array(MAX_V_LEN);
 
   private ambWCount = 0;
@@ -687,8 +693,15 @@ export class B4CFDSolver {
     };
   }
 
-  private getGeometryKey(u: PhysicsUncertainties, layout: CaseLayoutId, hasBottom: boolean, hasSideFilter: boolean): string {
-    return [layout, hasBottom ? 1 : 0, hasSideFilter ? 1 : 0, u.hoseObstruction, u.filterDrag, u.gpuRecirculation, u.meshPorosity,
+  private getGeometryKey(
+    u: PhysicsUncertainties,
+    layout: CaseLayoutId,
+    hasBottom: boolean,
+    hasSideFilter: boolean,
+    bottomMod?: BottomFanMod,
+    bottomSpacers = false,
+  ): string {
+    return [layout, hasBottom ? 1 : 0, hasSideFilter ? 1 : 0, bottomMod ?? 'none', bottomSpacers ? 1 : 0, u.hoseObstruction, u.filterDrag, u.gpuRecirculation, u.meshPorosity,
       u.floorFilterDrag ?? u.filterDrag, u.deskGapMm ?? DESK_GAP_MM, u.dustBuildup ?? 0]
       .map((value) => (typeof value === 'number' ? value.toFixed(3) : value)).join(':');
   }
@@ -700,13 +713,17 @@ export class B4CFDSolver {
     const layout: CaseLayoutId = this.profile?.caseLayout ?? 'horizontal';
     const hasBottom = this.profile ? Boolean(this.profile.controls.bottom) : true;
     const hasSideFilter = this.profile?.radiatorDirection !== 'exhaust';
+    const bottomMod = this.profile?.bottomMod;
+    const bottomSpacers = Boolean(this.profile?.bottomSpacers);
     this.configureBounds(layout);
-    const key = this.getGeometryKey(unc, layout, hasBottom, hasSideFilter);
+    const key = this.getGeometryKey(unc, layout, hasBottom, hasSideFilter, bottomMod, bottomSpacers);
     if (key === this.lastGeometryKey) return;
     this.lastGeometryKey = key;
 
     const b = this.bounds;
     const isVertical = layout === 'verticalAerodeck';
+    const hasUpperGpuLouver = isVertical && hasBottom && bottomMod === 'upperGpuLouver';
+    const hasBottomSpacers = isVertical && hasBottom && bottomSpacers;
     const dust = clamp(unc.dustBuildup ?? 0, 0, 1);
     const hoseObs = clamp(unc.hoseObstruction, 0.25, 2.2);
     const filt = clamp(unc.filterDrag * (1 + 1.15 * dust), 0.25, 3.2);
@@ -731,6 +748,8 @@ export class B4CFDSolver {
           this.topZone[idx] = -1;
           this.gpuZone[idx] = -1;
           this.aerodeckZone[idx] = -1;
+          this.louverZone[idx] = 0;
+          this.spacerSlot[idx] = 0;
 
           if (!isVertical) {
             const rearFanOverhang = x >= BOTTOM_FAN_START_MM && x < 0 && y < 35 && z >= 35 && z <= 155;
@@ -800,16 +819,46 @@ export class B4CFDSolver {
             this.botZone[idx] = res.botZone;
             this.topZone[idx] = res.topZone;
             this.gpuZone[idx] = res.gpuZone;
+            if (hasUpperGpuLouver && (i === 26 || i === 27) && y >= 225 && y < 350 && z >= 35 && z < 155) {
+              if (y >= 340) {
+                this.cellType[idx] = CELL_SOLID;
+              } else if (this.cellType[idx] === CELL_AIR) {
+                this.louverZone[idx] = 1;
+                this.dragZ[idx] += 18;
+                if (i === 27) this.dragX[idx] += 14;
+                else if (y >= 300) this.dragX[idx] += 220;
+              }
+            }
+            if (hasBottomSpacers && (i === 26 || i === 27) && y >= BOTTOM_FAN_START_MM && y < 225 && z >= 35 && z < 155) {
+              const slot = y < 105 ? 0 : 1;
+              const inBore = Math.hypot(y - BOTTOM_FAN_CENTERS[slot], z - 95) <= 58;
+              if (i === 27 && !inBore) {
+                this.cellType[idx] = CELL_SOLID;
+              } else if (inBore && this.cellType[idx] === CELL_AIR) {
+                this.spacerSlot[idx] = slot + 1;
+                this.dragY[idx] += 14;
+                this.dragZ[idx] += 14;
+              }
+            }
           }
         }
       }
     }
 
-    this.rebuildFaceMasks(meshPor, filt, floorFilter, deskGap, dust, hasSideFilter);
+    this.rebuildFaceMasks(meshPor, filt, floorFilter, deskGap, dust, hasSideFilter, hasUpperGpuLouver, hasBottomSpacers);
     this.rebuildTopology(hasSideFilter);
   }
 
-  private rebuildFaceMasks(meshPor: number, filt: number, floorFilter: number, deskGap: number, dust: number, hasSideFilter: boolean) {
+  private rebuildFaceMasks(
+    meshPor: number,
+    filt: number,
+    floorFilter: number,
+    deskGap: number,
+    dust: number,
+    hasSideFilter: boolean,
+    hasUpperGpuLouver: boolean,
+    hasBottomSpacers: boolean,
+  ) {
     const b = this.bounds;
     const { nx, ny, nz, slab, xMinMm, yMinMm } = b;
     const isVertical = b.layout === 'verticalAerodeck';
@@ -847,7 +896,8 @@ export class B4CFDSolver {
             }
             this.ambX[fi] = left === CELL_AMBIENT ? 1 : 2;
           } else {
-            this.condX[fi] = Math.min(cellPermeability(left), cellPermeability(right));
+            const louverExitBaffle = hasUpperGpuLouver && i === 26 && y >= 300 && y < 345 && k >= 3 && k <= 14;
+            this.condX[fi] = louverExitBaffle ? 0.04 : Math.min(cellPermeability(left), cellPermeability(right));
             this.ambX[fi] = 0;
           }
         }
@@ -884,7 +934,12 @@ export class B4CFDSolver {
               this.deskGapDrag[i + nx * k] = 6 * AIR_KINEMATIC_VISCOSITY * length ** 2 / (GRID_DX * localGap ** 3);
             }
           } else {
-            this.condY[fi] = Math.min(cellPermeability(bot), cellPermeability(top));
+            const cB = cellIndex(i, j - 1, k, nx, ny);
+            const crossSpacerWall = hasBottomSpacers && (i === 26 || i === 27)
+              && this.spacerSlot[cB] !== this.spacerSlot[cB + nx];
+            this.condY[fi] = crossSpacerWall
+              ? (i === 27 ? 0 : 0.12)
+              : Math.min(cellPermeability(bot), cellPermeability(top));
             this.ambY[fi] = 0;
           }
         }
@@ -912,7 +967,12 @@ export class B4CFDSolver {
             this.condZ[fi] = cellPermeability(inner) * fDrop;
             this.ambZ[fi] = back === CELL_AMBIENT ? 1 : 2;
           } else {
-            this.condZ[fi] = Math.min(cellPermeability(back), cellPermeability(front));
+            const cBk = cellIndex(i, j, k - 1, nx, ny);
+            const crossSpacerWall = hasBottomSpacers && (i === 26 || i === 27)
+              && this.spacerSlot[cBk] !== this.spacerSlot[cBk + slab];
+            this.condZ[fi] = crossSpacerWall
+              ? (i === 27 ? 0 : 0.12)
+              : Math.min(cellPermeability(back), cellPermeability(front));
             this.ambZ[fi] = 0;
           }
         }
@@ -925,6 +985,7 @@ export class B4CFDSolver {
     const { nx, ny, nz, slab, xMinMm, yMinMm } = b;
     const isVertical = b.layout === 'verticalAerodeck';
     const hasBottom = this.profile ? Boolean(this.profile.controls.bottom) : true;
+    const hasUpperGpuLouver = isVertical && hasBottom && this.profile?.bottomMod === 'upperGpuLouver';
     const uStrideY = nx + 1;
     const uStrideZ = uStrideY * ny;
     const vStrideZ = nx * (ny + 1);
@@ -1021,9 +1082,12 @@ export class B4CFDSolver {
           } else {
             if (hasBottom && i === 27 && this.botZone[cellIndex(28, j, k, nx, ny)] >= 0) {
               botOutlet.push(right);
-              if (y >= 300) botBypass.push(right);
+              if (y >= 300 && !hasUpperGpuLouver) botBypass.push(right);
             } else if (!hasBottom && i === 27 && y >= 300 && y < 345 && z >= 35 && z <= 155) {
               botBypass.push(right);
+            }
+            if (hasUpperGpuLouver && i === 26 && y >= 300 && y < 345 && z >= 35 && z < 155) {
+              botBypass.push(left);
             }
             if (i === 31 && this.aerodeckZone[cellIndex(32, j, k, nx, ny)] >= 0) {
               aerodeckOutlet.push(right);
@@ -1173,6 +1237,7 @@ export class B4CFDSolver {
           this.intVWBase[intV] = wIndex(i, j - 1, k, nx, ny);
           this.intVCB[intV] = cB;
           this.intVDisk[intV] = this.fanFacesY[fi];
+          this.intVLouver[intV] = (this.louverZone[cB] || this.louverZone[cB + nx]) ? 1 : 0;
           this.intVDrag[intV] = 0.5 * (this.dragY[cB] + this.dragY[cB + nx]);
           intV++;
         }
@@ -1301,9 +1366,15 @@ export class B4CFDSolver {
       const ratio = (this.rpms[bank] ?? 0) / (model ? ratedFanRpm(model) : config.rpm);
       const points = model?.pressureByCfm ?? config.points;
       const side = bank === 'radiator';
+      const top = bank === 'top';
       const radExhaust = side && this.profile?.radiatorDirection === 'exhaust';
+      const topIntake = top && this.profile?.topDirection === 'intake';
       const velocity = side ? this.w : isVertical ? this.u : this.v;
-      const sign = radExhaust ? 1 : side || isVertical ? -1 : 1;
+      const sign = side
+        ? (radExhaust ? 1 : -1)
+        : top && topIntake
+          ? (isVertical ? 1 : -1)
+          : (isVertical ? -1 : 1);
       let referenceCfm = 0;
       if (ratio > 0) {
         for (const f of faces) referenceCfm += sign * velocity[f];
@@ -1387,7 +1458,7 @@ export class B4CFDSolver {
     const intVCount = this.intVCount, intVFi = this.intVFi;
     const intVXm = this.intVXm, intVXp = this.intVXp, intVZm = this.intVZm, intVZp = this.intVZp;
     const intVUBase = this.intVUBase, intVWBase = this.intVWBase;
-    const intVCB = this.intVCB, intVDisk = this.intVDisk, intVDrag = this.intVDrag;
+    const intVCB = this.intVCB, intVDisk = this.intVDisk, intVLouver = this.intVLouver, intVDrag = this.intVDrag;
     const temp = this.temp;
     const ambientC = this.field.ambientC;
     const buoyDt = dt * buoyancy;
@@ -1412,7 +1483,14 @@ export class B4CFDSolver {
         drag += fanDrag[disk];
         vAdv += fanAcceleration * fanPressure[disk];
       }
-      v[fi] = vAdv / (1 + dt * drag * (1 + 0.65 * (vOld < 0 ? -vOld : vOld)));
+      if (intVLouver[idx]) {
+        const uThrough = uAvg < 0 ? -uAvg : 0;
+        const vTarget = -1.15 * uThrough;
+        const kTurn = 140;
+        v[fi] = (vAdv + dt * kTurn * vTarget) / (1 + dt * (kTurn + drag * (1 + 0.65 * (vOld < 0 ? -vOld : vOld))));
+      } else {
+        v[fi] = vAdv / (1 + dt * drag * (1 + 0.65 * (vOld < 0 ? -vOld : vOld)));
+      }
     }
 
     // Update W (ambient boundaries + interior Z-faces including RS120 radiator intake)
@@ -1477,7 +1555,10 @@ export class B4CFDSolver {
       if (rpm <= 5) continue;
       const ratio = clamp(rpm / refRpm, 0.08, 1.5);
       const applyFilterTurb = hasFilter && (key !== 'radiator' || hasSideFilter);
-      const spl = refDba + slope * Math.log10(ratio) + (applyFilterTurb ? turb : 0.4 * turb);
+      const louverTurb = key === 'bottom' && this.profile?.bottomMod === 'upperGpuLouver'
+        ? 0.8 * (clamp(rpm / 3000, 0, 1) ** 2)
+        : 0;
+      const spl = refDba + slope * Math.log10(ratio) + (applyFilterTurb ? turb : 0.4 * turb) + louverTurb;
       const bankEnergy = 10 ** (spl / 10);
       if (seriesActive && (key === 'aerodeck' || key === 'bottom')) {
         seriesEnergy += bankEnergy;
@@ -1583,7 +1664,11 @@ export class B4CFDSolver {
     }
 
     const radDir: RadiatorDirection = this.profile?.radiatorDirection ?? 'intake';
+    const topDir: FanDirection = this.profile?.topDirection ?? 'exhaust';
+    const bottomMod = this.profile?.bottomMod;
+    const bottomSpacers = Boolean(this.profile?.bottomSpacers);
     const radSign = radDir === 'exhaust' ? 1 : -1;
+    const topSign = topDir === 'intake' ? -1 : 1;
     const radRearFaces = this.radRearFaces;
     for (let i = 0; i < radRearFaces.length; i++) {
       const q = radSign * w[radRearFaces[i]] * faceArea;
@@ -1625,14 +1710,14 @@ export class B4CFDSolver {
     const topRearFaces = this.topRearFaces;
     for (let i = 0; i < topRearFaces.length; i++) {
       const f = topRearFaces[i];
-      const q = (isVertical ? -u[f] : v[f]) * faceArea;
+      const q = topSign * (isVertical ? -u[f] : v[f]) * faceArea;
       if (q < 0) backflowM3s -= q;
       topRear += q;
     }
     const topCenterFaces = this.topCenterFaces;
     for (let i = 0; i < topCenterFaces.length; i++) {
       const f = topCenterFaces[i];
-      const q = (isVertical ? -u[f] : v[f]) * faceArea;
+      const q = topSign * (isVertical ? -u[f] : v[f]) * faceArea;
       if (q < 0) backflowM3s -= q;
       topCenter += q;
     }
@@ -1704,6 +1789,9 @@ export class B4CFDSolver {
       simTimeSec: this.simTime,
       ...(isVertical ? { caseLayout: layout } : {}),
       ...(radDir === 'exhaust' ? { radiatorDirection: radDir } : {}),
+      ...(topDir === 'intake' ? { topDirection: topDir } : {}),
+      ...(bottomMod ? { bottomMod } : {}),
+      ...(bottomSpacers ? { bottomSpacers: true } : {}),
       ...(fanHardware ? { fanHardware } : {}),
       ...(fansStoppedByPwm?.length ? { fansStoppedByPwm } : {}),
       physicalTemps,
@@ -1877,9 +1965,15 @@ export class B4CFDSolver {
       const nextHasBottom = Boolean(nextProfile.controls.bottom);
       const prevRadDir = this.profile.radiatorDirection ?? 'intake';
       const nextRadDir = nextProfile.radiatorDirection ?? 'intake';
+      const prevTopDir = this.profile.topDirection ?? 'exhaust';
+      const nextTopDir = nextProfile.topDirection ?? 'exhaust';
+      const prevBottomMod = this.profile.bottomMod;
+      const nextBottomMod = nextProfile.bottomMod;
+      const prevBottomSpacers = Boolean(this.profile.bottomSpacers);
+      const nextBottomSpacers = Boolean(nextProfile.bottomSpacers);
       this.runtime.reset();
       this.profile = nextProfile;
-      if (prevLayout !== nextLayout || prevHasBottom !== nextHasBottom || prevRadDir !== nextRadDir) {
+      if (prevLayout !== nextLayout || prevHasBottom !== nextHasBottom || prevRadDir !== nextRadDir || prevTopDir !== nextTopDir || prevBottomMod !== nextBottomMod || prevBottomSpacers !== nextBottomSpacers) {
         if (prevLayout !== nextLayout) {
           this.configureBounds(nextLayout);
           this.u.fill(0);

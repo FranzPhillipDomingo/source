@@ -1,5 +1,5 @@
-import type { CaseLayoutId, FanHardwareOverrides, RadiatorDirection } from './fanHardware';
-export type { CaseLayoutId, RadiatorDirection };
+import type { BottomFanMod, CaseLayoutId, FanDirection, FanHardwareOverrides, RadiatorDirection } from './fanHardware';
+export type { BottomFanMod, CaseLayoutId, FanDirection, RadiatorDirection };
 
 export type Vec3 = [number, number, number];
 
@@ -587,14 +587,21 @@ export function getCaseSpecs(
   hasBottomFans = true,
   fanHardware?: FanHardwareOverrides,
   radiatorDirection: RadiatorDirection = 'intake',
+  topDirection: FanDirection = 'exhaust',
+  bottomMod?: BottomFanMod,
+  bottomSpacers = false,
 ) {
   const isRadExhaust = radiatorDirection === 'exhaust';
+  const isTopIntake = topDirection === 'intake';
+  const hasUpperGpuLouver = layout === 'verticalAerodeck' && hasBottomFans && bottomMod === 'upperGpuLouver';
+  const hasBottomSpacers = layout === 'verticalAerodeck' && hasBottomFans && bottomSpacers;
   if (layout === 'verticalAerodeck') {
     const deckName = fanHardware?.aerodeck?.name ?? 'ARCTIC P12 Pro PST CO';
     const radName = fanHardware?.radiator?.name ?? 'Corsair RS120';
     const topName = fanHardware?.top?.name ?? 'ARCTIC P12 Slim PWM PST';
     const hasCustomDeck = Boolean(fanHardware?.aerodeck && fanHardware.aerodeck.name !== 'ARCTIC P12 Pro PST CO');
     const hasCustomRad = Boolean(fanHardware?.radiator && fanHardware.radiator.name !== 'Corsair RS120');
+    const hasCustomTop = Boolean(fanHardware?.top && fanHardware.top.name !== 'ARCTIC P12 Slim PWM PST');
 
     const components = VERTICAL_COMPONENT_SPECS.filter((c) =>
       (hasBottomFans || c.id !== 'bottom') && (!isRadExhaust || c.id !== 'sideFilter'),
@@ -604,6 +611,15 @@ export function getCaseSpecs(
           ...c,
           name: `Vertical AeroDeck · 3× ${deckName}`,
           detail: `Lian Li B4-mATX Vertical AeroDeck (407 × 191 × 41.2 mm, B4-1X/B4-1W) bolted onto the front face with PVC magnetic filter, side tempered glass strips, relocated roof I/O, and 3 × ${deckName} (ITE 3) feeding unobstructed room air into the inner front bank.`,
+        };
+      }
+      if (c.id === 'top' && (hasCustomTop || isTopIntake)) {
+        return {
+          ...c,
+          name: `2× ${topName} (back${isTopIntake ? ' intake' : ''})`,
+          detail: isTopIntake
+            ? `Two ${topName} fans in the back tray (ITE 1) flipped to pull outside air horizontally (+X) through the stamped back steel mesh over the CPU/VRM/GPU backplate.`
+            : `Two ${topName} fans in the back exhaust tray (ITE 1), evacuating Screen Cooling and hose-pocket heat horizontally (-X).`,
         };
       }
       if (c.id === 'side' && (hasCustomRad || isRadExhaust)) {
@@ -623,11 +639,38 @@ export function getCaseSpecs(
             : `Stamped outer side mesh behind the vertical 360 × 120 mm filter and ${radName} intake bank.`,
         };
       }
+      if (c.id === 'bottom' && (hasUpperGpuLouver || hasBottomSpacers)) {
+        const modParts = [
+          ...(hasBottomSpacers ? ['12 mm GPU-side Spacers'] : []),
+          ...(hasUpperGpuLouver ? ['GPU Louver'] : []),
+        ].join(' + ');
+        const modDetail = hasUpperGpuLouver && hasBottomSpacers
+          ? 'fitted with two 12 mm GPU-side spacers (x = 245..257) above the lower and middle fans and a 120 mm louvered GPU deflector (x = 246..257) on the upper fan (y = 225..345) so intake air ducts tightly to the GPU.'
+          : hasUpperGpuLouver
+            ? 'fitted with a 120 mm louvered GPU deflector (x = 246..257) on the upper fan (y = 225..345) facing the GPU so upper bypass airflow bends down onto the GPU.'
+            : 'fitted with 12 mm GPU-side spacers (x = 245..257) above the lower and middle fans facing the GPU.';
+        return {
+          ...c,
+          name: `3× ARCTIC P12 Pro Reverse + ${modParts}`,
+          detail: `Three touching 120 × 120 × 27 mm ARCTIC P12 Pro Reverse fans inside the vertical front wall (ITE 2, x = 257..284), ${modDetail}`,
+        };
+      }
       return c;
     });
     const flows = VERTICAL_FLOW_SPECS.filter((f) => hasBottomFans || f.id !== 'bottom').map((f) => {
+      if (f.id === 'bottom' && (hasUpperGpuLouver || hasBottomSpacers)) {
+        const label = hasUpperGpuLouver && hasBottomSpacers
+          ? 'GPU spacers & louver'
+          : hasUpperGpuLouver
+            ? 'GPU louver'
+            : 'GPU spacers';
+        return { ...f, name: `Inner front intake (3× P12 Pro Reverse · ${label})` };
+      }
       if (f.id === 'aerodeck' && hasCustomDeck) {
         return { ...f, name: `Vertical AeroDeck intake (3× ${deckName})` };
+      }
+      if (f.id === 'top' && (hasCustomTop || isTopIntake)) {
+        return { ...f, name: `Back ${isTopIntake ? 'intake' : 'exhaust'} (2× ${topName})` };
       }
       if (f.id === 'side' && isRadExhaust) {
         return { ...f, name: 'Side exhaust through vertical radiator' };
@@ -645,6 +688,25 @@ export function getCaseSpecs(
             fix: 'Single-bank high-static-pressure curves feed the GPU and M2A_CPU SSD directly without series fan drag, saving power and cutting idle/gaming noise.',
           };
         }
+        if (hasUpperGpuLouver || hasBottomSpacers) {
+          const titleMod = hasUpperGpuLouver && hasBottomSpacers
+            ? 'GPU Louver + 12 mm Spacers'
+            : hasUpperGpuLouver
+              ? 'Upper P12 Pro Reverse GPU Louver'
+              : 'P12 Pro Reverse GPU Spacers';
+          return {
+            ...item,
+            title: hasCustomDeck
+              ? `Dual series intake: AeroDeck (${deckName}) + P12 Pro Reverse (${titleMod})`
+              : `Dual series intake + ${titleMod}`,
+            flow: hasUpperGpuLouver && hasBottomSpacers
+              ? 'Two 12 mm GPU-side spacers above the lower and middle P12 Pro Reverse fans (x = 245–257 mm, 2 mm from GPU) seal lower/middle intake onto the GPU fans, while the 120 mm downward louver on the upper fan bends > 300 mm bypass flow down onto the GPU.'
+              : hasUpperGpuLouver
+                ? 'A 120 mm downward-angled louvered deflector on the GPU-facing side of the upper P12 Pro Reverse fan (y = 225–345 mm) bends the > 300 mm upper bypass stream down onto the GPU tip and Screen Cooling zone.'
+                : 'Two 12 mm GPU-side spacers above the lower and middle P12 Pro Reverse fans (x = 245–257 mm, 2 mm from GPU) duct intake air straight into the GPU shroud.',
+            fix: 'Concentrates front-to-GPU delivery without changing 2.0.0 fan curves, curbing plenum gap spill and upper GPU bypass.',
+          };
+        }
         if (hasCustomDeck) {
           return {
             ...item,
@@ -659,7 +721,9 @@ export function getCaseSpecs(
           title: `Vertical 360 mm radiator + 3× ${radName} exhaust`,
           focus: 'side',
           flow: `3× ${radName} exhaust warm internal air outward through the 20-FPI radiator and stamped side mesh (external side filter removed).`,
-          fix: 'Front AeroDeck + inner bottom intakes carry all filtered room-air supply for positive pressure while the side radiator and back slim fans share exhaust load.',
+          fix: isTopIntake
+            ? 'Front AeroDeck + inner bottom intakes plus the back slim intake feed cool room air in for positive pressure while the side radiator rejects CPU/loop heat outward.'
+            : 'Front AeroDeck + inner bottom intakes carry all filtered room-air supply for positive pressure while the side radiator and back slim fans share exhaust load.',
         };
       }
       if (item.id === 'r-side' && hasCustomRad) {
@@ -669,14 +733,25 @@ export function getCaseSpecs(
           flow: `Swapped 3× ${radName} push outside air through the external filter + side mesh + 20-FPI radiator, supplying cool crossflow to RAM A2/B2 and M2A_CPU SSD.`,
         };
       }
-      if (item.id === 'r-back-slim' && fanHardware?.top && topName !== 'ARCTIC P12 Slim PWM PST') {
-        const topMaxH2o = fanHardware.top.pressureByCfm[0]?.[1];
-        const topMaxCfm = fanHardware.top.pressureByCfm.at(-1)?.[0];
+      if (item.id === 'r-back-slim' && (isTopIntake || hasCustomTop)) {
+        const topMaxH2o = fanHardware?.top?.pressureByCfm[0]?.[1];
+        const topMaxCfm = fanHardware?.top?.pressureByCfm.at(-1)?.[0];
+        const pqNote = topMaxH2o !== undefined && topMaxCfm !== undefined
+          ? ` (${topMaxH2o.toFixed(2)} mmH₂O shutoff, ${topMaxCfm.toFixed(1)} CFM free flow)`
+          : '';
         return {
           ...item,
-          title: `Back exhaust · 2× ${topName}`,
-          flow: `2 × ${topName} in the dropped top tray behind the steel deck and roof mesh (${topMaxH2o?.toFixed(2)} mmH₂O shutoff, ${topMaxCfm?.toFixed(1)} CFM free flow), clearing horizontal GPU Screen Cooling and buoyant warm air.`,
-          fix: 'Exhaust curves are calibrated to the installed fan’s live PWM→RPM map and published pressure–airflow curve.',
+          title: `Back ${isTopIntake ? 'intake' : 'exhaust'} · 2× ${topName}`,
+          flow: isTopIntake
+            ? (isRadExhaust
+              ? `2 × ${topName} in the dropped back tray pull room air inward (+X) through the stamped steel deck and mesh${pqNote}, feeding fresh air over the hose pocket, VRM, and GPU backplate toward the side radiator exhaust.`
+              : `2 × ${topName} in the dropped back tray pull room air inward (+X) through the stamped steel deck and mesh${pqNote}, feeding fresh air over the hose pocket, VRM, and GPU backplate while exhausting passively through open vents.`)
+            : `2 × ${topName} in the dropped top tray behind the steel deck and roof mesh${pqNote}, clearing horizontal GPU Screen Cooling and buoyant warm air.`,
+          fix: isTopIntake
+            ? (isRadExhaust
+              ? 'Filtered AeroDeck/bottom and unfiltered back intake feed cool room air toward the side radiator exhaust; restrain back intake duty so unfiltered mesh ingress and Screen Cooling counter-flow stay balanced.'
+              : 'All-intake positive pressure relies on passive top/bottom/front mesh bleed; restrain back intake duty so unfiltered mesh intake and Screen Cooling counter-flow stay balanced.')
+            : 'Exhaust curves are calibrated to the installed fan’s live PWM→RPM map and published pressure–airflow curve.',
         };
       }
       return item;
@@ -690,32 +765,51 @@ export function getCaseSpecs(
       center: VERTICAL_CASE_CENTER,
     };
   }
-  if (isRadExhaust) {
+  if (isRadExhaust || isTopIntake) {
     return {
-      components: COMPONENT_SPECS.filter((c) => c.id !== 'sideFilter').map((c) => {
-        if (c.id === 'side') {
+      components: COMPONENT_SPECS.filter((c) => !isRadExhaust || c.id !== 'sideFilter').map((c) => {
+        if (c.id === 'side' && isRadExhaust) {
           return {
             ...c,
             detail: 'Corsair Nautilus 360 RS (396 × 120 × 27 mm, 20 FPI) + three 25 mm RS120s exhausting warm case air outward through radiator → side mesh (52 mm stack, ITE 0).',
           };
         }
-        if (c.id === 'sideMesh') {
+        if (c.id === 'sideMesh' && isRadExhaust) {
           return { ...c, detail: 'Stamped outer side mesh behind the Corsair RS120 radiator exhaust bank (external side filter removed).' };
+        }
+        if (c.id === 'top' && isTopIntake) {
+          return {
+            ...c,
+            name: '2 stock top intake fans',
+            detail: 'Two stock Lian Li 120 × 120 × 15 mm slim fans flipped to intake downward (-Y) through the roof mesh and dropped top tray (ITE 1).',
+          };
         }
         return c;
       }),
-      flows: FLOW_SPECS.map((f) => (f.id === 'side' ? { ...f, name: 'Side exhaust through radiator' } : f)),
-      reasoning: REASONING_ITEMS.map((item) =>
-        item.id === 'r-side'
-          ? {
-              ...item,
-              title: 'Side radiator exhaust through 20-FPI core & mesh',
-              focus: 'side',
-              flow: '3× RS120 push internal case air outward through the 20-FPI radiator and stamped side mesh (external side filter removed).',
-              fix: 'Bottom intake supplies filtered cool air for positive pressure while the side radiator and top fans share exhaust heat rejection.',
-            }
-          : item,
-      ),
+      flows: FLOW_SPECS.map((f) => {
+        if (f.id === 'side' && isRadExhaust) return { ...f, name: 'Side exhaust through radiator' };
+        if (f.id === 'top' && isTopIntake) return { ...f, name: 'Top chassis intake' };
+        return f;
+      }),
+      reasoning: REASONING_ITEMS.map((item) => {
+        if (item.id === 'r-side' && isRadExhaust) {
+          return {
+            ...item,
+            title: 'Side radiator exhaust through 20-FPI core & mesh',
+            focus: 'side',
+            flow: '3× RS120 push internal case air outward through the 20-FPI radiator and stamped side mesh (external side filter removed).',
+            fix: 'Bottom intake supplies filtered cool air for positive pressure while the side radiator and top fans share exhaust heat rejection.',
+          };
+        }
+        if (item.id === 'r-hoses' && isTopIntake) {
+          return {
+            ...item,
+            title: 'Top intake over left-exit S-fold hoses',
+            flow: 'Two 15 mm slim fans push cool room air downward (-Y) onto the CPU block, VRM, and left-exit hoses; warm air vents passively out perimeter grilles.',
+          };
+        }
+        return item;
+      }),
       tableYMm: TABLE_Y_MM,
       deskGapMm: DESK_GAP_MM,
       center: CASE_CENTER,
@@ -735,6 +829,9 @@ export function buildCaseGeometry(
   layout: CaseLayoutId = 'horizontal',
   hasBottomFans = true,
   radiatorDirection: RadiatorDirection = 'intake',
+  topDirection: FanDirection = 'exhaust',
+  bottomMod?: BottomFanMod,
+  bottomSpacers = false,
 ): {
   groups: MeshGroup[];
   obj: Record<string, MeshGroup>;
@@ -744,7 +841,10 @@ export function buildCaseGeometry(
 } {
   const isVertical = layout === 'verticalAerodeck';
   const isRadExhaust = radiatorDirection === 'exhaust';
-  const specs = getCaseSpecs(layout, hasBottomFans, undefined, radiatorDirection);
+  const isTopIntake = topDirection === 'intake';
+  const hasUpperGpuLouver = isVertical && hasBottomFans && bottomMod === 'upperGpuLouver';
+  const hasBottomSpacers = isVertical && hasBottomFans && bottomSpacers;
+  const specs = getCaseSpecs(layout, hasBottomFans, undefined, radiatorDirection, topDirection, bottomMod, bottomSpacers);
   const tableY = specs.tableYMm;
   const roomFloorY = layoutRoomFloorYMm(layout);
   const groups: MeshGroup[] = specs.components.map((spec, i) => ({
@@ -975,6 +1075,44 @@ export function buildCaseGeometry(
     }
   }
 
+  function squareFanShroud(opts: {
+    id: string;
+    c: Vec3;
+    size: number;
+    axis: 'x' | 'y' | 'z';
+    depth: number;
+    square?: boolean;
+    worldSpace?: boolean;
+    faceColor?: string;
+    outerColor?: string;
+    boreColor?: string;
+    boreRatio?: number;
+  }) {
+    const {
+      id, c, size, axis, depth, square = true, worldSpace = false,
+      faceColor = '#242931', outerColor = '#1b2027', boreColor = '#1e242c', boreRatio = 0.9,
+    } = opts;
+    const r = size / 2;
+    const n = 32;
+    const place = (x: number, y: number, d: number): Vec3 => add(c, axis === 'z' ? [x, y, d] : axis === 'x' ? [d, y, x] : [x, d, y]);
+    const emitFanPoly = (pts: Vec3[], hex: string, mat: MaterialKey) => {
+      if (worldSpace) emitPoly(id, pts, hex, mat, undefined, 64);
+      else poly(id, pts, hex, mat, undefined, 64);
+    };
+    const ring = (a: number, s: number, d: number): Vec3 => place(Math.cos(a) * r * s, Math.sin(a) * r * s, d);
+    const border = (a: number, d: number): Vec3 => ring(a, square ? 1 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a))) : 1, d);
+    const d = depth / 2;
+
+    for (let i = 0; i < n; i++) {
+      const a = (i * 2 * Math.PI) / n;
+      const b = ((i + 1) * 2 * Math.PI) / n;
+      for (const q of [d, -d]) emitFanPoly([border(a, q), border(b, q), ring(b, boreRatio, q), ring(a, boreRatio, q)], faceColor, 'fanShroud');
+      emitFanPoly([border(a, d), border(a, -d), border(b, -d), border(b, d)], outerColor, 'fanShroud');
+      emitFanPoly([ring(a, boreRatio, d), ring(b, boreRatio, d), ring(b, boreRatio, -d), ring(a, boreRatio, -d)], boreColor, 'fanShroud');
+    }
+    return { r, d, ring, emitFanPoly };
+  }
+
   function fanAssembly(opts: {
     id: 'side' | 'top' | 'bottom' | 'aerodeck' | 'gpu' | 'psu';
     bank: 'radiator' | 'top' | 'bottom' | 'aerodeck' | 'gpu' | 'psu';
@@ -1007,25 +1145,7 @@ export function buildCaseGeometry(
       spinSign = 1,
       worldSpace = false,
     } = opts;
-    const r = size / 2;
-    const n = 32;
-    const place = (x: number, y: number, d: number): Vec3 => add(c, axis === 'z' ? [x, y, d] : axis === 'x' ? [d, y, x] : [x, d, y]);
-    const emitFanPoly = (pts: Vec3[], hex: string, mat: MaterialKey) => {
-      if (worldSpace) emitPoly(id, pts, hex, mat, undefined, 64);
-      else poly(id, pts, hex, mat, undefined, 64);
-    };
-    const ring = (a: number, s: number, d: number): Vec3 => place(Math.cos(a) * r * s, Math.sin(a) * r * s, d);
-    const border = (a: number, d: number): Vec3 => ring(a, square ? 1 / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a))) : 1, d);
-    const d = depth / 2;
-
-    // Static beveled shroud ring + corner damper accents + rear stator struts
-    for (let i = 0; i < n; i++) {
-      const a = (i * 2 * Math.PI) / n;
-      const b = ((i + 1) * 2 * Math.PI) / n;
-      for (const q of [d, -d]) emitFanPoly([border(a, q), border(b, q), ring(b, 0.9, q), ring(a, 0.9, q)], '#242931', 'fanShroud');
-      emitFanPoly([border(a, d), border(a, -d), border(b, -d), border(b, d)], '#1b2027', 'fanShroud');
-      emitFanPoly([ring(a, 0.9, d), ring(b, 0.9, d), ring(b, 0.9, -d), ring(a, 0.9, -d)], '#1e242c', 'fanShroud');
-    }
+    const { r, d, ring, emitFanPoly } = squareFanShroud({ id, c, size, axis, depth, square, worldSpace });
     // 4 thin rear stator struts connecting shroud to motor frame
     for (let s = 0; s < 4; s++) {
       const sa = (s * Math.PI) / 2 + 0.35;
@@ -1672,7 +1792,7 @@ export function buildCaseGeometry(
     [376, 325, 67.5],
   ]);
 
-  // Top exhaust & touching bottom intake fans + passive vents
+  // Top exhaust/intake & touching bottom intake fans + passive vents
   [99, 222].forEach((x, idx) => {
     fanAssembly({
       id: 'top',
@@ -1685,8 +1805,12 @@ export function buildCaseGeometry(
       hubColor: '#3a414c',
       bladeColor: '#252b34',
       bladeCount: 9,
+      spinSign: isTopIntake ? -1 : 1,
     });
-    airflow('top', [
+    airflow('top', isTopIntake ? [
+      [x, 337, 94],
+      [x, 248, 94],
+    ] : [
       [x, 248, 94],
       [x, 337, 94],
     ]);
@@ -1713,6 +1837,13 @@ export function buildCaseGeometry(
           [x, TABLE_Y_MM + 3, 95],
           [x, 42, 95],
         ]);
+      } else if (hasUpperGpuLouver && idx === 2) {
+        airflow('bottom', [
+          [x, -8, 95],
+          [x, 31, 95],
+          [x - 14, 42, 92],
+          [x - 36, 62, 86],
+        ]);
       } else {
         airflow('bottom', [
           [x, -8, 95],
@@ -1720,10 +1851,76 @@ export function buildCaseGeometry(
         ]);
       }
     });
-    airflow('bottom', [
-      [BOTTOM_FAN_CENTERS[2], 33, 95],
-      [BOTTOM_FAN_CENTERS[2], 122, 95],
-    ]);
+    if (hasBottomSpacers) {
+      // Two 12 mm hollow 120 mm spacers mounted above the lower & middle P12 Pro Reverse fans (yh = 31..43 -> X = 245..257, 2 mm from GPU)
+      for (const cx of [BOTTOM_FAN_CENTERS[0], BOTTOM_FAN_CENTERS[1]]) {
+        squareFanShroud({
+          id: 'bottom',
+          c: [cx, 37, 95],
+          size: BOTTOM_FAN_WIDTH_MM,
+          axis: 'y',
+          depth: 12,
+          faceColor: '#2a313b',
+          outerColor: '#232932',
+          boreColor: '#20262f',
+          boreRatio: 0.92,
+        });
+      }
+    }
+    if (hasUpperGpuLouver) {
+      // 120 mm louvered air-vent grill on GPU-facing outlet (yh = 31..42 -> X = 246..257) of upper P12 Pro Reverse (slot 2)
+      const lx0 = BOTTOM_FAN_CENTERS[2] - BOTTOM_FAN_WIDTH_MM / 2;
+      const lx1 = BOTTOM_FAN_CENTERS[2] + BOTTOM_FAN_WIDTH_MM / 2;
+      const lz0 = 35;
+      const lz1 = 155;
+      const lyBase = 31;
+      const lDepth = 11;
+      // Perimeter mounting flange, upper bypass-blocking hood, and side guide skirts
+      box('bottom', [lx0, lyBase, lz0], [7, 3.5, 120], '#1c2128', 'fanShroud');
+      box('bottom', [lx1 - 7, lyBase, lz0], [7, lDepth, 120], '#1c2128', 'fanShroud');
+      box('bottom', [lx0 + 7, lyBase, lz0], [106, lDepth, 5], '#1f252d', 'fanShroud');
+      box('bottom', [lx0 + 7, lyBase, lz1 - 5], [106, lDepth, 5], '#1f252d', 'fanShroud');
+      for (const sx of [lx0 + 7.5, lx1 - 7.5]) {
+        for (const sz of [lz0 + 7.5, lz1 - 7.5]) {
+          box('bottom', [sx - 4.5, lyBase + 3.5, sz - 4.5], [9, 1.0, 9], '#242b34', 'fanShroud');
+          box('bottom', [sx - 1.5, lyBase + 4.5, sz - 1.5], [3, 0.8, 3], '#8f9aa6', 'heatsinkBrushed');
+        }
+      }
+      // Six angled louver slats sloping downward (-xh -> -Y) across the GPU-facing exit (yh = 31.5..41.5)
+      const slatThick = 2.0;
+      const slatSlopeDx = -10;
+      const slatZb = lz0 + 5;
+      const slatZf = lz1 - 5;
+      const slatYb = lyBase + 0.5;
+      const slatYf = lyBase + lDepth - 0.5;
+      for (const xBack of [242, 259, 276, 293, 310, 327]) {
+        const xFront = xBack + slatSlopeDx;
+        const p: Vec3[] = [
+          [xBack, slatYb, slatZb],
+          [xBack + slatThick, slatYb, slatZb],
+          [xFront + slatThick, slatYf, slatZb],
+          [xFront, slatYf, slatZb],
+          [xBack, slatYb, slatZf],
+          [xBack + slatThick, slatYb, slatZf],
+          [xFront + slatThick, slatYf, slatZf],
+          [xFront, slatYf, slatZf],
+        ];
+        for (const face of [
+          [3, 2, 1, 0], [4, 5, 6, 7], [0, 1, 5, 4], [7, 6, 2, 3], [4, 7, 3, 0], [1, 2, 6, 5],
+        ]) {
+          poly('bottom', face.map((idx) => p[idx]), '#2a313c', 'fanShroud', undefined, 64);
+        }
+      }
+      airflow('bottom', [
+        [BOTTOM_FAN_CENTERS[2] - 18, 36, 90],
+        [BOTTOM_FAN_CENTERS[2] - 48, 92, 84],
+      ]);
+    } else {
+      airflow('bottom', [
+        [BOTTOM_FAN_CENTERS[2], 33, 95],
+        [BOTTOM_FAN_CENTERS[2], 122, 95],
+      ]);
+    }
   }
   if (isVertical) {
     // Lian Li B4-mATX Vertical AeroDeck (407 × 191 × 41.2 mm real -> scaled to match 400/420 chassis top-flush)

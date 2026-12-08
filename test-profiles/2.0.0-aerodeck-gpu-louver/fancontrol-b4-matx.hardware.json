@@ -1,0 +1,13 @@
+{
+  "label": "2.0.0-aerodeck (GPU Louver + Spacers)",
+  "baseProfileId": "stable200Aerodeck",
+  "layout": "verticalAerodeck",
+  "bottomMod": "upperGpuLouver",
+  "bottomSpacers": true,
+  "category": "Test profiles",
+  "fans": {
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

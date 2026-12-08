@@ -89,6 +89,53 @@ export const AERODECK_202_LITE_CURVE_SETS = {
   pumpCpuBoost: [[25, 75], [61, 75], [70, 100]],
 };
 
+export const AERODECK_200_ALL_INTAKE_CURVE_SETS = {
+  ...AERODECK_200_CURVE_SETS,
+  // Filtered side radiator (3x RS120): widen 62-73.5 C CPU plateau so 32 C micro-bursts stay < 150 RPM,
+  // flatten idle SSD creep, and supply quiet filtered intake on sensor faults
+  radCpu: [[25, 20], [57, 20], [62, 35], [73.5, 38], [76.5, 52], [80, 62], [83, 73], [87.2, 76], [88.3, 100]],
+  radSsd: [[25, 20], [49, 22], [52.5, 34], [56, 48], [60.5, 62], [64.5, 74]],
+  radGpuFallbackDuty: 64,
+  radSsdFallbackDuty: 64,
+  radDimmFallbackDuty: 56,
+  cpuHighTempHold: { loadTemp: 88.5, idleTemp: 85.0, exhaustLoadSpeed: 28 },
+
+  // Back Intake (2x Lian Li B4 stock slim, unfiltered mesh):
+  // 12% (~335 RPM, ~0.66 Pa shutoff) prevents reverse backflow at idle/gaming while staying <14% unfiltered fraction;
+  // scales to 20-27% under hot 4K/dusty/combined loads to stay ahead of chamber pressure without excess dust ingress.
+  topMinPercent: 12,
+  topCpu: [[25, 12], [70, 12], [76, 16], [81, 20], [85, 23], [88.5, 27], [92, 30], [96, 34]],
+  topGpuEdge: [[25, 12], [62, 12], [70, 15], [76, 19], [81, 22], [85, 24]],
+  topGpuHotspot: [[25, 12], [70, 12], [78, 15], [85, 19], [91, 22], [97, 25]],
+  topGpuVram: [[25, 12], [70, 12], [78, 15], [84, 19], [89, 22], [93, 25]],
+  topSsd: [[25, 12], [54, 12], [58, 24], [61.5, 44], [65, 64]],
+  topDimm: [[25, 12], [54, 12], [60, 20], [64, 36], [67.5, 52], [71, 68]],
+  topHarshFilter: [[25, 12], [87.0, 12], [90.5, 24], [94.5, 27]],
+  topSimCpu: [[25, 0], [77, 0], [83, 16], [88.5, 22], [94, 26]],
+  topSimGpu: [[25, 0], [75, 0], [82, 16], [88, 22], [94, 26]],
+  topCpuFallbackDuty: 50,
+  topGpuFallbackDuty: 45,
+  topSsdFallbackDuty: 42,
+  topDimmFallbackDuty: 30,
+
+  // Inner Front Intake (3x P12 Pro Reverse, filtered): keep series step behind AeroDeck
+  bottomGpuFallbackDuty: 46,
+  bottomSsdFallbackDuty: 36,
+  bottomDimmFallbackDuty: 20,
+
+  // Outer Vertical AeroDeck (3x P12 Pro PST CO, filtered): lead bottom & balance filtered intake on faults quietly
+  aerodeckGpuFallbackDuty: 54,
+  aerodeckSsdFallbackDuty: 44,
+  aerodeckDimmFallbackDuty: 24,
+};
+
+export const AERODECK_200_LITE_ALL_INTAKE_CURVE_SETS = {
+  ...AERODECK_200_ALL_INTAKE_CURVE_SETS,
+  // Lite omits standalone SSD/DIMM sub-curves: lift RS120 gently above 55.3 C CPU so 15-min idle keeps SSD < 65 C,
+  // while keeping 56-72.5 C monotonic and flat (+6 s upDelay) so light bursts avoid backflow and 32 C bursts stay < 150 RPM.
+  radCpu: [[25, 20], [55.3, 21], [56.0, 37.5], [62, 37.8], [72.5, 39.0], [76, 52], [80, 62], [83, 73], [87.2, 76], [88.3, 100]],
+};
+
 export const AERODECK_202_LITE_RAD_EXHAUST_CURVE_SETS = {
   ...AERODECK_202_LITE_CURVE_SETS,
   // Side 360mm radiator as exhaust (no external filter): keeps 25C sustained CPU/combined below 90C while avoiding premature 100% negative pressure
@@ -117,6 +164,78 @@ export const AERODECK_202_LITE_RAD_EXHAUST_CURVE_SETS = {
   aerodeckGpuHotspot: [[25, 8], [63, 8], [71, 16], [79, 25], [86, 35], [91, 44], [97, 56]],
   aerodeckCpuAssist: [[25, 8], [59.0, 8], [62.5, 24], [71, 34], [78, 44], [84, 56], [88.5, 67], [93, 80]],
   aerodeckCpuFallbackDuty: 76,
+};
+
+export const AERODECK_202_RAD_EXHAUST_TOP_INTAKE_CURVE_SETS = {
+  ...AERODECK_200_CURVE_SETS,
+  pumpFloor: 75,
+  pumpCpuBoost: [[25, 75], [61, 75], [70, 100]],
+
+  // Side 360mm radiator as exhaust (3x RS120, external filter removed):
+  // Ramps smoothly for CPU/combined headroom while staying behind filtered AeroDeck+Bottom intake so case pressure stays >= 0.
+  radCpu: [[25, 20], [58, 20], [63, 27], [71.5, 32], [75.5, 42], [80, 54], [84, 64], [87.5, 74], [91, 86], [94.5, 100]],
+  radHarshFilter: [[25, 20], [90.0, 20], [93.0, 82], [96.5, 100]],
+  radGpuEdge: [[25, 20], [66, 20], [74, 22], [80, 27], [84, 34]],
+  radGpuHotspot: [[25, 20], [72, 20], [80, 22], [86, 28], [91, 40], [95, 60]],
+  radGpuVram: [[25, 20], [72, 20], [80, 22], [86, 27], [90, 36], [94, 50]],
+  radSsd: [[25, 20], [45.0, 20], [50.0, 26], [55.0, 38], [59.5, 50], [63.5, 58]],
+  radDimm: [[25, 20], [55, 20], [61, 24], [65, 30], [68.5, 40], [71, 50]],
+  radCpuFallbackDuty: 70,
+  radGpuFallbackDuty: 44,
+  radSsdFallbackDuty: 36,
+  radDimmFallbackDuty: 28,
+  cpuHighTempHold: { loadTemp: 92.0, idleTemp: 87.5, exhaustLoadSpeed: 20 },
+
+  // Back Intake (2x Lian Li B4 stock slim, unfiltered mesh):
+  // 10% floor (~277 RPM) prevents reverse backflow under gentle positive pressure while keeping unfiltered fraction <= 14%.
+  topMinPercent: 10,
+  topCpu: [[25, 10], [79, 10], [85, 12.5], [90, 15], [94, 17], [97, 20]],
+  topGpuEdge: [[25, 10], [68, 10], [76, 12], [82, 13], [86, 15]],
+  topGpuHotspot: [[25, 10], [76, 10], [84, 12], [90, 14], [96, 16]],
+  topGpuVram: [[25, 10], [76, 10], [84, 12], [89, 14], [94, 16]],
+  topSsd: [[25, 10], [55.5, 10], [60.0, 12.5], [63.5, 15], [65.0, 22]],
+  topDimm: [[25, 10], [56, 10], [61, 15], [65, 24], [68, 34], [71, 44]],
+  topHarshFilter: [[25, 10], [89.5, 10], [93.5, 16], [97.0, 20]],
+  topSimCpu: [[25, 0], [82, 0], [88, 12], [93, 15], [97, 18]],
+  topSimGpu: [[25, 0], [80, 0], [86, 12], [91, 15], [96, 18]],
+  topCpuFallbackDuty: 50,
+  topGpuFallbackDuty: 45,
+  topSsdFallbackDuty: 42,
+  topDimmFallbackDuty: 30,
+
+  // Inner Front Intake (3x P12 Pro Reverse, filtered): trails AeroDeck while shedding gently (6 %/s) on cooldown
+  bottomMinPercent: 8,
+  bottomGpuEdge: [[25, 8], [62, 8], [69, 14], [75, 20], [80, 27], [85, 36]],
+  bottomGpuHotspot: [[25, 8], [71, 8], [79, 14], [86, 22], [91, 30], [97, 38]],
+  bottomGpuVram: [[25, 8], [68, 8], [77, 14], [84, 20], [89, 27], [93.5, 35]],
+  bottomCpuAssist: [[25, 8], [59.0, 8], [63.0, 14], [72.0, 21], [79.0, 34], [84.0, 45], [88.0, 55], [92.0, 66], [95.0, 78]],
+  bottomSsdAssist: [[25, 8], [45.0, 8], [50.0, 14], [55.0, 28], [59.5, 42], [63.5, 50]],
+  bottomCpuFallbackDuty: 64,
+  bottomGpuFallbackDuty: 54,
+  bottomSsdFallbackDuty: 48,
+  bottomDimmFallbackDuty: 36,
+
+  // Outer Vertical AeroDeck (3x P12 Pro PST CO, filtered): primary room-air supply ahead of bottom + radiator exhaust
+  aerodeckMinPercent: 14,
+  aerodeckGpuEdge: [[25, 14], [55, 14], [62, 20], [69, 28], [76, 36], [81, 44], [86, 54]],
+  aerodeckGpuHotspot: [[25, 14], [63, 14], [71, 20], [79, 28], [86, 37], [91, 46], [97, 56]],
+  aerodeckGpuVram: [[25, 14], [66, 14], [76, 21], [83, 29], [88.5, 37], [93.5, 48]],
+  aerodeckCpuAssist: [[25, 14], [59.0, 14], [63.0, 21], [72.0, 30], [79.0, 45], [84.0, 60], [88.0, 72], [92.0, 84], [95.0, 96]],
+  aerodeckSsdAssist: [[25, 14], [44.0, 14], [49.0, 20], [54.5, 38], [59.5, 54], [63.5, 64]],
+  aerodeckCpuFallbackDuty: 82,
+  aerodeckGpuFallbackDuty: 64,
+  aerodeckSsdFallbackDuty: 60,
+  aerodeckDimmFallbackDuty: 46,
+};
+
+export const AERODECK_202_LITE_RAD_EXHAUST_TOP_INTAKE_CURVE_SETS = {
+  ...AERODECK_202_RAD_EXHAUST_TOP_INTAKE_CURVE_SETS,
+  // Lite omits standalone SSD/DIMM curves: lift filtered AeroDeck+Bottom+Rad above 54.4 C CPU (6s upDelay, burst-immune)
+  // so 15-min idle (~44/32/45%) & 8-hr 1080p gaming (~52.5/44/56%) keep M2A_CPU SSD < 65 C while keeping back intake <= 12-13%.
+  radCpu: [[25, 20], [54.4, 20.5], [55.0, 44], [58.5, 45], [60.5, 52.5], [66.5, 53.5], [72.5, 54.5], [77.5, 55.5], [81.5, 59], [85, 66], [88, 75], [91, 86], [94.5, 100]],
+  topCpu: [[25, 10], [59.5, 10], [63.5, 12.5], [79, 12.5], [85, 14], [90, 16], [94, 18], [97, 20]],
+  bottomCpuAssist: [[25, 8], [54.4, 8.5], [55.0, 32], [58.5, 33], [60.5, 44], [66.5, 45], [72.5, 46], [79.0, 47], [84.0, 49], [88.0, 56], [92.0, 67], [95.0, 78]],
+  aerodeckCpuAssist: [[25, 14], [54.4, 14.5], [55.0, 45], [58.5, 46], [60.5, 56], [66.5, 57], [72.5, 58], [79.0, 59], [84.0, 63], [88.0, 73], [92.0, 85], [95.0, 96]],
 };
 
 function applyCappedGpuFallback(fc, targetCurveName, dutyCurveName, capCurveName, capDuty) {
@@ -253,83 +372,183 @@ export function buildAeroDeck200Config(sourcePath, curves = AERODECK_200_CURVE_S
   return config;
 }
 
-export function buildAeroDeck202LiteRadExhaustConfig(sourcePath, curves = AERODECK_202_LITE_RAD_EXHAUST_CURVE_SETS) {
-  const config = buildAeroDeck200Config(sourcePath, curves, true);
-  const fc = config.FanControl;
-  const byName = new Map(fc.FanCurves.map((c) => [c.Name, c]));
-  const radControl = fc.Controls.find((c) => c.Identifier === '/lpc/it8696e/control/0');
-  if (radControl) {
-    radControl.NickName = 'Side Exhaust - Nautilus Radiator';
-    const tach = fc.FanSensors.find(({ Identifier }) => Identifier === radControl.PairedFanSensor?.Identifier);
-    if (tach) tach.NickName = 'Side Exhaust - Nautilus Radiator RPM';
+function renameCurveRefs(fc, renameFn) {
+  for (const curve of fc.FanCurves) {
+    curve.Name = renameFn(curve.Name);
+    for (const child of curve.SelectedFanCurves ?? []) {
+      child.Name = renameFn(child.Name);
+    }
   }
+  for (const control of fc.Controls) {
+    if (control.SelectedFanCurve) control.SelectedFanCurve.Name = renameFn(control.SelectedFanCurve.Name);
+  }
+}
 
-  // Give AeroDeck CPU assist the same 6s burst-rejection hysteresis as radCpu/topCpu so 3s bursts stay quiet
-  const adCpuAssist = byName.get('Vertical AeroDeck intake · CPU assist');
-  if (adCpuAssist?.HysteresisConfig) {
-    adCpuAssist.HysteresisConfig = {
-      ...adCpuAssist.HysteresisConfig,
+function setControlLabel(fc, identifier, nickName, tachNickName) {
+  const control = fc.Controls.find((c) => c.Identifier === identifier);
+  if (!control) return;
+  control.NickName = nickName;
+  const tach = fc.FanSensors.find(({ Identifier }) => Identifier === control.PairedFanSensor?.Identifier);
+  if (tach) tach.NickName = tachNickName;
+}
+
+function applyBurstHysteresis(curve) {
+  if (!curve?.HysteresisConfig) return;
+  curve.HysteresisConfig = {
+    ...curve.HysteresisConfig,
+    ResponseTimeUp: 6,
+    ResponseTimeDown: 3,
+    HysteresisValueUp: 1.0,
+    HysteresisValueDown: 1.5,
+  };
+}
+
+function ensureBottomCpuAssist(fc, curves) {
+  if (!curves.bottomCpuAssist) return;
+  const byName = new Map(fc.FanCurves.map((c) => [c.Name, c]));
+  const existing = byName.get('P12 Pro Reverse bottom intake · CPU assist');
+  if (existing) {
+    applyBurstHysteresis(existing);
+    return;
+  }
+  const botMix = byName.get('P12 Pro Reverse bottom intake');
+  const botEdge = byName.get('P12 Pro Reverse bottom intake · GPU edge');
+  if (!botEdge) throw new Error('Missing bottom edge curve');
+  const botCpu = {
+    Name: 'P12 Pro Reverse bottom intake · CPU assist',
+    IsHidden: true,
+    CommandMode: 0,
+    SelectedTempSource: { Identifier: '/amdcpu/0/temperature/2' },
+    Points: curves.bottomCpuAssist.map(fmtPoint),
+    MaximumTemperature: 120,
+    MinimumTemperature: 0,
+    MaximumCommand: 100,
+    HysteresisConfig: {
       ResponseTimeUp: 6,
       ResponseTimeDown: 3,
       HysteresisValueUp: 1.0,
       HysteresisValueDown: 1.5,
-    };
-  }
+      IgnoreHysteresisAtLimits: false,
+    },
+  };
+  const botIdx = fc.FanCurves.indexOf(botMix);
+  if (botIdx >= 0) fc.FanCurves.splice(botIdx, 0, botCpu);
+  else fc.FanCurves.push(botCpu);
+  botMix?.SelectedFanCurves?.push({ Name: botCpu.Name });
+}
 
-  // Add inner bottom CPU assist so series intake scales together cleanly under CPU/combined loads
-  if (curves.bottomCpuAssist) {
-    const botMix = byName.get('P12 Pro Reverse bottom intake');
-    const botEdge = byName.get('P12 Pro Reverse bottom intake · GPU edge');
-    const botCpu = {
-      Name: 'P12 Pro Reverse bottom intake · CPU assist',
-      IsHidden: true,
-      CommandMode: 0,
-      SelectedTempSource: { Identifier: '/amdcpu/0/temperature/2' },
-      Points: curves.bottomCpuAssist.map(fmtPoint),
-      MaximumTemperature: 120,
-      MinimumTemperature: 0,
-      MaximumCommand: 100,
-      HysteresisConfig: {
-        ResponseTimeUp: 6,
-        ResponseTimeDown: 3,
-        HysteresisValueUp: 1.0,
-        HysteresisValueDown: 1.5,
-        IgnoreHysteresisAtLimits: false,
-      },
-    };
-    const botIdx = fc.FanCurves.indexOf(botMix);
-    if (botIdx >= 0) fc.FanCurves.splice(botIdx, 0, botCpu);
-    else fc.FanCurves.push(botCpu);
-    botMix?.SelectedFanCurves?.push({ Name: botCpu.Name });
-    if (!botEdge) throw new Error('Missing bottom edge curve');
-  }
+function setSensorFallbackDuty(fc, prefix, duty) {
+  const byName = new Map(fc.FanCurves.map((c) => [c.Name, c]));
+  const flat = byName.get(`${prefix} · fallback duty`);
+  if (flat) flat.Percent = duty;
+  const present = byName.get(`${prefix} · reading present`);
+  if (present) present.Points = [[0, 0], [4, 0], [12, duty], [120, duty]].map(fmtPoint);
+}
 
-  // Add CPU telemetry fallbacks on AeroDeck + Bottom so CPU sensor loss keeps positive pressure
+function attachFallbackToMix(fc, mixName, sourceFallbackName, dutyCurveName, capCurveName, capDuty) {
+  if (capDuty === undefined) return;
+  const byName = new Map(fc.FanCurves.map((c) => [c.Name, c]));
+  const targetMix = byName.get(mixName);
+  if (!targetMix?.SelectedFanCurves) return;
+  const duty = makeFlatCurve(dutyCurveName, capDuty);
+  const capped = makeMixCurve(capCurveName, [sourceFallbackName, dutyCurveName], 3, true);
+  const idx = fc.FanCurves.indexOf(targetMix);
+  if (idx >= 0) fc.FanCurves.splice(idx, 0, duty, capped);
+  else fc.FanCurves.push(duty, capped);
+  const existing = targetMix.SelectedFanCurves.find((c) => c.Name === sourceFallbackName);
+  if (existing) existing.Name = capCurveName;
+  else targetMix.SelectedFanCurves.push({ Name: capCurveName });
+}
+
+function attachAllIntakeFallbacks(fc, curves) {
+  const ssdCeiling = Math.max(47, curves.radSsdFallbackDuty ?? 0, curves.aerodeckSsdFallbackDuty ?? 0, curves.bottomSsdFallbackDuty ?? 0, curves.topSsdFallbackDuty ?? 0);
+  setSensorFallbackDuty(fc, 'SSD', ssdCeiling);
+  const dimmCeiling = Math.max(34, curves.radDimmFallbackDuty ?? 0, curves.aerodeckDimmFallbackDuty ?? 0, curves.bottomDimmFallbackDuty ?? 0, curves.topDimmFallbackDuty ?? 0);
+  setSensorFallbackDuty(fc, 'DIMM 1', dimmCeiling);
+  setSensorFallbackDuty(fc, 'DIMM 3', dimmCeiling);
+
+  attachFallbackToMix(fc, 'B4 top exhaust', 'SSD · telemetry fallback', 'Back intake · SSD telemetry fallback duty', 'Back intake · SSD telemetry fallback', curves.topSsdFallbackDuty);
+  attachFallbackToMix(fc, 'B4 top exhaust', 'DIMM 1 · telemetry fallback', 'Back intake · DIMM 1 telemetry fallback duty', 'Back intake · DIMM 1 telemetry fallback', curves.topDimmFallbackDuty);
+  attachFallbackToMix(fc, 'B4 top exhaust', 'DIMM 3 · telemetry fallback', 'Back intake · DIMM 3 telemetry fallback duty', 'Back intake · DIMM 3 telemetry fallback', curves.topDimmFallbackDuty);
+
+  attachFallbackToMix(fc, 'RS120 radiator intake', 'GPU · telemetry fallback', 'Radiator · GPU telemetry fallback duty', 'Radiator · GPU telemetry fallback', curves.radGpuFallbackDuty);
+  attachFallbackToMix(fc, 'RS120 radiator intake', 'SSD · telemetry fallback', 'Radiator · SSD telemetry fallback duty', 'Radiator · SSD telemetry fallback', curves.radSsdFallbackDuty);
+  attachFallbackToMix(fc, 'RS120 radiator intake', 'DIMM 1 · telemetry fallback', 'Radiator · DIMM 1 telemetry fallback duty', 'Radiator · DIMM 1 telemetry fallback', curves.radDimmFallbackDuty);
+  attachFallbackToMix(fc, 'RS120 radiator intake', 'DIMM 3 · telemetry fallback', 'Radiator · DIMM 3 telemetry fallback duty', 'Radiator · DIMM 3 telemetry fallback', curves.radDimmFallbackDuty);
+
+  for (const [mixName, prefix, cpuCap, dimmCap] of [
+    ['Vertical AeroDeck intake', 'AeroDeck intake', curves.aerodeckCpuFallbackDuty, curves.aerodeckDimmFallbackDuty],
+    ['P12 Pro Reverse bottom intake', 'Bottom intake', curves.bottomCpuFallbackDuty, curves.bottomDimmFallbackDuty],
+  ]) {
+    attachFallbackToMix(fc, mixName, 'CPU · telemetry fallback', `${prefix} · CPU telemetry fallback duty`, `${prefix} · CPU telemetry fallback`, cpuCap);
+    attachFallbackToMix(fc, mixName, 'DIMM 1 · telemetry fallback', `${prefix} · DIMM 1 telemetry fallback duty`, `${prefix} · DIMM 1 telemetry fallback`, dimmCap);
+    attachFallbackToMix(fc, mixName, 'DIMM 3 · telemetry fallback', `${prefix} · DIMM 3 telemetry fallback duty`, `${prefix} · DIMM 3 telemetry fallback`, dimmCap);
+  }
+}
+
+export function buildAeroDeck202LiteRadExhaustConfig(sourcePath, curves = AERODECK_202_LITE_RAD_EXHAUST_CURVE_SETS) {
+  const config = buildAeroDeck200Config(sourcePath, curves, true);
+  const fc = config.FanControl;
+  const byName = new Map(fc.FanCurves.map((c) => [c.Name, c]));
+  setControlLabel(fc, '/lpc/it8696e/control/0', 'Side Exhaust - Nautilus Radiator', 'Side Exhaust - Nautilus Radiator RPM');
+  applyBurstHysteresis(byName.get('Vertical AeroDeck intake · CPU assist'));
+  ensureBottomCpuAssist(fc, curves);
+
   for (const [mixName, dutyName, capName, capDuty] of [
     ['Vertical AeroDeck intake', 'AeroDeck intake · CPU telemetry fallback duty', 'AeroDeck intake · CPU telemetry fallback', curves.aerodeckCpuFallbackDuty],
     ['P12 Pro Reverse bottom intake', 'Bottom intake · CPU telemetry fallback duty', 'Bottom intake · CPU telemetry fallback', curves.bottomCpuFallbackDuty],
   ]) {
-    if (capDuty === undefined) continue;
-    const mix = byName.get(mixName);
-    if (!mix) continue;
-    const duty = makeFlatCurve(dutyName, capDuty);
-    const capped = makeMixCurve(capName, ['CPU · telemetry fallback', dutyName], 3, true);
-    const idx = fc.FanCurves.indexOf(mix);
-    if (idx >= 0) fc.FanCurves.splice(idx, 0, duty, capped);
-    else fc.FanCurves.push(duty, capped);
-    mix.SelectedFanCurves.push({ Name: capName });
+    attachFallbackToMix(fc, mixName, 'CPU · telemetry fallback', dutyName, capName, capDuty);
   }
 
-  const renameRadName = (name) => name.replace(/^RS120 radiator intake\b/, 'RS120 radiator exhaust');
-  for (const curve of fc.FanCurves) {
-    curve.Name = renameRadName(curve.Name);
-    for (const child of curve.SelectedFanCurves ?? []) {
-      child.Name = renameRadName(child.Name);
-    }
+  renameCurveRefs(fc, (name) => name.replace(/^RS120 radiator intake\b/, 'RS120 radiator exhaust'));
+  return config;
+}
+
+export function buildAeroDeck200AllIntakeConfig(sourcePath, curves = AERODECK_200_ALL_INTAKE_CURVE_SETS, isLite = false) {
+  const config = buildAeroDeck200Config(sourcePath, curves, isLite);
+  const fc = config.FanControl;
+  const byName = new Map(fc.FanCurves.map((c) => [c.Name, c]));
+  setControlLabel(fc, '/lpc/it8696e/control/1', 'Back Intake - Lian Li B4 Stock Slim Fans', 'Back Intake - Lian Li B4 Stock Slim Fans RPM');
+  applyBurstHysteresis(byName.get('Vertical AeroDeck intake · CPU assist'));
+  attachAllIntakeFallbacks(fc, curves);
+
+  renameCurveRefs(fc, (name) => name
+    .replace(/^B4 top exhaust\b/, 'B4 top intake')
+    .replace(/^Top exhaust\b/, 'Top intake')
+    .replace(/^Exhaust · /, 'Back intake · '));
+  return config;
+}
+
+export function buildAeroDeck202RadExhaustTopIntakeConfig(
+  sourcePath,
+  curves = AERODECK_202_RAD_EXHAUST_TOP_INTAKE_CURVE_SETS,
+  isLite = false,
+) {
+  const config = buildAeroDeck200Config(sourcePath, curves, isLite);
+  const fc = config.FanControl;
+  const byName = new Map(fc.FanCurves.map((c) => [c.Name, c]));
+  setControlLabel(fc, '/lpc/it8696e/control/0', 'Side Exhaust - Nautilus Radiator', 'Side Exhaust - Nautilus Radiator RPM');
+  setControlLabel(fc, '/lpc/it8696e/control/1', 'Back Intake - Lian Li B4 Stock Slim Fans', 'Back Intake - Lian Li B4 Stock Slim Fans RPM');
+  // Shed radiator exhaust & unfiltered back intake quickly while keeping filtered AeroDeck/bottom intake positive during cooldown.
+  for (const [id, stepDown] of [
+    ['/lpc/it8696e/control/0', 12],
+    ['/lpc/it8696e/control/1', 13],
+    ['/lpc/it8696e/control/2', 6],
+    ['/lpc/it8696e/control/3', 6],
+  ]) {
+    const ctrl = fc.Controls.find((c) => c.Identifier === id);
+    if (ctrl) ctrl.SelectedCommandStepDown = stepDown;
   }
-  for (const control of fc.Controls) {
-    if (control.SelectedFanCurve) control.SelectedFanCurve.Name = renameRadName(control.SelectedFanCurve.Name);
-  }
+  applyBurstHysteresis(byName.get('Vertical AeroDeck intake · CPU assist'));
+  ensureBottomCpuAssist(fc, curves);
+  attachAllIntakeFallbacks(fc, curves);
+
+  renameCurveRefs(fc, (name) => name
+    .replace(/^RS120 radiator intake\b/, 'RS120 radiator exhaust')
+    .replace(/^B4 top exhaust\b/, 'B4 top intake')
+    .replace(/^Top exhaust\b/, 'Top intake')
+    .replace(/^Exhaust · /, 'Back intake · '));
   return config;
 }
 
@@ -337,6 +556,10 @@ export function writeAeroDeck200Profiles(
   fullCurves = AERODECK_200_CURVE_SETS,
   liteCurves = AERODECK_200_LITE_CURVE_SETS,
   lite202Curves = AERODECK_202_LITE_CURVE_SETS,
+  allIntakeFullCurves = AERODECK_200_ALL_INTAKE_CURVE_SETS,
+  allIntakeLiteCurves = AERODECK_200_LITE_ALL_INTAKE_CURVE_SETS,
+  radExhaustTopIntakeFullCurves = AERODECK_202_RAD_EXHAUST_TOP_INTAKE_CURVE_SETS,
+  radExhaustTopIntakeLiteCurves = AERODECK_202_LITE_RAD_EXHAUST_TOP_INTAKE_CURVE_SETS,
 ) {
   const variants = [
     {
@@ -377,13 +600,75 @@ export function writeAeroDeck200Profiles(
       category: 'Test profiles',
       curves: AERODECK_202_LITE_RAD_EXHAUST_CURVE_SETS,
     },
+    {
+      name: '2.0.2-aerodeck-rad-exhaust-top-intake',
+      label: '2.0.2-aerodeck (Rad Exhaust · Top Intake)',
+      baseProfileId: 'stable200Aerodeck',
+      sourcePath: join(SOURCE_ROOT, 'stable/1.1.0/fancontrol-b4-matx.json'),
+      outDir: join(SOURCE_ROOT, 'test-profiles/2.0.2-aerodeck-rad-exhaust-top-intake'),
+      isLite: false,
+      radiatorDirection: 'exhaust',
+      topDirection: 'intake',
+      category: 'Test profiles',
+      curves: radExhaustTopIntakeFullCurves,
+    },
+    {
+      name: '2.0.2-lite-aerodeck-rad-exhaust-top-intake',
+      label: '2.0.2-lite-aerodeck (Rad Exhaust · Top Intake)',
+      baseProfileId: 'stable202LiteAerodeck',
+      sourcePath: join(SOURCE_ROOT, 'stable/1.1.0-lite/fancontrol-b4-matx.json'),
+      outDir: join(SOURCE_ROOT, 'test-profiles/2.0.2-lite-aerodeck-rad-exhaust-top-intake'),
+      isLite: true,
+      radiatorDirection: 'exhaust',
+      topDirection: 'intake',
+      category: 'Test profiles',
+      curves: radExhaustTopIntakeLiteCurves,
+    },
+    {
+      name: '2.0.0-aerodeck-all-intake',
+      label: '2.0.0-aerodeck (All Intake)',
+      baseProfileId: 'stable200Aerodeck',
+      sourcePath: join(SOURCE_ROOT, 'stable/1.1.0/fancontrol-b4-matx.json'),
+      outDir: join(SOURCE_ROOT, 'test-profiles/2.0.0-aerodeck-all-intake'),
+      isLite: false,
+      topDirection: 'intake',
+      category: 'Test profiles',
+      curves: allIntakeFullCurves,
+    },
+    {
+      name: '2.0.0-lite-aerodeck-all-intake',
+      label: '2.0.0-lite-aerodeck (All Intake)',
+      baseProfileId: 'stable200LiteAerodeck',
+      sourcePath: join(SOURCE_ROOT, 'stable/1.1.0-lite/fancontrol-b4-matx.json'),
+      outDir: join(SOURCE_ROOT, 'test-profiles/2.0.0-lite-aerodeck-all-intake'),
+      isLite: true,
+      topDirection: 'intake',
+      category: 'Test profiles',
+      curves: allIntakeLiteCurves,
+    },
+    {
+      name: '2.0.0-aerodeck-gpu-louver',
+      label: '2.0.0-aerodeck (GPU Louver + Spacers)',
+      baseProfileId: 'stable200Aerodeck',
+      sourcePath: join(SOURCE_ROOT, 'stable/1.1.0/fancontrol-b4-matx.json'),
+      outDir: join(SOURCE_ROOT, 'test-profiles/2.0.0-aerodeck-gpu-louver'),
+      isLite: false,
+      bottomMod: 'upperGpuLouver',
+      bottomSpacers: true,
+      category: 'Test profiles',
+      curves: fullCurves,
+    },
   ];
 
   const written = [];
   for (const variant of variants) {
-    const config = variant.radiatorDirection === 'exhaust'
-      ? buildAeroDeck202LiteRadExhaustConfig(variant.sourcePath, variant.curves)
-      : buildAeroDeck200Config(variant.sourcePath, variant.curves, variant.isLite);
+    const config = variant.radiatorDirection === 'exhaust' && variant.topDirection === 'intake'
+      ? buildAeroDeck202RadExhaustTopIntakeConfig(variant.sourcePath, variant.curves, variant.isLite)
+      : variant.radiatorDirection === 'exhaust'
+        ? buildAeroDeck202LiteRadExhaustConfig(variant.sourcePath, variant.curves)
+        : variant.topDirection === 'intake'
+          ? buildAeroDeck200AllIntakeConfig(variant.sourcePath, variant.curves, variant.isLite)
+          : buildAeroDeck200Config(variant.sourcePath, variant.curves, variant.isLite);
     validateProfileConfig(config);
     mkdirSync(variant.outDir, { recursive: true });
     const outPath = join(variant.outDir, 'fancontrol-b4-matx.json');
@@ -395,6 +680,9 @@ export function writeAeroDeck200Profiles(
         baseProfileId: variant.baseProfileId,
         layout: 'verticalAerodeck',
         ...(variant.radiatorDirection ? { radiatorDirection: variant.radiatorDirection } : {}),
+        ...(variant.topDirection ? { topDirection: variant.topDirection } : {}),
+        ...(variant.bottomMod ? { bottomMod: variant.bottomMod } : {}),
+        ...(variant.bottomSpacers ? { bottomSpacers: variant.bottomSpacers } : {}),
         ...(variant.category ? { category: variant.category } : {}),
         fans: {
           top: 'lianLiB4StockSlim',

@@ -1,0 +1,2531 @@
+{
+  "__VERSION__": "286",
+  "FanControl": {
+    "Controls": [
+      {
+        "NickName": "Side Intake - Nautilus Radiator",
+        "Identifier": "/lpc/it8696e/control/0",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "RS120 radiator intake"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/0"
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 20,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 6,
+        "ManualControlValue": 50,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            10,
+            0,
+            false
+          ],
+          [
+            20,
+            424,
+            false
+          ],
+          [
+            30,
+            629,
+            false
+          ],
+          [
+            40,
+            840,
+            false
+          ],
+          [
+            50,
+            1047,
+            false
+          ],
+          [
+            60,
+            1252,
+            false
+          ],
+          [
+            70,
+            1459,
+            false
+          ],
+          [
+            80,
+            1673,
+            false
+          ],
+          [
+            90,
+            1882,
+            false
+          ],
+          [
+            100,
+            2090,
+            false
+          ]
+        ]
+      },
+      {
+        "NickName": "Back Intake - Lian Li B4 Stock Slim Fans",
+        "Identifier": "/lpc/it8696e/control/1",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "B4 top intake"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/1"
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 12,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 13,
+        "ManualControlValue": 50,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            10,
+            277,
+            false
+          ],
+          [
+            20,
+            577,
+            false
+          ],
+          [
+            30,
+            840,
+            false
+          ],
+          [
+            40,
+            1070,
+            false
+          ],
+          [
+            50,
+            1256,
+            false
+          ],
+          [
+            60,
+            1438,
+            false
+          ],
+          [
+            70,
+            1600,
+            false
+          ],
+          [
+            80,
+            1745,
+            false
+          ],
+          [
+            90,
+            1872,
+            false
+          ],
+          [
+            100,
+            2009,
+            false
+          ]
+        ]
+      },
+      {
+        "NickName": "Inner Front Intake - ARCTIC P12 Pro Reverse",
+        "Identifier": "/lpc/it8696e/control/2",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "P12 Pro Reverse bottom intake"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/2"
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 5,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 11,
+        "ManualControlValue": 100,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            10,
+            594,
+            false
+          ],
+          [
+            20,
+            864,
+            false
+          ],
+          [
+            30,
+            1135,
+            false
+          ],
+          [
+            40,
+            1407,
+            false
+          ],
+          [
+            50,
+            1668,
+            false
+          ],
+          [
+            60,
+            1938,
+            false
+          ],
+          [
+            70,
+            2195,
+            false
+          ],
+          [
+            80,
+            2466,
+            false
+          ],
+          [
+            90,
+            2736,
+            false
+          ],
+          [
+            100,
+            3013,
+            false
+          ]
+        ]
+      },
+      {
+        "NickName": "Vertical AeroDeck Intake - ARCTIC P12 Pro PST CO",
+        "Identifier": "/lpc/it8696e/control/3",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "Vertical AeroDeck intake"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/3"
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 8,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 11,
+        "ManualControlValue": 50,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": []
+      },
+      {
+        "NickName": "AIO Pump - Nautilus 360 RS",
+        "Identifier": "/lpc/it8696e/control/4",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "Nautilus pump"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/4"
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 0,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 4,
+        "ManualControlValue": 100,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            0,
+            1554,
+            false
+          ],
+          [
+            1,
+            1574,
+            false
+          ],
+          [
+            10,
+            1720,
+            false
+          ],
+          [
+            20,
+            1896,
+            false
+          ],
+          [
+            30,
+            2052,
+            false
+          ],
+          [
+            40,
+            2215,
+            false
+          ],
+          [
+            50,
+            2377,
+            false
+          ],
+          [
+            60,
+            2516,
+            false
+          ],
+          [
+            70,
+            2671,
+            false
+          ],
+          [
+            80,
+            2833,
+            false
+          ],
+          [
+            90,
+            3030,
+            false
+          ],
+          [
+            100,
+            3184,
+            false
+          ]
+        ]
+      },
+      {
+        "NickName": "Unassigned ITE Control 5",
+        "Identifier": "/lpc/it8696e/control/5",
+        "IsHidden": true,
+        "Enable": false,
+        "SelectedFanCurve": null,
+        "SelectedOffset": 0,
+        "PairedFanSensor": null,
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 0,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 8,
+        "SelectedCommandStepDown": 8,
+        "ManualControlValue": 50,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": []
+      },
+      {
+        "NickName": "GPU Fans - RX 9070 GRE",
+        "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/control",
+        "IsHidden": true,
+        "Enable": false,
+        "SelectedFanCurve": null,
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/fan"
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 0,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 30,
+        "SelectedCommandStepDown": 6,
+        "ManualControlValue": 100,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            0,
+            0,
+            false
+          ],
+          [
+            1,
+            1062,
+            false
+          ],
+          [
+            10,
+            1062,
+            false
+          ],
+          [
+            20,
+            1062,
+            false
+          ],
+          [
+            30,
+            1489,
+            false
+          ],
+          [
+            40,
+            1919,
+            false
+          ],
+          [
+            50,
+            2240,
+            false
+          ],
+          [
+            60,
+            2621,
+            false
+          ],
+          [
+            70,
+            2935,
+            false
+          ],
+          [
+            80,
+            3176,
+            false
+          ],
+          [
+            90,
+            3448,
+            false
+          ],
+          [
+            100,
+            3843,
+            false
+          ]
+        ]
+      }
+    ],
+    "CustomSensors": [
+      {
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "NickName": "CPU - Ryzen 9800X3D",
+        "Identifier": "Offset/CPU - Ryzen 9800X3D",
+        "IsHidden": false,
+        "Offset": 0,
+        "Proportional": false
+      },
+      {
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU"
+        },
+        "NickName": "GPU - Edge",
+        "Identifier": "Offset/GPU - Edge",
+        "IsHidden": false,
+        "Offset": 0,
+        "Proportional": false
+      },
+      {
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "NickName": "GPU - Hotspot",
+        "Identifier": "Offset/GPU - Hotspot",
+        "IsHidden": false,
+        "Offset": 0,
+        "Proportional": false
+      },
+      {
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Memory"
+        },
+        "NickName": "GPU - VRAM",
+        "Identifier": "Offset/GPU - VRAM",
+        "IsHidden": false,
+        "Offset": 0,
+        "Proportional": false
+      },
+      {
+        "SelectedTempSource": {
+          "Identifier": "/nvme/0/temperature/0"
+        },
+        "NickName": "SSD - Samsung 9100 PRO",
+        "Identifier": "Offset/SSD - Samsung 9100 PRO",
+        "IsHidden": false,
+        "Offset": 0,
+        "Proportional": false
+      },
+      {
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/1/temperature/0"
+        },
+        "NickName": "RAM - DIMM 1",
+        "Identifier": "Offset/RAM - DIMM 1",
+        "IsHidden": false,
+        "Offset": 0,
+        "Proportional": false
+      },
+      {
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/3/temperature/0"
+        },
+        "NickName": "RAM - DIMM 3",
+        "Identifier": "Offset/RAM - DIMM 3",
+        "IsHidden": false,
+        "Offset": 0,
+        "Proportional": false
+      },
+      {
+        "NickName": "RAM - DIMM Average",
+        "Identifier": "Mix/RAM - DIMM Average",
+        "IsHidden": true,
+        "AllowMissingSensor": false,
+        "SelectedMixFunction": 0,
+        "SelectedSensors": [
+          {
+            "Identifier": "Offset/RAM - DIMM 1"
+          },
+          {
+            "Identifier": "Offset/RAM - DIMM 3"
+          }
+        ]
+      },
+      {
+        "NickName": "Overall Temperature (Avg)",
+        "Identifier": "Mix/Overall Temperature (Avg)",
+        "IsHidden": false,
+        "AllowMissingSensor": false,
+        "SelectedMixFunction": 0,
+        "SelectedSensors": [
+          {
+            "Identifier": "Offset/CPU - Ryzen 9800X3D"
+          },
+          {
+            "Identifier": "Offset/GPU - Edge"
+          },
+          {
+            "Identifier": "Offset/SSD - Samsung 9100 PRO"
+          },
+          {
+            "Identifier": "Mix/RAM - DIMM Average"
+          }
+        ]
+      },
+      {
+        "NickName": "Hottest Temperature",
+        "Identifier": "Mix/Hottest Temperature",
+        "IsHidden": false,
+        "AllowMissingSensor": false,
+        "SelectedMixFunction": 1,
+        "SelectedSensors": [
+          {
+            "Identifier": "Offset/CPU - Ryzen 9800X3D"
+          },
+          {
+            "Identifier": "Offset/GPU - Edge"
+          },
+          {
+            "Identifier": "Offset/GPU - Hotspot"
+          },
+          {
+            "Identifier": "Offset/GPU - VRAM"
+          },
+          {
+            "Identifier": "Offset/SSD - Samsung 9100 PRO"
+          },
+          {
+            "Identifier": "Offset/RAM - DIMM 1"
+          },
+          {
+            "Identifier": "Offset/RAM - DIMM 3"
+          }
+        ]
+      }
+    ],
+    "FanCurves": [
+      {
+        "Name": "CPU · high-temperature hold",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "LoadFanSpeed": 100,
+        "LoadTemperature": 88.5,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 85,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2
+        }
+      },
+      {
+        "Name": "Back intake · CPU high-temperature hold",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "LoadFanSpeed": 28,
+        "LoadTemperature": 88.5,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 85,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2
+        }
+      },
+      {
+        "Name": "GPU edge · high-temperature hold",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU"
+        },
+        "LoadFanSpeed": 100,
+        "LoadTemperature": 80.5,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 75,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2
+        }
+      },
+      {
+        "Name": "GPU hotspot · high-temperature hold",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "LoadFanSpeed": 100,
+        "LoadTemperature": 94.5,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 88,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2
+        }
+      },
+      {
+        "Name": "GPU VRAM · high-temperature hold",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Memory"
+        },
+        "LoadFanSpeed": 100,
+        "LoadTemperature": 89.5,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 84,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2
+        }
+      },
+      {
+        "Name": "SSD · high-temperature hold",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/nvme/0/temperature/0"
+        },
+        "LoadFanSpeed": 100,
+        "LoadTemperature": 63,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 58,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2
+        }
+      },
+      {
+        "Name": "DIMM 1 · high-temperature hold",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/1/temperature/0"
+        },
+        "LoadFanSpeed": 100,
+        "LoadTemperature": 69,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 63,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2
+        }
+      },
+      {
+        "Name": "DIMM 3 · high-temperature hold",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/3/temperature/0"
+        },
+        "LoadFanSpeed": 100,
+        "LoadTemperature": 69,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 63,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2
+        }
+      },
+      {
+        "Name": "Nautilus pump · high-temperature boost hold",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "LoadFanSpeed": 100,
+        "LoadTemperature": 84,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 76,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 10
+        }
+      },
+      {
+        "Name": "CPU · fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 100
+      },
+      {
+        "Name": "CPU · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,100",
+          "120,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "CPU · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "CPU · fallback duty"
+          },
+          {
+            "Name": "CPU · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "GPU edge · fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 54
+      },
+      {
+        "Name": "GPU edge · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,54",
+          "120,54"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "GPU edge · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "GPU edge · fallback duty"
+          },
+          {
+            "Name": "GPU edge · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "GPU hotspot · fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 54
+      },
+      {
+        "Name": "GPU hotspot · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,54",
+          "120,54"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "GPU hotspot · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "GPU hotspot · fallback duty"
+          },
+          {
+            "Name": "GPU hotspot · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "GPU VRAM · fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 54
+      },
+      {
+        "Name": "GPU VRAM · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Memory"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,54",
+          "120,54"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "GPU VRAM · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "GPU VRAM · fallback duty"
+          },
+          {
+            "Name": "GPU VRAM · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "GPU · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "GPU edge · telemetry fallback"
+          },
+          {
+            "Name": "GPU hotspot · telemetry fallback"
+          },
+          {
+            "Name": "GPU VRAM · telemetry fallback"
+          }
+        ],
+        "SelectedMixFunction": 0
+      },
+      {
+        "Name": "SSD · fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 64
+      },
+      {
+        "Name": "SSD · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/nvme/0/temperature/0"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,64",
+          "120,64"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "SSD · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "SSD · fallback duty"
+          },
+          {
+            "Name": "SSD · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "DIMM 1 · fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 56
+      },
+      {
+        "Name": "DIMM 1 · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/1/temperature/0"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,56",
+          "120,56"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "DIMM 1 · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 1 · fallback duty"
+          },
+          {
+            "Name": "DIMM 1 · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "DIMM 3 · fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 56
+      },
+      {
+        "Name": "DIMM 3 · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/3/temperature/0"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,56",
+          "120,56"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "DIMM 3 · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 3 · fallback duty"
+          },
+          {
+            "Name": "DIMM 3 · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "RS120 radiator intake · CPU",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,20",
+          "57,20",
+          "62,35",
+          "73.5,38",
+          "76.5,52",
+          "80,62",
+          "83,73",
+          "87.2,76",
+          "88.3,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 6,
+          "ResponseTimeDown": 3,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "RS120 radiator intake · GPU edge assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU"
+        },
+        "Points": [
+          "25,20",
+          "63,20",
+          "71,23",
+          "78,28",
+          "81.5,36",
+          "84,52"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 3,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "RS120 radiator intake · GPU hotspot assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "Points": [
+          "25,20",
+          "68,20",
+          "77,23",
+          "84,34",
+          "89,56",
+          "93,84",
+          "96,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 3,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "RS120 radiator intake · GPU VRAM assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Memory"
+        },
+        "Points": [
+          "25,20",
+          "68,20",
+          "77,23",
+          "84,28",
+          "89,38",
+          "92.5,56"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 3,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "RS120 radiator intake · SSD assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/nvme/0/temperature/0"
+        },
+        "Points": [
+          "25,20",
+          "49,22",
+          "52.5,34",
+          "56,48",
+          "60.5,62",
+          "64.5,74"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 2,
+          "ResponseTimeDown": 8,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 2.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "RS120 radiator intake · DIMM 1 assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/1/temperature/0"
+        },
+        "Points": [
+          "25,20",
+          "54,20",
+          "60,26",
+          "64.5,36",
+          "68,48",
+          "71,60"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 2,
+          "ResponseTimeDown": 3,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 1.2,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "RS120 radiator intake · DIMM 3 assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/3/temperature/0"
+        },
+        "Points": [
+          "25,20",
+          "54,20",
+          "60,26",
+          "64.5,36",
+          "68,48",
+          "71,60"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 2,
+          "ResponseTimeDown": 3,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 1.2,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Radiator · CPU telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 98
+      },
+      {
+        "Name": "Radiator · CPU telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "CPU · telemetry fallback"
+          },
+          {
+            "Name": "Radiator · CPU telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "B4 top intake · CPU",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,12",
+          "70,12",
+          "76,16",
+          "81,20",
+          "85,23",
+          "88.5,27",
+          "92,30",
+          "96,34"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 6,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "B4 top intake · GPU edge",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU"
+        },
+        "Points": [
+          "25,12",
+          "62,12",
+          "70,15",
+          "76,19",
+          "81,22",
+          "85,24"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "B4 top intake · GPU hotspot",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "Points": [
+          "25,12",
+          "70,12",
+          "78,15",
+          "85,19",
+          "91,22",
+          "97,25"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "B4 top intake · GPU VRAM",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Memory"
+        },
+        "Points": [
+          "25,12",
+          "70,12",
+          "78,15",
+          "84,19",
+          "89,22",
+          "93,25"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "B4 top intake · SSD",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/nvme/0/temperature/0"
+        },
+        "Points": [
+          "25,12",
+          "54,12",
+          "58,24",
+          "61.5,44",
+          "65,64"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 8,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 2.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "B4 top intake · DIMM 1",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/1/temperature/0"
+        },
+        "Points": [
+          "25,12",
+          "54,12",
+          "60,20",
+          "64,36",
+          "67.5,52",
+          "71,68"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 2,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 1.2,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "B4 top intake · DIMM 3",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/3/temperature/0"
+        },
+        "Points": [
+          "25,12",
+          "54,12",
+          "60,20",
+          "64,36",
+          "67.5,52",
+          "71,68"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 2,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 1.2,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Back intake · CPU telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 50
+      },
+      {
+        "Name": "Back intake · CPU telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "CPU · telemetry fallback"
+          },
+          {
+            "Name": "Back intake · CPU telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "P12 Pro Reverse bottom intake · GPU edge",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU"
+        },
+        "Points": [
+          "25,5",
+          "64,5",
+          "72,10",
+          "78,13",
+          "82,15",
+          "86,18"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "P12 Pro Reverse bottom intake · GPU hotspot",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "Points": [
+          "25,5",
+          "72,5",
+          "81,9",
+          "88,12",
+          "92,14",
+          "97,17"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "P12 Pro Reverse bottom intake · GPU VRAM",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Memory"
+        },
+        "Points": [
+          "25,5",
+          "68,5",
+          "77,10",
+          "84,13",
+          "89,15",
+          "93.5,18"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "P12 Pro Reverse bottom intake · CPU assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,5",
+          "90.5,5",
+          "94,10",
+          "97,14"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 4,
+          "ResponseTimeDown": 4,
+          "HysteresisValueUp": 1.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "P12 Pro Reverse bottom intake · SSD assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/nvme/0/temperature/0"
+        },
+        "Points": [
+          "25,5",
+          "59,5",
+          "62.5,20",
+          "65,34"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 8,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 2.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Bottom intake · SSD telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 36
+      },
+      {
+        "Name": "Bottom intake · SSD telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "SSD · telemetry fallback"
+          },
+          {
+            "Name": "Bottom intake · SSD telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Nautilus pump · constant floor",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 0
+      },
+      {
+        "Name": "Nautilus pump · CPU boost",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,0",
+          "72.5,0",
+          "78,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 10,
+          "HysteresisValueUp": 0.5,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "RS120 radiator intake · harsh-filter thermal protection",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,20",
+          "87.8,20",
+          "88.4,98",
+          "89.2,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 3,
+          "HysteresisValueUp": 0.5,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "RS120 radiator intake ? post-load recovery",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "LoadFanSpeed": 22,
+        "LoadTemperature": 72,
+        "IdleFanSpeed": 0,
+        "IdleTemperature": 58,
+        "ResponseTimeConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 8
+        }
+      },
+      {
+        "Name": "Vertical AeroDeck intake · GPU edge",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU"
+        },
+        "Points": [
+          "25,8",
+          "55,8",
+          "62,15",
+          "69,20",
+          "76,26",
+          "81,30",
+          "86,36"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Vertical AeroDeck intake · GPU hotspot",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "Points": [
+          "25,8",
+          "64,8",
+          "72,13",
+          "79,18",
+          "86,24",
+          "91,28",
+          "97,34"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Vertical AeroDeck intake · GPU VRAM",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Memory"
+        },
+        "Points": [
+          "25,8",
+          "66,8",
+          "76,14",
+          "83,20",
+          "88.5,26",
+          "93.5,32"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Vertical AeroDeck intake · CPU assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,8",
+          "89.5,8",
+          "93,14",
+          "96,20"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 6,
+          "ResponseTimeDown": 3,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Vertical AeroDeck intake · SSD assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/nvme/0/temperature/0"
+        },
+        "Points": [
+          "25,8",
+          "56.5,8",
+          "60.5,26",
+          "65,42"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 8,
+          "HysteresisValueUp": 1,
+          "HysteresisValueDown": 2.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "AeroDeck intake · SSD telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 44
+      },
+      {
+        "Name": "AeroDeck intake · SSD telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "SSD · telemetry fallback"
+          },
+          {
+            "Name": "AeroDeck intake · SSD telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Radiator · GPU telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 64
+      },
+      {
+        "Name": "Radiator · GPU telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "GPU · telemetry fallback"
+          },
+          {
+            "Name": "Radiator · GPU telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Radiator · SSD telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 64
+      },
+      {
+        "Name": "Radiator · SSD telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "SSD · telemetry fallback"
+          },
+          {
+            "Name": "Radiator · SSD telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Radiator · DIMM 1 telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 56
+      },
+      {
+        "Name": "Radiator · DIMM 1 telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 1 · telemetry fallback"
+          },
+          {
+            "Name": "Radiator · DIMM 1 telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Radiator · DIMM 3 telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 56
+      },
+      {
+        "Name": "Radiator · DIMM 3 telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 3 · telemetry fallback"
+          },
+          {
+            "Name": "Radiator · DIMM 3 telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "RS120 radiator intake",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "RS120 radiator intake · CPU"
+          },
+          {
+            "Name": "RS120 radiator intake · GPU edge assist"
+          },
+          {
+            "Name": "RS120 radiator intake · GPU hotspot assist"
+          },
+          {
+            "Name": "RS120 radiator intake · GPU VRAM assist"
+          },
+          {
+            "Name": "RS120 radiator intake · SSD assist"
+          },
+          {
+            "Name": "RS120 radiator intake · DIMM 1 assist"
+          },
+          {
+            "Name": "RS120 radiator intake · DIMM 3 assist"
+          },
+          {
+            "Name": "CPU · high-temperature hold"
+          },
+          {
+            "Name": "Radiator · CPU telemetry fallback"
+          },
+          {
+            "Name": "RS120 radiator intake · harsh-filter thermal protection"
+          },
+          {
+            "Name": "RS120 radiator intake ? post-load recovery"
+          },
+          {
+            "Name": "Radiator · GPU telemetry fallback"
+          },
+          {
+            "Name": "Radiator · SSD telemetry fallback"
+          },
+          {
+            "Name": "Radiator · DIMM 1 telemetry fallback"
+          },
+          {
+            "Name": "Radiator · DIMM 3 telemetry fallback"
+          }
+        ],
+        "SelectedMixFunction": 0
+      },
+      {
+        "Name": "B4 top intake · harsh-filter thermal protection",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,12",
+          "87,12",
+          "90.5,24",
+          "94.5,27"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 1,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.5,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Top intake · no simultaneous-load demand",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 0
+      },
+      {
+        "Name": "Top intake · CPU contribution to simultaneous load",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,0",
+          "77,0",
+          "83,16",
+          "88.5,22",
+          "94,26"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 2,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 1.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Top intake · GPU contribution to simultaneous load",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "Points": [
+          "25,0",
+          "75,0",
+          "82,16",
+          "88,22",
+          "94,26"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 2,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 1.2,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Top intake · CPU contribution to simultaneous load or zero",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedMixFunction": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "Top intake · CPU contribution to simultaneous load"
+          },
+          {
+            "Name": "Top intake · no simultaneous-load demand"
+          }
+        ]
+      },
+      {
+        "Name": "Top intake · GPU contribution to simultaneous load or zero",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedMixFunction": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "Top intake · GPU contribution to simultaneous load"
+          },
+          {
+            "Name": "Top intake · no simultaneous-load demand"
+          }
+        ]
+      },
+      {
+        "Name": "Top intake · simultaneous CPU and GPU load",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedMixFunction": 3,
+        "SelectedFanCurves": [
+          {
+            "Name": "Top intake · CPU contribution to simultaneous load or zero"
+          },
+          {
+            "Name": "Top intake · GPU contribution to simultaneous load or zero"
+          }
+        ]
+      },
+      {
+        "Name": "Back intake · GPU telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 45
+      },
+      {
+        "Name": "Back intake · GPU telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "GPU · telemetry fallback"
+          },
+          {
+            "Name": "Back intake · GPU telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Back intake · SSD telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 42
+      },
+      {
+        "Name": "Back intake · SSD telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "SSD · telemetry fallback"
+          },
+          {
+            "Name": "Back intake · SSD telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Back intake · DIMM 1 telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 30
+      },
+      {
+        "Name": "Back intake · DIMM 1 telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 1 · telemetry fallback"
+          },
+          {
+            "Name": "Back intake · DIMM 1 telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Back intake · DIMM 3 telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 30
+      },
+      {
+        "Name": "Back intake · DIMM 3 telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 3 · telemetry fallback"
+          },
+          {
+            "Name": "Back intake · DIMM 3 telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "B4 top intake",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "B4 top intake · CPU"
+          },
+          {
+            "Name": "B4 top intake · GPU edge"
+          },
+          {
+            "Name": "B4 top intake · GPU hotspot"
+          },
+          {
+            "Name": "B4 top intake · GPU VRAM"
+          },
+          {
+            "Name": "B4 top intake · SSD"
+          },
+          {
+            "Name": "B4 top intake · DIMM 1"
+          },
+          {
+            "Name": "B4 top intake · DIMM 3"
+          },
+          {
+            "Name": "Back intake · CPU high-temperature hold"
+          },
+          {
+            "Name": "GPU edge · high-temperature hold"
+          },
+          {
+            "Name": "GPU hotspot · high-temperature hold"
+          },
+          {
+            "Name": "GPU VRAM · high-temperature hold"
+          },
+          {
+            "Name": "SSD · high-temperature hold"
+          },
+          {
+            "Name": "DIMM 1 · high-temperature hold"
+          },
+          {
+            "Name": "DIMM 3 · high-temperature hold"
+          },
+          {
+            "Name": "Back intake · CPU telemetry fallback"
+          },
+          {
+            "Name": "Back intake · GPU telemetry fallback"
+          },
+          {
+            "Name": "Back intake · SSD telemetry fallback"
+          },
+          {
+            "Name": "Back intake · DIMM 1 telemetry fallback"
+          },
+          {
+            "Name": "Back intake · DIMM 3 telemetry fallback"
+          },
+          {
+            "Name": "B4 top intake · harsh-filter thermal protection"
+          },
+          {
+            "Name": "Top intake · simultaneous CPU and GPU load"
+          }
+        ],
+        "SelectedMixFunction": 0
+      },
+      {
+        "Name": "Bottom intake · GPU telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 46
+      },
+      {
+        "Name": "Bottom intake · GPU telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "GPU · telemetry fallback"
+          },
+          {
+            "Name": "Bottom intake · GPU telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Bottom intake · DIMM 1 telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 20
+      },
+      {
+        "Name": "Bottom intake · DIMM 1 telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 1 · telemetry fallback"
+          },
+          {
+            "Name": "Bottom intake · DIMM 1 telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Bottom intake · DIMM 3 telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 20
+      },
+      {
+        "Name": "Bottom intake · DIMM 3 telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 3 · telemetry fallback"
+          },
+          {
+            "Name": "Bottom intake · DIMM 3 telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "P12 Pro Reverse bottom intake",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "P12 Pro Reverse bottom intake · GPU edge"
+          },
+          {
+            "Name": "P12 Pro Reverse bottom intake · GPU hotspot"
+          },
+          {
+            "Name": "P12 Pro Reverse bottom intake · GPU VRAM"
+          },
+          {
+            "Name": "P12 Pro Reverse bottom intake · CPU assist"
+          },
+          {
+            "Name": "P12 Pro Reverse bottom intake · SSD assist"
+          },
+          {
+            "Name": "GPU edge · high-temperature hold"
+          },
+          {
+            "Name": "GPU hotspot · high-temperature hold"
+          },
+          {
+            "Name": "GPU VRAM · high-temperature hold"
+          },
+          {
+            "Name": "Bottom intake · GPU telemetry fallback"
+          },
+          {
+            "Name": "Bottom intake · SSD telemetry fallback"
+          },
+          {
+            "Name": "Bottom intake · DIMM 1 telemetry fallback"
+          },
+          {
+            "Name": "Bottom intake · DIMM 3 telemetry fallback"
+          }
+        ],
+        "SelectedMixFunction": 0
+      },
+      {
+        "Name": "Nautilus pump",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "Nautilus pump · constant floor"
+          },
+          {
+            "Name": "Nautilus pump · CPU boost"
+          },
+          {
+            "Name": "Nautilus pump · high-temperature boost hold"
+          },
+          {
+            "Name": "CPU · high-temperature hold"
+          },
+          {
+            "Name": "CPU · telemetry fallback"
+          }
+        ],
+        "SelectedMixFunction": 0
+      },
+      {
+        "Name": "AeroDeck intake · DIMM 1 telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 24
+      },
+      {
+        "Name": "AeroDeck intake · DIMM 1 telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 1 · telemetry fallback"
+          },
+          {
+            "Name": "AeroDeck intake · DIMM 1 telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "AeroDeck intake · DIMM 3 telemetry fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 24
+      },
+      {
+        "Name": "AeroDeck intake · DIMM 3 telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "DIMM 3 · telemetry fallback"
+          },
+          {
+            "Name": "AeroDeck intake · DIMM 3 telemetry fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "Vertical AeroDeck intake",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "Vertical AeroDeck intake · GPU edge"
+          },
+          {
+            "Name": "Vertical AeroDeck intake · GPU hotspot"
+          },
+          {
+            "Name": "Vertical AeroDeck intake · GPU VRAM"
+          },
+          {
+            "Name": "Vertical AeroDeck intake · CPU assist"
+          },
+          {
+            "Name": "Vertical AeroDeck intake · SSD assist"
+          },
+          {
+            "Name": "GPU edge · high-temperature hold"
+          },
+          {
+            "Name": "GPU hotspot · high-temperature hold"
+          },
+          {
+            "Name": "GPU VRAM · high-temperature hold"
+          },
+          {
+            "Name": "GPU · telemetry fallback"
+          },
+          {
+            "Name": "AeroDeck intake · SSD telemetry fallback"
+          },
+          {
+            "Name": "AeroDeck intake · DIMM 1 telemetry fallback"
+          },
+          {
+            "Name": "AeroDeck intake · DIMM 3 telemetry fallback"
+          }
+        ],
+        "SelectedMixFunction": 0
+      }
+    ],
+    "FanSensors": [
+      {
+        "Identifier": "/lpc/it8696e/fan/0",
+        "IsHidden": false,
+        "NickName": "Side Intake - Nautilus Radiator RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/1",
+        "IsHidden": false,
+        "NickName": "Back Intake - Lian Li B4 Stock Slim Fans RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/2",
+        "IsHidden": false,
+        "NickName": "Bottom Intake - ARCTIC P12 Pro Reverse RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/3",
+        "IsHidden": false,
+        "NickName": "Vertical AeroDeck 3x P12 Pro PST CO RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/4",
+        "IsHidden": false,
+        "NickName": "AIO Pump - Nautilus 360 RS RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/5",
+        "IsHidden": true,
+        "NickName": "Unassigned ITE Control 5 RPM"
+      },
+      {
+        "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/fan",
+        "IsHidden": false,
+        "NickName": "GPU Fans - RX 9070 GRE RPM"
+      }
+    ],
+    "TemperatureSensors": []
+  },
+  "Sensors": {
+    "AdlxWrapperSettings": {
+      "Enabled": true
+    },
+    "DisabledPlugins": [
+      "HWInfo"
+    ],
+    "DisableStorageSensors": false,
+    "LibreHardwareMonitorSettings": {
+      "Controller": false,
+      "CPU": true,
+      "EmbeddedEC": false,
+      "ExcludeUsbStorage": false,
+      "GPU": true,
+      "Memory": true,
+      "Motherboard": true,
+      "PowerMonitor": true,
+      "PSU": false,
+      "Storage": true,
+      "StorageUpdateInterval": "00:00:05",
+      "ZeroRPMOverride": false
+    },
+    "NvAPIWrapperSettings": {
+      "Enabled": false,
+      "ZeroRPMOverride": false
+    }
+  },
+  "MainWindow": {
+    "Fahrenheit": false,
+    "HideCalibration": false,
+    "HideFanSpeedCards": false,
+    "HorizontalUIOrientation": false,
+    "PrimaryColor": "#FF3A3B3B",
+    "SecondaryColor": "#FFF8F8F8",
+    "SelectedTheme": "",
+    "ShowHiddenCards": false,
+    "SyncThemeWithWindows": true,
+    "SyncTrayIconColorWithWindows": true,
+    "TrayIconColor": null,
+    "TrayIcons": [
+      {
+        "SensorId": {
+          "Identifier": "Mix/Overall Temperature (Avg)"
+        },
+        "Color": "#FF2677CC"
+      }
+    ]
+  }
+}

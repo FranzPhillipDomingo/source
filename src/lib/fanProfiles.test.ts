@@ -6,10 +6,14 @@ import {
   RPM_CALIBRATION,
   SensorKey,
   SensorReadings,
+  buildBenchmarkProfileGroups,
+  getBenchmarkProfileCategory,
   gpuCurveDuty,
   interpolateCurve,
+  loadProfile,
 } from './fanProfiles';
-import { ratedFanRpm, readFanHardware } from './fanHardware';
+import { isBottomFanMod, ratedFanRpm, readFanHardware } from './fanHardware';
+import { FanControl as stable200Config } from '../../stable/2.0.0-aerodeck/fancontrol-b4-matx.json';
 
 const SENSORS: SensorKey[] = ['cpu', 'edge', 'hotspot', 'vram', 'ssd', 'dimm1', 'dimm3'];
 
@@ -254,5 +258,40 @@ describe('FanControl curves and runtime logic', () => {
     expect(interpolateCurve(hw.bottom!.rpmByPwm, 10)).toBe(594);
     expect(hw.bottom!.pressureByCfm[0]).toEqual([0, 4.5]);
     expect(hw.bottom!.pressureByCfm.at(-1)).toEqual([73, 0]);
+  });
+
+  it('validates and preserves bottomMod upperGpuLouver and bottomSpacers metadata on loaded profiles', () => {
+    expect(isBottomFanMod('upperGpuLouver')).toBe(true);
+    expect(isBottomFanMod('invalid')).toBe(false);
+    const modded = loadProfile('test-louver', '2.0.0-aerodeck (Upper GPU Louver)', stable200Config, {
+      baseProfileId: 'stable200Aerodeck',
+      caseLayout: 'verticalAerodeck',
+      bottomMod: 'upperGpuLouver',
+      bottomSpacers: true,
+      category: 'Test profiles',
+    });
+    expect(modded.bottomMod).toBe('upperGpuLouver');
+    expect(modded.bottomSpacers).toBe(true);
+  });
+
+  it('groups 2.1.0-aerodeck and 2.1.0-lite-aerodeck under Latest (v2.1) and demotes 2.0.x to Version 2.0', () => {
+    const sampleProfiles = [
+      { ...PROFILES.stable, id: 'stable210Aerodeck', label: '2.1.0-aerodeck' },
+      { ...PROFILES.stableLite, id: 'stable210LiteAerodeck', label: '2.1.0-lite-aerodeck' },
+      { ...PROFILES.stable, id: 'stable200Aerodeck', label: '2.0.0-aerodeck' },
+      { ...PROFILES.stableLite, id: 'stable200LiteAerodeck', label: '2.0.0-lite-aerodeck' },
+      { ...PROFILES.stable, id: 'stable', label: '1.0.0' },
+      { ...PROFILES.main, id: 'main', label: 'main.json (baseline)' },
+    ];
+    const groups = buildBenchmarkProfileGroups(sampleProfiles);
+    expect(groups.latestVersion).toEqual([2, 1]);
+    expect(groups.latestIds).toEqual(['stable210Aerodeck', 'stable210LiteAerodeck']);
+    expect(groups.profileCategories[0]).toBe('Latest (v2.1)');
+    expect(groups.profileCategories[1]).toBe('Version 2.0');
+    expect(getBenchmarkProfileCategory(sampleProfiles[0], groups.latestVersion)).toBe('Latest (v2.1)');
+    expect(getBenchmarkProfileCategory(sampleProfiles[1], groups.latestVersion)).toBe('Latest (v2.1)');
+    expect(getBenchmarkProfileCategory(sampleProfiles[2], groups.latestVersion)).toBe('Version 2.0');
+    expect(getBenchmarkProfileCategory(sampleProfiles[4], groups.latestVersion)).toBe('Version 1.0');
+    expect(getBenchmarkProfileCategory(sampleProfiles[5], groups.latestVersion)).toBe('Baseline');
   });
 });

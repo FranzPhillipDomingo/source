@@ -55,8 +55,8 @@ const diagnosticRows: NumericRow[] = [
 const flowLabels: Record<keyof CFDMetrics['flowsCfm'], string> = {
   radiator: 'Side radiator', radiatorRear: 'Radiator rear', radiatorMid: 'Radiator middle', radiatorFront: 'Radiator front',
   bottom: 'Bottom intake', bottomBypass: 'Front bypass', aerodeck: 'Vertical AeroDeck',
-  top: 'Top exhaust', topRear: 'Rear top exhaust',
-  topCenter: 'Center top exhaust', gpuScreenCooling: 'GPU screen cooling', gpuSideFins: 'GPU side fins',
+  top: 'Top / back fans', topRear: 'Rear top/back',
+  topCenter: 'Center top/back', gpuScreenCooling: 'GPU screen cooling', gpuSideFins: 'GPU side fins',
   rearPassiveBleed: 'Rear passive flow', frontPassiveBleed: 'Front passive flow',
   netIntake: 'Total intake', netExhaust: 'Total exhaust', balanceErrorCfm: 'Flow imbalance',
 };

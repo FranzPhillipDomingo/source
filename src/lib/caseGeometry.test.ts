@@ -6,6 +6,7 @@ import {
   VERTICAL_STAND_HEIGHT_MM,
   VERTICAL_TABLE_Y_MM,
   buildCaseGeometry,
+  getCaseSpecs,
 } from './caseGeometry';
 
 describe('buildCaseGeometry split rotors, UVs, and material spans', () => {
@@ -28,6 +29,28 @@ describe('buildCaseGeometry split rotors, UVs, and material spans', () => {
     expect(exhRadSign).toBe(-horizRadSign);
 
     const vertFull = buildCaseGeometry('verticalAerodeck', true, 'intake');
+    const vertTopIntake = buildCaseGeometry('verticalAerodeck', true, 'intake', 'intake');
+    const vertRadExhaustTopIntake = buildCaseGeometry('verticalAerodeck', true, 'exhaust', 'intake');
+    const vertTopExhaustSign = vertFull.rotors.find((r) => r.bank === 'top')!.spinSign;
+    const vertTopIntakeSign = vertTopIntake.rotors.find((r) => r.bank === 'top')!.spinSign;
+    const vertRadIntakeSign = vertFull.rotors.find((r) => r.bank === 'radiator')!.spinSign;
+    expect(vertTopIntakeSign).toBe(-vertTopExhaustSign);
+    expect(vertRadExhaustTopIntake.rotors.find((r) => r.bank === 'top')!.spinSign).toBe(-vertTopExhaustSign);
+    expect(vertRadExhaustTopIntake.rotors.find((r) => r.bank === 'radiator')!.spinSign).toBe(-vertRadIntakeSign);
+    expect(vertRadExhaustTopIntake.obj.sideFilter).toBeUndefined();
+    const exTopArrow = vertFull.air.top.paths[0].p;
+    const inTopArrow = vertTopIntake.air.top.paths[0].p;
+    const bothTopArrow = vertRadExhaustTopIntake.air.top.paths[0].p;
+    const bothSideArrow = vertRadExhaustTopIntake.air.side.paths[0].p;
+    expect(exTopArrow[exTopArrow.length - 1][0]).toBeLessThan(exTopArrow[0][0]);
+    expect(inTopArrow[inTopArrow.length - 1][0]).toBeGreaterThan(inTopArrow[0][0]);
+    expect(bothTopArrow[bothTopArrow.length - 1][0]).toBeGreaterThan(bothTopArrow[0][0]);
+    expect(bothSideArrow[bothSideArrow.length - 1][2]).toBeGreaterThan(bothSideArrow[0][2]);
+
+    const specsBoth = getCaseSpecs('verticalAerodeck', true, undefined, 'exhaust', 'intake');
+    expect(specsBoth.components.some((c) => c.id === 'sideFilter')).toBe(false);
+    expect(specsBoth.reasoning.find((r) => r.id === 'r-side')?.fix).toContain('back slim intake');
+    expect(specsBoth.reasoning.find((r) => r.id === 'r-back-slim')?.flow).toContain('side radiator exhaust');
     expect(vertFull.rotors).toHaveLength(15);
     expect(vertFull.rotors.filter((r) => r.bank === 'aerodeck')).toHaveLength(3);
     // Horizontal Y-axis fans ('top', 'bottom', 'gpu') rotate to (-X) in vertical mode
@@ -138,5 +161,59 @@ describe('buildCaseGeometry split rotors, UVs, and material spans', () => {
     expect(walnutVerts).toBe(13 * 36);
     expect(meshVerts).toBeGreaterThan(0);
     expect(filterVerts).toBeGreaterThan(0);
+  });
+
+  it('mounts the 120 mm louvered GPU deflector on the GPU-facing side of the upper inner-front fan without colliding with GPU', () => {
+    const baseline = buildCaseGeometry('verticalAerodeck', true, 'intake', 'exhaust');
+    const modded = buildCaseGeometry('verticalAerodeck', true, 'intake', 'exhaust', 'upperGpuLouver');
+
+    expect(baseline.obj.bottom.min[0]).toBeGreaterThan(254);
+    expect(modded.obj.bottom.min[0]).toBeLessThan(248);
+    expect(modded.obj.bottom.min[0]).toBeGreaterThan(243);
+    expect(modded.obj.bottom.vertices.length).toBeGreaterThan(baseline.obj.bottom.vertices.length + 200);
+
+    // Upper slot schematic path deflects downward (-Y) toward the GPU instead of bypassing straight at Y=285
+    const upperFlow = modded.air.bottom.paths[2].p;
+    expect(upperFlow.at(-1)![1]).toBeLessThan(265);
+
+    for (const g of modded.groups) {
+      const vertCount = g.vertices.length / 6;
+      expect(g.uvs).toHaveLength(vertCount * 2);
+      expect(g.uvs.every((n) => Number.isFinite(n))).toBe(true);
+      const covered = g.materialSpans.reduce((acc, s) => acc + s.count, 0);
+      expect(covered).toBe(vertCount);
+    }
+
+    const specs = getCaseSpecs('verticalAerodeck', true, undefined, 'intake', 'exhaust', 'upperGpuLouver');
+    expect(specs.components.find((c) => c.id === 'bottom')?.name).toContain('Louver');
+    expect(specs.reasoning.find((r) => r.id === 'r-aerodeck')?.flow).toContain('louver');
+  });
+
+  it('adds 12 mm GPU-side spacers above the lower and middle P12 Pro Reverse fans without shifting fans or colliding with GPU', () => {
+    const louverOnly = buildCaseGeometry('verticalAerodeck', true, 'intake', 'exhaust', 'upperGpuLouver');
+    const withSpacers = buildCaseGeometry('verticalAerodeck', true, 'intake', 'exhaust', 'upperGpuLouver', true);
+
+    // Spacers extend from fan outlet X=257 (yh=31) to X=245 (yh=43), 2 mm from GPU shroud (X=243), while fans stay at X=257..284
+    expect(withSpacers.obj.bottom.min[0]).toBeCloseTo(245, 3);
+    expect(withSpacers.obj.bottom.max[0]).toBeCloseTo(louverOnly.obj.bottom.max[0], 3);
+    expect(withSpacers.obj.bottom.vertices.length).toBeGreaterThan(louverOnly.obj.bottom.vertices.length + 500);
+
+    const botRotors = withSpacers.rotors.filter((r) => r.bank === 'bottom');
+    expect(botRotors).toHaveLength(3);
+    for (const r of botRotors) {
+      expect(r.center[0]).toBeCloseTo(270.5, 3);
+    }
+
+    for (const g of withSpacers.groups) {
+      const vertCount = g.vertices.length / 6;
+      expect(g.uvs).toHaveLength(vertCount * 2);
+      expect(g.uvs.every((n) => Number.isFinite(n))).toBe(true);
+      const covered = g.materialSpans.reduce((acc, s) => acc + s.count, 0);
+      expect(covered).toBe(vertCount);
+    }
+
+    const specs = getCaseSpecs('verticalAerodeck', true, undefined, 'intake', 'exhaust', 'upperGpuLouver', true);
+    expect(specs.components.find((c) => c.id === 'bottom')?.name).toContain('Spacers');
+    expect(specs.reasoning.find((r) => r.id === 'r-aerodeck')?.flow).toContain('spacer');
   });
 });

@@ -250,6 +250,14 @@ describe('Case and component thermal view & diagnostics', { timeout: 25000 }, ()
     expect(exhaustShared.geom.obj.sideFilter).toBeUndefined();
     const radArrow = exhaustShared.geom.air.side.paths[0].p;
     expect(radArrow[radArrow.length - 1][2]).toBeGreaterThan(radArrow[0][2]);
+
+    const topExhaustShared = getSharedCaseMeshData('verticalAerodeck', true, 'intake', 'exhaust');
+    const topIntakeShared = getSharedCaseMeshData('verticalAerodeck', true, 'intake', 'intake');
+    expect(topIntakeShared).not.toBe(topExhaustShared);
+    const topExArrow = topExhaustShared.geom.air.top.paths[0].p;
+    const topInArrow = topIntakeShared.geom.air.top.paths[0].p;
+    expect(topExArrow[topExArrow.length - 1][0]).toBeLessThan(topExArrow[0][0]);
+    expect(topInArrow[topInArrow.length - 1][0]).toBeGreaterThan(topInArrow[0][0]);
   });
 
   it('resolves finite rotor thermal RGB colors across horizontal and vertical layouts and clamps extreme temperatures', () => {

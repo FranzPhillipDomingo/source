@@ -1,16 +1,24 @@
 export const FAN_BANK_COUNTS = { radiator: 3, top: 2, bottom: 3, aerodeck: 3 } as const;
 export type ChassisFanBank = keyof typeof FAN_BANK_COUNTS;
 export type CaseLayoutId = 'horizontal' | 'verticalAerodeck';
-export type RadiatorDirection = 'intake' | 'exhaust';
+export type FanDirection = 'intake' | 'exhaust';
+export type RadiatorDirection = FanDirection;
+export type BottomFanMod = 'upperGpuLouver';
 export type FanPoint = [number, number];
 
 export function isCaseLayoutId(value: unknown): value is CaseLayoutId {
   return value === 'horizontal' || value === 'verticalAerodeck';
 }
 
-export function isRadiatorDirection(value: unknown): value is RadiatorDirection {
+export function isFanDirection(value: unknown): value is FanDirection {
   return value === 'intake' || value === 'exhaust';
 }
+
+export function isBottomFanMod(value: unknown): value is BottomFanMod {
+  return value === 'upperGpuLouver';
+}
+
+export const isRadiatorDirection = isFanDirection;
 
 export interface FanHardware {
   name: string;

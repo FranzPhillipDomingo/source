@@ -1,5 +1,5 @@
 import {
-  AERODECK_FAN_CENTERS, BOTTOM_FAN_CENTERS, CASE_FRONT_MM, RADIATOR_X_SHIFT_MM, type CaseLayoutId, type Vec3, toVerticalCoords,
+  AERODECK_FAN_CENTERS, BOTTOM_FAN_CENTERS, CASE_FRONT_MM, RADIATOR_X_SHIFT_MM, type CaseLayoutId, type FanDirection, type Vec3, toVerticalCoords,
 } from '@/lib/caseGeometry';
 import { AirflowSnapshot, probeAir } from '@/lib/physics/airflowField';
 import { COMPONENT_TEMP_SCALE, FIELD_SCALES, sampleFieldColor, scaleCss } from '@/lib/physics/fieldColors';
@@ -23,8 +23,12 @@ export const VERTICAL_PROBE_LOCATIONS: { id: string; label: string; point: Vec3 
   { id: 'aerodeck', label: 'AeroDeck gap plenum', point: [295, AERODECK_FAN_CENTERS[1], 95] },
 ];
 
-export function getProbeLocations(layout: CaseLayoutId = 'horizontal') {
-  return layout === 'verticalAerodeck' ? VERTICAL_PROBE_LOCATIONS : PROBE_LOCATIONS;
+export function getProbeLocations(layout: CaseLayoutId = 'horizontal', topDirection: FanDirection = 'exhaust') {
+  const base = layout === 'verticalAerodeck' ? VERTICAL_PROBE_LOCATIONS : PROBE_LOCATIONS;
+  if (topDirection !== 'intake') return base;
+  return base.map((loc) => (loc.id === 'top'
+    ? { ...loc, label: layout === 'verticalAerodeck' ? 'Back intake' : 'Top intake' }
+    : loc));
 }
 
 const HORIZONTAL_PROBE_AXES = [
@@ -110,15 +114,16 @@ function ProbeReading({ field, point, label }: { field: AirflowSnapshot | null; 
   );
 }
 
-export function TemperatureProbe({ point, onPointChange, a, b, compare, caseLayout = 'horizontal' }: {
+export function TemperatureProbe({ point, onPointChange, a, b, compare, caseLayout = 'horizontal', topDirection = 'exhaust' }: {
   point: Vec3;
   onPointChange: (point: Vec3) => void;
   a: AirflowSnapshot | null;
   b: AirflowSnapshot | null;
   compare: boolean;
   caseLayout?: CaseLayoutId;
+  topDirection?: FanDirection;
 }) {
-  const locations = getProbeLocations(caseLayout);
+  const locations = getProbeLocations(caseLayout, topDirection);
   const axes = caseLayout === 'verticalAerodeck' ? VERTICAL_PROBE_AXES : HORIZONTAL_PROBE_AXES;
   const matched = locations.find(({ point: p }) => p.every((value, axis) => value === point[axis]));
   return (

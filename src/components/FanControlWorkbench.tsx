@@ -25,7 +25,7 @@ import {
 import {
   CASE_CENTER, CaseLayoutId, DESK_GAP_MM, REASONING_ITEMS, Vec3, VERTICAL_DESK_GAP_MM, getCaseSpecs,
 } from '@/lib/caseGeometry';
-import type { FanHardwareOverrides, RadiatorDirection } from '@/lib/fanHardware';
+import type { BottomFanMod, FanDirection, FanHardwareOverrides, RadiatorDirection } from '@/lib/fanHardware';
 import { getAllProfiles, getProfile, registerProfiles, ProfileDefinition, ProfileId } from '@/lib/fanProfiles';
 import { extractAirSlice, gridBoundsForLayout, slicePositionMm, SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/airflowField';
 import { coolingPerformance } from '@/lib/physics/coolingComparison';
@@ -96,26 +96,31 @@ const CHECK_ROWS: [string, string, number, (m: CFDMetrics) => number][] = [
   ['Peak local flow divergence', 's⁻¹', 2, (m) => m.maxDivergence],
 ];
 
-function ModelChecks({ a, b, layout, hasBottomFans, fanHardware, radiatorDirection = 'intake' }: {
+function ModelChecks({ a, b, layout, hasBottomFans, fanHardware, radiatorDirection = 'intake', topDirection = 'exhaust', bottomMod, bottomSpacers = false }: {
   a: CFDMetrics;
   b: CFDMetrics | null;
   layout: CaseLayoutId;
   hasBottomFans: boolean;
   fanHardware?: FanHardwareOverrides;
   radiatorDirection?: RadiatorDirection;
+  topDirection?: FanDirection;
+  bottomMod?: BottomFanMod;
+  bottomSpacers?: boolean;
 }) {
   const bounds = gridBoundsForLayout(layout);
   const isVertical = layout === 'verticalAerodeck';
   const deckName = fanHardware?.aerodeck?.name ?? 'P12 Pro PST CO';
   const radName = fanHardware?.radiator?.name ?? 'RS120';
+  const topName = fanHardware?.top?.name ?? '15 mm slim';
   const radRole = radiatorDirection === 'exhaust' ? 'exhausting' : 'intake';
+  const topRole = topDirection === 'intake' ? 'intake' : 'exhaust';
   return (
     <details className="wb-card wb-model-checks">
       <summary>Model, acoustics &amp; conservation checks</summary>
       <p>{bounds.nx} × {bounds.ny} × {bounds.nz} grid at 10 mm. Airflow relaxes around the current fan speeds using pressure, porous resistance and buoyancy. The heat balance includes CPU and GPU power, board power and PSU losses.</p>
       <p>Fan RPM uses the recorded stock calibration or the selected profile’s fan model. Dust increases filter, mesh, radiator and GPU fin resistance.</p>
       {isVertical ? (
-        <p>Standard Lian Li Vertical Mode rotates the B4-mATX onto its rear integrated feet ({VERTICAL_DESK_GAP_MM} mm clearance above tabletop) with the 41.2 mm Vertical AeroDeck (3 × {deckName}) bolted on the front face{hasBottomFans ? ' in series with the inner front 3 × P12 Pro Reverse' : ' with the inner front/bottom fans removed'} and 3 × {radName} {radRole} on the side radiator.</p>
+        <p>Standard Lian Li Vertical Mode rotates the B4-mATX onto its rear integrated feet ({VERTICAL_DESK_GAP_MM} mm clearance above tabletop) with the 41.2 mm Vertical AeroDeck (3 × {deckName}) bolted on the front face{hasBottomFans ? ` in series with the inner front 3 × P12 Pro Reverse${bottomMod === 'upperGpuLouver' || bottomSpacers ? ` (${[...(bottomSpacers ? ['12 mm GPU-side spacers on lower/middle fans'] : []), ...(bottomMod === 'upperGpuLouver' ? ['120 mm louvered GPU deflector on upper fan'] : [])].join(' + ')})` : ''}` : ' with the inner front/bottom fans removed'}, 3 × {radName} {radRole} on the side radiator, and 2 × {topName} {topRole} on the back tray.</p>
       ) : (
         <>
           <p>The tabletop leaves a modeled {DESK_GAP_MM} mm gap under the case. Sideways flow through this gap adds resistance to the bottom intake.</p>
@@ -218,9 +223,15 @@ export function FanControlWorkbench() {
   const hasBottomFansB = Boolean(profileDefB.controls.bottom);
   const radiatorDirection: RadiatorDirection = profileDef.radiatorDirection ?? 'intake';
   const radiatorDirectionB: RadiatorDirection = profileDefB.radiatorDirection ?? 'intake';
+  const topDirection: FanDirection = profileDef.topDirection ?? 'exhaust';
+  const topDirectionB: FanDirection = profileDefB.topDirection ?? 'exhaust';
+  const bottomMod: BottomFanMod | undefined = profileDef.bottomMod;
+  const bottomModB: BottomFanMod | undefined = profileDefB.bottomMod;
+  const bottomSpacers = Boolean(profileDef.bottomSpacers);
+  const bottomSpacersB = Boolean(profileDefB.bottomSpacers);
   const specs = useMemo(
-    () => getCaseSpecs(caseLayout, hasBottomFans, profileDef.fanHardware, radiatorDirection),
-    [caseLayout, hasBottomFans, profileDef.fanHardware, radiatorDirection],
+    () => getCaseSpecs(caseLayout, hasBottomFans, profileDef.fanHardware, radiatorDirection, topDirection, bottomMod, bottomSpacers),
+    [caseLayout, hasBottomFans, profileDef.fanHardware, radiatorDirection, topDirection, bottomMod, bottomSpacers],
   );
   const fanHardware = getProfile(applied.profileId).fanHardware;
   const prevLayoutRef = useRef<CaseLayoutId>(caseLayout);
@@ -364,6 +375,9 @@ export function FanControlWorkbench() {
       caseLayout={second ? caseLayoutB : caseLayout}
       hasBottomFans={second ? hasBottomFansB : hasBottomFans}
       radiatorDirection={second ? radiatorDirectionB : radiatorDirection}
+      topDirection={second ? topDirectionB : topDirection}
+      bottomMod={second ? bottomModB : bottomMod}
+      bottomSpacers={second ? bottomSpacersB : bottomSpacers}
       handleKeyboard={!second}
       label={vsMode ? `Interactive 3D model for profile ${second ? 'B' : 'A'}` : undefined}
       visibleParts={visibleParts}
@@ -781,7 +795,7 @@ export function FanControlWorkbench() {
         )}
 
         {sidebarTab === 'live' && probeEnabled && (
-          <TemperatureProbe point={probePoint} onPointChange={setProbePoint} a={field} b={fieldB} compare={vsMode} caseLayout={caseLayout} />
+          <TemperatureProbe point={probePoint} onPointChange={setProbePoint} a={field} b={fieldB} compare={vsMode} caseLayout={caseLayout} topDirection={topDirection} />
         )}
 
         {sidebarTab === 'live' && !vsMode && metrics && livePerformance && (
@@ -964,7 +978,7 @@ export function FanControlWorkbench() {
               color: '#ffffff',
             },
             {
-              label: `${caseLayout === 'verticalAerodeck' ? 'Back' : 'Top'} · 2× ${fanHardware?.top?.name ?? '15 mm slim'}`,
+              label: `${caseLayout === 'verticalAerodeck' ? 'Back' : 'Top'}${(metrics.topDirection ?? 'exhaust') === 'intake' ? ' (intake)' : ''} · 2× ${fanHardware?.top?.name ?? '15 mm slim'}`,
               duty: metrics.duties.top,
               dutyB: metricsB?.duties.top,
               rpm: metrics.rpms.top,
@@ -972,7 +986,7 @@ export function FanControlWorkbench() {
               color: '#d4d4d4',
             },
             ...(metrics.duties.bottom !== undefined ? [{
-              label: `${caseLayout === 'verticalAerodeck' ? 'Inner front' : 'Bottom'} · 3× ${fanHardware?.bottom?.name ?? 'P12 Pro Rev'}`,
+              label: `${caseLayout === 'verticalAerodeck' ? 'Inner front' : 'Bottom'}${metrics.bottomMod === 'upperGpuLouver' || metrics.bottomSpacers ? ` (${[...(metrics.bottomSpacers ? ['spacers'] : []), ...(metrics.bottomMod === 'upperGpuLouver' ? ['GPU louver'] : [])].join(' + ')})` : ''} · 3× ${fanHardware?.bottom?.name ?? 'P12 Pro Rev'}`,
               duty: metrics.duties.bottom,
               dutyB: metricsB?.duties.bottom,
               rpm: metrics.rpms.bottom ?? 0,
@@ -1181,7 +1195,7 @@ export function FanControlWorkbench() {
               </div>
             </div>
 
-            {metrics && <ModelChecks a={metrics} b={vsMode ? metricsB : null} layout={caseLayout} hasBottomFans={hasBottomFans} fanHardware={fanHardware} radiatorDirection={radiatorDirection} />}
+            {metrics && <ModelChecks a={metrics} b={vsMode ? metricsB : null} layout={caseLayout} hasBottomFans={hasBottomFans} fanHardware={fanHardware} radiatorDirection={radiatorDirection} topDirection={topDirection} bottomMod={bottomMod} bottomSpacers={bottomSpacers} />}
 
             <details className="wb-card wb-disclosure">
               <summary>Build Reference &amp; Repo Files ({repoFiles.length})</summary>

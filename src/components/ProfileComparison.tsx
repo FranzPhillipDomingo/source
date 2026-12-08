@@ -93,9 +93,16 @@ export const ProfileComparison = memo(function ProfileComparison({ a, b, ambient
   const radLabel = radDirA === 'intake' && radDirB === 'intake'
     ? 'Side radiator'
     : `Side radiator (${radDirA === radDirB ? radDirA : `${radDirA} vs ${radDirB}`})`;
+  const topDirA = a.topDirection ?? 'exhaust';
+  const topDirB = b.topDirection ?? 'exhaust';
+  const topLabel = topDirA === 'exhaust' && topDirB === 'exhaust'
+    ? 'Top exhaust'
+    : topDirA === topDirB
+      ? `Top ${topDirA}`
+      : `Top (${topDirA} vs ${topDirB})`;
   const fans = [
     ['radiator', radLabel],
-    ['top', 'Top exhaust'],
+    ['top', topLabel],
     ...(anyBottom ? ([['bottom', 'Bottom intake']] as const) : []),
     ...(anyAerodeck ? ([['aerodeck', 'Vertical AeroDeck']] as const) : []),
     ['gpu', 'GPU fans'],
@@ -103,7 +110,7 @@ export const ProfileComparison = memo(function ProfileComparison({ a, b, ambient
   ] as const;
   const airflow: MetricRow[] = [
     [radLabel, a.flowsCfm.radiator, b.flowsCfm.radiator],
-    ['Top exhaust', a.flowsCfm.top, b.flowsCfm.top],
+    [topLabel, a.flowsCfm.top, b.flowsCfm.top],
     ...(anyBottom ? ([['Bottom intake', a.flowsCfm.bottom ?? 0, b.flowsCfm.bottom ?? 0]] as MetricRow[]) : []),
     ...(anyAerodeck ? ([['Vertical AeroDeck', a.flowsCfm.aerodeck ?? 0, b.flowsCfm.aerodeck ?? 0]] as MetricRow[]) : []),
   ];

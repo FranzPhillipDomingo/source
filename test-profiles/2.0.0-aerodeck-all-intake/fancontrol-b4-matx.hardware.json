@@ -1,0 +1,12 @@
+{
+  "label": "2.0.0-aerodeck (All Intake)",
+  "baseProfileId": "stable200Aerodeck",
+  "layout": "verticalAerodeck",
+  "topDirection": "intake",
+  "category": "Test profiles",
+  "fans": {
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}
