@@ -5,6 +5,7 @@ import {
   makeBasis,
   projectPoint,
   rotorAngularVelocityRadPerSec,
+  rotorRpmFromMetrics,
   syncThreeCameraFromBasis,
 } from './fanMotion';
 
@@ -30,6 +31,8 @@ describe('fanMotion and camera matrix parity', () => {
     expect(bankRpmFromMetrics('gpu', rpms)).toBe(0);
     expect(bankRpmFromMetrics('bottom', rpms)).toBe(0);
     expect(bankRpmFromMetrics('aerodeck', undefined)).toBe(0);
+    expect(rotorRpmFromMetrics('side-1', 'radiator', rpms, { 'side-0': 2000, 'side-1': 0 })).toBe(0);
+    expect(rotorRpmFromMetrics('side-2', 'radiator', rpms, { 'side-0': 2000, 'side-1': 0 })).toBe(1200);
   });
 
   it('matches Three.js PerspectiveCamera and OrthographicCamera matrices with makeBasis().mvp', () => {

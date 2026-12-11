@@ -14,6 +14,7 @@ context.onmessage = ({ data }: MessageEvent<SimulationRequest>) => {
       currentRunId = data.runId;
       run = new SimulationRun(data.inputs, data.profileB);
     } else if (run && data.runId === currentRunId) {
+      if (data.customProfiles?.length) registerProfiles(data.customProfiles);
       run.advance(data.inputs, data.ticks);
     } else {
       throw new Error('This simulation run has expired.');

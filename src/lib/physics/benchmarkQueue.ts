@@ -19,9 +19,11 @@ import { monitorBenchmarkSafety } from './benchmarkSafety';
 
 const WORKER_START_INTERVAL_MS = 180;
 export const BENCHMARK_THREAD_SHARE = 0.75;
+// Explicit picks may oversubscribe the CPU, so the ceiling is fixed; Auto still tracks the hardware.
+export const BENCHMARK_MAX_WORKERS = 15;
 
 export function benchmarkMaxWorkers(logicalProcessors: number): number {
-  return Number.isFinite(logicalProcessors) ? Math.max(1, Math.floor(logicalProcessors) - 1) : 1;
+  return Number.isFinite(logicalProcessors) && logicalProcessors >= 1 ? BENCHMARK_MAX_WORKERS : 1;
 }
 
 export function benchmarkWorkerLimit(logicalProcessors: number, workerLimit?: number): number {
@@ -29,7 +31,7 @@ export function benchmarkWorkerLimit(logicalProcessors: number, workerLimit?: nu
     return Math.min(Math.floor(workerLimit), benchmarkMaxWorkers(logicalProcessors));
   }
   return Number.isFinite(logicalProcessors)
-    ? Math.max(1, Math.floor(logicalProcessors * BENCHMARK_THREAD_SHARE))
+    ? Math.min(BENCHMARK_MAX_WORKERS, Math.max(1, Math.floor(logicalProcessors * BENCHMARK_THREAD_SHARE)))
     : 1;
 }
 

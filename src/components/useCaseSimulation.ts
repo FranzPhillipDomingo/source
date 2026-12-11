@@ -21,6 +21,7 @@ export function useCaseSimulation(
   customProfiles?: ProfileDefinition[],
   profileVersion = 0,
   suspended = false,
+  resetKey = inputs.profileId,
 ) {
   const settings = useRef({ inputs, profileB, paused, customProfiles, suspended });
   settings.current = { inputs, profileB, paused, customProfiles, suspended };
@@ -29,6 +30,7 @@ export function useCaseSimulation(
   const busy = useRef(false);
   const pendingBatchRef = useRef<PendingBatch | null>(null);
   const restartPending = useRef(true);
+  const lastProfilesSentRef = useRef<ProfileDefinition[] | undefined>(undefined);
   const stepsPending = useRef(0);
   const fastTicks = useRef(0);
   const runId = useRef(0);
@@ -54,14 +56,18 @@ export function useCaseSimulation(
     if (!workerA || (second && !workerB) || busy.current || failed.current || isSuspended) return;
 
     let messageA: SimulationRequest;
+    const profilesChanged = profiles !== lastProfilesSentRef.current;
     if (restartPending.current) {
       restartPending.current = false;
+      lastProfilesSentRef.current = profiles;
       messageA = { kind: 'reset', runId: runId.current, inputs: current, profileB: null, customProfiles: profiles };
     } else if (fastTicks.current > 0) {
-      messageA = { kind: 'advance', runId: runId.current, inputs: current, ticks: Math.min(4, fastTicks.current), fast: true };
+      lastProfilesSentRef.current = profiles;
+      messageA = { kind: 'advance', runId: runId.current, inputs: current, ticks: Math.min(4, fastTicks.current), fast: true, ...(profilesChanged ? { customProfiles: profiles } : {}) };
     } else if (stepsPending.current > 0 || (automatic && !isPaused && !document.hidden)) {
       stepsPending.current = Math.max(0, stepsPending.current - 1);
-      messageA = { kind: 'advance', runId: runId.current, inputs: current, ticks: 1, fast: false };
+      lastProfilesSentRef.current = profiles;
+      messageA = { kind: 'advance', runId: runId.current, inputs: current, ticks: 1, fast: false, ...(profilesChanged ? { customProfiles: profiles } : {}) };
     } else {
       return;
     }
@@ -70,7 +76,7 @@ export function useCaseSimulation(
     pendingBatchRef.current = { runId: messageA.runId, expectB: Boolean(second && workerB), a: null, b: null };
     workerA.postMessage(messageA);
     if (second && workerB) {
-      workerB.postMessage({ ...messageA, inputs: { ...current, profileId: second } });
+      workerB.postMessage({ ...messageA, inputs: { ...current, profileId: second, manualFans: undefined } });
     }
   }, []);
 
@@ -159,7 +165,7 @@ export function useCaseSimulation(
     dispatch(false);
   }, [dispatch]);
 
-  useEffect(reset, [inputs.profileId, profileB, profileVersion, reset]);
+  useEffect(reset, [resetKey, profileB, profileVersion, reset]);
   useEffect(() => {
     if (!suspended) dispatch(false);
   }, [suspended, dispatch]);

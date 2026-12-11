@@ -81,7 +81,7 @@ describe('Case and component thermal view & diagnostics', { timeout: 25000 }, ()
     expect(hoseTemp).toBeCloseTo(metrics.coolantC, 4);
   });
 
-  it('keeps idle (~54 C) and light (~60 C) CPU steady temperatures aligned with 25 C ambient and scales +3 C at 28 C', () => {
+  it('keeps idle (~52 C) and light (~58 C) CPU steady temperatures aligned with 25 C ambient and scales +3 C at 28 C', () => {
     const runIdle = (ambientC: number, cpuWatts: number, gpuWatts: number) => {
       const inp = {
         profileId: 'stable',
@@ -99,8 +99,8 @@ describe('Case and component thermal view & diagnostics', { timeout: 25000 }, ()
     const idle25 = runIdle(25, 22, 18);
     const light25 = runIdle(25, 48, 45);
     const idle28 = runIdle(28, 22, 18);
-    expect(Math.abs(idle25 - 54)).toBeLessThan(1.0);
-    expect(Math.abs(light25 - 60)).toBeLessThan(1.0);
+    expect(Math.abs(idle25 - 52)).toBeLessThan(1.0);
+    expect(Math.abs(light25 - 58)).toBeLessThan(1.0);
     expect(idle28 - idle25).toBeGreaterThan(2.5);
     expect(idle28 - idle25).toBeLessThan(3.5);
   });

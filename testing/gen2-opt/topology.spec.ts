@@ -10,15 +10,15 @@ import {
   type SensorKey,
   type SensorReadings,
 } from '@/lib/fanProfiles';
-import { gen2OptCurveShift } from '../../stable/2.0.2-gen2-opt/environment.mjs';
-import { GEN2_OPT_CURVE_SETS, writeGen2OptProfile } from './build-profiles.mjs';
+import { gen220OptCurveShift } from '../../stable/2.2.0-gen2-opt/environment.mjs';
+import { GEN2_220_OPT_CURVE_SETS, writeGen220OptProfile } from './build-profiles.mjs';
 
 const ALL_SENSORS: SensorKey[] = ['cpu', 'edge', 'hotspot', 'vram', 'ssd', 'dimm1', 'dimm3'];
 const IDLE_READINGS: SensorReadings = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
 
-describe('2.0.2-gen2-opt topology, fault safety, and pairwise invariants', () => {
+describe('2.2.0-gen2-opt topology, fault safety, and pairwise invariants', () => {
   it('generates valid consolidated V287 bundle and hardware sidecar with zero orphan curves', () => {
-    const written = writeGen2OptProfile();
+    const written = writeGen220OptProfile();
     expect(written.curves).toBeGreaterThanOrEqual(50);
     expect(written.curves).toBeLessThanOrEqual(51);
 
@@ -35,7 +35,7 @@ describe('2.0.2-gen2-opt topology, fault safety, and pairwise invariants', () =>
 
     expect(raw.__VERSION__).toBe('287');
     expect(sidecar).toEqual({
-      label: '2.0.2-gen2-opt',
+      label: '2.2.0-gen2-opt',
       baseProfileId: 'stable110',
       layout: 'verticalAerodeck',
       fans: {
@@ -46,7 +46,7 @@ describe('2.0.2-gen2-opt topology, fault safety, and pairwise invariants', () =>
     });
 
     const fanHardware = readFanHardware(sidecar.fans);
-    const profile = loadProfile('stable202Gen2Opt', sidecar.label, raw.FanControl, {
+    const profile = loadProfile('stable220Gen2Opt', sidecar.label, raw.FanControl, {
       baseProfileId: sidecar.baseProfileId,
       caseLayout: 'verticalAerodeck',
       fanHardware,
@@ -82,7 +82,7 @@ describe('2.0.2-gen2-opt topology, fault safety, and pairwise invariants', () =>
   });
 
   it('passes all 128 telemetry-loss states, covers active hotspot/VRAM/DIMM3 spikes, and keeps 30 C idle at floor', () => {
-    const outDir = path.resolve(process.cwd(), 'stable/2.0.2-gen2-opt');
+    const outDir = path.resolve(process.cwd(), 'stable/2.2.0-gen2-opt');
     const raw = JSON.parse(fs.readFileSync(path.join(outDir, 'fancontrol-b4-matx.json'), 'utf8')) as {
       FanControl: NativeFanControlConfig;
     };
@@ -92,20 +92,20 @@ describe('2.0.2-gen2-opt topology, fault safety, and pairwise invariants', () =>
       fans: Record<string, string>;
     };
     const fanHardware = readFanHardware(sidecar.fans);
-    const profile = loadProfile('stable202Gen2Opt', sidecar.label, raw.FanControl, {
+    const profile = loadProfile('stable220Gen2Opt', sidecar.label, raw.FanControl, {
       baseProfileId: sidecar.baseProfileId,
       caseLayout: 'verticalAerodeck',
       fanHardware,
     });
 
-    // Helper using gen2OptCurveShift directly on graph temperatures for deterministic unit checks
+    // Helper using gen220OptCurveShift directly on graph temperatures for deterministic unit checks
     const stepWithEnv = (readings: SensorReadings, env?: { ambientC: number; dustBuildup: number }) => {
       if (!env) return new FanControlRuntime().step(profile, readings, 1, true);
       const shiftedProfile = {
         ...profile,
         curves: profile.curves.map((c) => {
           if (c.kind !== 'graph') return c;
-          const shift = gen2OptCurveShift(c.name, env);
+          const shift = gen220OptCurveShift(c.name, env);
           return shift === 0
             ? c
             : { ...c, points: c.points.map(([t, d]) => [t - shift, d] as [number, number]) };
@@ -160,7 +160,7 @@ describe('2.0.2-gen2-opt topology, fault safety, and pairwise invariants', () =>
     expect(warmIdle).toEqual({ radiator: 20, top: 10, bottom: 5, aerodeck: 8, pump: 0 });
 
     // Pairwise AeroDeck > Bottom RPM lead and Top <= 26% across all single-sensor sweeps & env shifts
-    expect(GEN2_OPT_CURVE_SETS).toBeDefined();
+    expect(GEN2_220_OPT_CURVE_SETS).toBeDefined();
     for (const env of [
       { ambientC: 25, dustBuildup: 0 },
       { ambientC: 30, dustBuildup: 0.05 },

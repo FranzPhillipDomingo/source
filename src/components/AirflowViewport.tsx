@@ -34,10 +34,10 @@ import { ROOM_PARTICLE_COUNT, SMOKE_PARTICLE_COUNT, SmokeTracers, RoomSmoke } fr
 import { getSharedCaseMeshData, resolveRotorColorRgb, writeThermalColors } from '@/lib/physics/thermalView';
 import {
   FanBankKey,
-  bankRpmFromMetrics,
   makeBasis,
   projectPoint,
   rotorAngularVelocityRadPerSec,
+  rotorRpmFromMetrics,
   syncThreeCameraFromBasis,
 } from '@/lib/render3d/fanMotion';
 import { MaterialPair, createViewportMaterialSet } from '@/lib/render3d/proceduralMaterials';
@@ -115,6 +115,7 @@ export interface SliceOverlayConfig {
 export interface AirflowViewportHandle {
   applyPreset: (preset: CameraPresetKey) => void;
   focusPart: (partId: string) => void;
+  focusRotor: (rotorId: string) => void;
   toggleOrtho: () => void;
   toggleXray: () => void;
   flipView: () => void;
@@ -139,6 +140,9 @@ export interface AirflowViewportProps {
   suspended?: boolean;
   selectedPart: string | null;
   onSelectPart: (partId: string | null) => void;
+  selectedRotorId?: string | null;
+  onSelectRotor?: (rotorId: string | null) => void;
+  manualRotorIds?: readonly string[];
   onCameraFlagsChange?: (flags: { ortho: boolean; xray: boolean }) => void;
   flowSpeeds: Record<string, number>;
   sliceOverlay: SliceOverlayConfig;
@@ -241,6 +245,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     suspended = false,
     selectedPart,
     onSelectPart,
+    selectedRotorId = null,
+    onSelectRotor,
+    manualRotorIds,
     onCameraFlagsChange,
     flowSpeeds,
     sliceOverlay,
@@ -274,6 +281,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     suspended,
     selectedPart,
     onSelectPart,
+    selectedRotorId,
+    onSelectRotor,
+    manualRotorIds,
     onCameraFlagsChange,
     flowSpeeds,
     sliceOverlay,
@@ -299,6 +309,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     suspended,
     selectedPart,
     onSelectPart,
+    selectedRotorId,
+    onSelectRotor,
+    manualRotorIds,
     onCameraFlagsChange,
     flowSpeeds,
     sliceOverlay,
@@ -332,6 +345,19 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       if (!g) return;
       camRef.current.target = mul(add(g.min, g.max), 0.5);
       camRef.current.dist = Math.max(240, Math.hypot(...sub(g.max, g.min)) * 1.9);
+    },
+    focusRotor(rotorId: string) {
+      const r = getSharedCaseMeshData(
+        propsRef.current.caseLayout,
+        propsRef.current.hasBottomFans,
+        propsRef.current.radiatorDirection,
+        propsRef.current.topDirection,
+        propsRef.current.bottomMod,
+        propsRef.current.bottomSpacers,
+      ).geom.rotors.find((cand) => cand.id === rotorId);
+      if (!r) return;
+      camRef.current.target = [...r.center];
+      camRef.current.dist = Math.max(220, r.radiusMm * 4.2);
     },
     toggleOrtho() {
       camRef.current.ortho = !camRef.current.ortho;
@@ -506,7 +532,11 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         const hubMesh = new THREE.Mesh(hubGeo, hubMats.normal);
         const bladeMesh = new THREE.Mesh(bladeGeo, bladeMats.normal);
         hubMesh.userData.partId = r.partId;
+        hubMesh.userData.rotorId = r.id;
+        hubMesh.userData.bank = r.bank;
         bladeMesh.userData.partId = r.partId;
+        bladeMesh.userData.rotorId = r.id;
+        bladeMesh.userData.bank = r.bank;
         pivot.add(hubMesh, bladeMesh);
         root.add(pivot);
         caseRoot.add(root);
@@ -548,7 +578,25 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       });
       const hits = raycaster.intersectObjects(visibleObjs, false);
       const hitId = (hits[0]?.object.userData.partId as string | undefined) ?? null;
+      let hitRotorId = (hits[0]?.object.userData.rotorId as string | undefined) ?? null;
+      if (!hitRotorId && hitId && hits[0]) {
+        const pt = hits[0].point;
+        let bestDist = Infinity;
+        for (const r of rotorEntries) {
+          if (!r.root.visible || r.spec.partId !== hitId) continue;
+          const d = Math.hypot(
+            pt.x - r.spec.center[0],
+            pt.y - r.spec.center[1],
+            pt.z - r.spec.center[2],
+          );
+          if (d <= r.spec.radiusMm * 1.45 && d < bestDist) {
+            bestDist = d;
+            hitRotorId = r.spec.id;
+          }
+        }
+      }
       propsRef.current.onSelectPart(hitId);
+      propsRef.current.onSelectRotor?.(hitRotorId);
     };
 
     // Blender-style pointer interaction (MMB/Left orbit, Shift pan, Ctrl+MMB / Wheel zoom, multi-touch)
@@ -763,6 +811,8 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     let lastXray = false;
     let lastOrtho = false;
     let lastSelected: string | null = null;
+    let lastSelectedRotor: string | null = null;
+    let lastManualRotors: readonly string[] | undefined = undefined;
     let lastSliceRef: SliceTextureData | null = null;
     let lastSliceEnabled = false;
     let lastSliceAxis: SliceAxis = 'z';
@@ -778,14 +828,7 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
     let lastProbePoint: Vec3 | null = null;
     let lastPaused = false;
     const flowPhase: Record<string, number> = {};
-    const rotorAngles: Record<FanBankKey, number> = {
-      radiator: 0,
-      top: 0,
-      bottom: 0,
-      aerodeck: 0,
-      gpu: 0,
-      psu: 0,
-    };
+    const rotorAngles = new Map<string, number>();
     let viewportResized = true;
     const resizeObserver = new ResizeObserver(() => { viewportResized = true; });
     resizeObserver.observe(container);
@@ -824,8 +867,9 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       const cam = camRef.current;
       const frameElapsed = (now - lastTick) / 1000;
       const rpms = st.thermalMetrics?.rpms;
+      const rotorRpms = st.thermalMetrics?.rotorRpms;
       const hasSpinningFans = rotorEntries.some(
-        (r) => st.visibleParts[r.spec.partId] && bankRpmFromMetrics(r.spec.bank, rpms) > 1,
+        (r) => st.visibleParts[r.spec.partId] && rotorRpmFromMetrics(r.spec.id, r.spec.bank, rpms, rotorRpms) > 1,
       );
 
       const camChanged =
@@ -840,6 +884,8 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       const propChanged =
         layoutChanged ||
         st.selectedPart !== lastSelected ||
+        st.selectedRotorId !== lastSelectedRotor ||
+        st.manualRotorIds !== lastManualRotors ||
         st.visibleParts !== lastVisiblePartsRef ||
         st.showCfdParticles !== lastShowSmoke ||
         st.showSchematicArrows !== lastShowArrows ||
@@ -865,19 +911,20 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         if (!moving || now - lastDraw < minFrameGap) return;
       }
 
-      // Advance rotor phases proportionally to live RPMs (frozen when paused / reduced motion / 0 RPM)
+      // Advance rotor phases proportionally to live per-rotor RPMs (frozen when paused / reduced motion / 0 RPM)
       if (!st.paused && !reducedMotion.matches) {
         const dt = clamp(frameElapsed, 0, 0.05);
-        for (const bank of ['radiator', 'top', 'bottom', 'aerodeck', 'gpu', 'psu'] as const) {
-          const omega = rotorAngularVelocityRadPerSec(bankRpmFromMetrics(bank, rpms));
+        for (const r of rotorEntries) {
+          const omega = rotorAngularVelocityRadPerSec(rotorRpmFromMetrics(r.spec.id, r.spec.bank, rpms, rotorRpms));
           if (omega > 0) {
-            rotorAngles[bank] = (rotorAngles[bank] + omega * dt) % (Math.PI * 2);
+            const prev = rotorAngles.get(r.spec.id) ?? 0;
+            rotorAngles.set(r.spec.id, (prev + omega * dt) % (Math.PI * 2));
           }
         }
       }
       for (const r of rotorEntries) {
         r.root.visible = Boolean(st.visibleParts[r.spec.partId]);
-        r.pivot.rotation.y = rotorAngles[r.spec.bank] * r.spec.spinSign;
+        r.pivot.rotation.y = (rotorAngles.get(r.spec.id) ?? 0) * r.spec.spinSign;
       }
 
       const fieldChanged = st.smokeField !== lastSmokeField || st.runId !== lastRunId;
@@ -920,6 +967,8 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
       lastXray = cam.xray;
       lastOrtho = cam.ortho;
       lastSelected = st.selectedPart;
+      lastSelectedRotor = st.selectedRotorId;
+      lastManualRotors = st.manualRotorIds;
       lastVisiblePartsRef = st.visibleParts;
       lastShowSmoke = st.showCfdParticles;
       lastShowArrows = st.showSchematicArrows;
@@ -1115,6 +1164,85 @@ export const AirflowViewport = React.forwardRef<AirflowViewportHandle, AirflowVi
         }
         ov.stroke();
         ov.setLineDash([]);
+      }
+
+      if (st.manualRotorIds?.length) {
+        const manualSet = new Set(st.manualRotorIds);
+        for (const r of rotorEntries) {
+          if (!r.root.visible || !manualSet.has(r.spec.id)) continue;
+          const pt = projectPoint(r.spec.center, basis.mvp, w, h);
+          if (!pt) continue;
+          const [cx, cy] = pt;
+          ov.fillStyle = '#f59e0b';
+          ov.beginPath();
+          ov.arc(cx, cy, 4 * dpr, 0, Math.PI * 2);
+          ov.fill();
+          const duty = st.thermalMetrics?.rotorDuties?.[r.spec.id];
+          if (typeof duty === 'number') {
+            const labelText = `M ${Math.round(duty)}%`;
+            ov.font = `700 ${Math.round(10 * dpr)}px ui-monospace, monospace`;
+            const tw = ov.measureText(labelText).width;
+            const px = cx + 7 * dpr;
+            const py = cy - 7 * dpr;
+            ov.fillStyle = 'rgba(10, 10, 10, 0.86)';
+            ov.fillRect(px - 3 * dpr, py - 9 * dpr, tw + 6 * dpr, 13 * dpr);
+            ov.fillStyle = '#fcd34d';
+            ov.textAlign = 'left';
+            ov.textBaseline = 'middle';
+            ov.fillText(labelText, px, py - 2 * dpr);
+          }
+        }
+      }
+
+      if (st.selectedRotorId) {
+        const r = rotorEntries.find((cand) => cand.spec.id === st.selectedRotorId && cand.root.visible);
+        if (r) {
+          const ax = unit(r.spec.axis);
+          const refVec: Vec3 = Math.abs(ax[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+          const uVec = unit(cross(refVec, ax));
+          const vVec = cross(ax, uVec);
+          const segs = 28;
+          ov.strokeStyle = '#ffffff';
+          ov.lineWidth = Math.max(1.8, dpr * 1.8);
+          ov.beginPath();
+          let started = false;
+          for (let i = 0; i <= segs; i++) {
+            const ang = (i / segs) * Math.PI * 2;
+            const pt3 = add(
+              r.spec.center,
+              add(mul(uVec, Math.cos(ang) * r.spec.radiusMm), mul(vVec, Math.sin(ang) * r.spec.radiusMm)),
+            );
+            const p2 = projectPoint(pt3, basis.mvp, w, h);
+            if (!p2) continue;
+            if (!started) {
+              ov.moveTo(p2[0], p2[1]);
+              started = true;
+            } else {
+              ov.lineTo(p2[0], p2[1]);
+            }
+          }
+          ov.stroke();
+
+          const center2d = projectPoint(r.spec.center, basis.mvp, w, h);
+          if (center2d) {
+            const duty = st.thermalMetrics?.rotorDuties?.[r.spec.id];
+            const rpm = rotorRpmFromMetrics(r.spec.id, r.spec.bank, rpms, rotorRpms);
+            const pill = `${r.spec.id}${typeof duty === 'number' ? ` · ${Math.round(duty)}%` : ''} · ${Math.round(rpm)} RPM`;
+            ov.font = `700 ${Math.round(10.5 * dpr)}px ui-monospace, monospace`;
+            const tw = ov.measureText(pill).width;
+            const bx = center2d[0] - tw / 2 - 5 * dpr;
+            const by = center2d[1] - r.spec.radiusMm * 0.35 - 16 * dpr;
+            ov.fillStyle = 'rgba(5, 5, 5, 0.9)';
+            ov.strokeStyle = '#ffffff';
+            ov.lineWidth = 1 * dpr;
+            ov.fillRect(bx, by, tw + 10 * dpr, 16 * dpr);
+            ov.strokeRect(bx, by, tw + 10 * dpr, 16 * dpr);
+            ov.fillStyle = '#ffffff';
+            ov.textAlign = 'center';
+            ov.textBaseline = 'middle';
+            ov.fillText(pill, center2d[0], by + 8 * dpr);
+          }
+        }
       }
 
       // 3. Top-right 3D axis gizmo

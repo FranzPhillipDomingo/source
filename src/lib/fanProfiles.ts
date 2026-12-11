@@ -1,65 +1,34 @@
 import { FanControl as mainConfig } from '../../main.json';
-import { FanControl as alpha3Config } from '../../alpha/0.1.0-alpha.3/fancontrol-b4-matx.json';
-import { FanControl as alpha4Config } from '../../alpha/0.1.0-alpha.4/fancontrol-b4-matx.json';
-import { FanControl as stableConfig } from '../../stable/1.0.0/fancontrol-b4-matx.json';
-import { stableCurveShift } from '../../stable/1.0.0/environment.mjs';
-import { FanControl as stableLiteConfig } from '../../stable/1.0.0-lite/fancontrol-b4-matx.json';
-import { stableLiteCurveShift } from '../../stable/1.0.0-lite/environment.mjs';
-import { stableCurveShift as stable1001CurveShift } from '../../stable/1.0.0.1/environment.mjs';
-import { stableLiteCurveShift as stable1001LiteCurveShift } from '../../stable/1.0.0.1-lite/environment.mjs';
 import { stableCurveShift as stable1002CurveShift } from '../../stable/1.0.0.2/environment.mjs';
 import { stableLiteCurveShift as stable1002LiteCurveShift } from '../../stable/1.0.0.2-lite/environment.mjs';
-import { aerodeckCurveShift as aerodeck110CurveShift } from '../../stable/1.1.0-aerodeck/environment.mjs';
-import { aerodeckLiteCurveShift as aerodeck110LiteCurveShift } from '../../stable/1.1.0-lite-aerodeck/environment.mjs';
-import { aerodeck115CurveShift } from '../../stable/1.1.5-aerodeck/environment.mjs';
-import { aerodeck115LiteCurveShift } from '../../stable/1.1.5-lite-aerodeck/environment.mjs';
-import { aerodeck150CurveShift } from '../../stable/1.5.0-aerodeck/environment.mjs';
-import { aerodeck150LiteCurveShift } from '../../stable/1.5.0-lite-aerodeck/environment.mjs';
-import { aerodeck170CurveShift } from '../../stable/1.7.0-aerodeck/environment.mjs';
-import { aerodeck170LiteCurveShift } from '../../stable/1.7.0-lite-aerodeck/environment.mjs';
 import { aerodeck200CurveShift } from '../../stable/2.0.0-aerodeck/environment.mjs';
 import { aerodeck200LiteCurveShift } from '../../stable/2.0.0-lite-aerodeck/environment.mjs';
 import { aerodeck202LiteCurveShift } from '../../stable/2.0.2-lite-aerodeck/environment.mjs';
-import { gen2OptCurveShift } from '../../stable/2.0.2-gen2-opt/environment.mjs';
-import { aerodeck210CurveShift } from '../../stable/2.1.0-aerodeck/environment.mjs';
-import { aerodeck210LiteCurveShift } from '../../stable/2.1.0-lite-aerodeck/environment.mjs';
-import { FanControl as beta3Config } from '../../beta/0.1.0-beta.3/fancontrol-b4-matx.json';
-import { beta3CurveShift } from '../../beta/0.1.0-beta.3/environment.mjs';
-import { FanControl as beta2Config } from '../../beta/0.1.0-beta.2/fancontrol-b4-matx.json';
-import { beta2CurveShift } from '../../beta/0.1.0-beta.2/environment.mjs';
-import { FanControl as profileAlphaConfig } from '../../beta/0.1.0-beta.1/fancontrol-b4-matx.json';
+import { gen225OptCurveShift } from '../../test-profiles/2.2.5-gen2-opt/environment.mjs';
+import { extreme250CurveShift } from '../../test-profiles/2.5.0-extreme/environment.mjs';
 import { FanControl as basicConfig } from '../../profile-basic.json';
 import { FanControl as averageConfig } from '../../profile-average.json';
 import { FanControl as amateurConfig } from '../../profile-amateur.json';
-import type { BottomFanMod, CaseLayoutId, FanDirection, FanHardwareOverrides, RadiatorDirection } from './fanHardware';
+import { GENERATED_PROFILES } from './profileRegistry.generated';
+import { readFanHardware, type BottomFanMod, type CaseLayoutId, type FanDirection, type FanHardwareOverrides, type RadiatorDirection } from './fanHardware';
 
-export type BuiltinProfileId =
-  | 'stable'
-  | 'stableLite'
-  | 'beta3'
-  | 'beta2'
-  | 'profileAlpha'
-  | 'alpha4'
-  | 'alpha3'
-  | 'main'
-  | 'average'
-  | 'basic'
-  | 'amateur';
+/** Ids of profiles embedded at build time from the release folders plus the root presets. */
+export type BuiltinProfileId = string;
 export type ProfileId = string;
 export type SensorKey = 'cpu' | 'edge' | 'hotspot' | 'vram' | 'ssd' | 'dimm1' | 'dimm3';
 export type ControlKey = 'radiator' | 'top' | 'bottom' | 'aerodeck' | 'pump';
 export type RequiredControlKey = Exclude<ControlKey, 'bottom' | 'aerodeck'>;
 export type CurvePoint = [number, number];
 
-const CONTROL_IDS: Record<ControlKey, string> = {
+export const CONTROL_IDS: Record<ControlKey, string> = {
   radiator: '/lpc/it8696e/control/0',
   top: '/lpc/it8696e/control/1',
   bottom: '/lpc/it8696e/control/2',
   aerodeck: '/lpc/it8696e/control/3',
   pump: '/lpc/it8696e/control/4',
 };
-const CONTROL_KEYS = Object.keys(CONTROL_IDS) as ControlKey[];
-const SENSOR_IDS: Record<string, SensorKey> = {
+export const CONTROL_KEYS = Object.keys(CONTROL_IDS) as ControlKey[];
+export const SENSOR_IDS: Record<string, SensorKey> = {
   '/amdcpu/0/temperature/2': 'cpu',
   'ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU': 'edge',
   'ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot': 'hotspot',
@@ -68,8 +37,11 @@ const SENSOR_IDS: Record<string, SensorKey> = {
   '/memory/dimm/1/temperature/0': 'dimm1',
   '/memory/dimm/3/temperature/0': 'dimm3',
 };
+export const SENSOR_KEY_TO_ID: Record<SensorKey, string> = Object.fromEntries(
+  Object.entries(SENSOR_IDS).map(([id, key]) => [key, id]),
+) as Record<SensorKey, string>;
 
-interface GraphSpec {
+export interface GraphSpec {
   kind: 'graph';
   name: string;
   sensor: SensorKey;
@@ -81,7 +53,7 @@ interface GraphSpec {
   ignoreAtLimits: boolean;
 }
 
-interface TriggerSpec {
+export interface TriggerSpec {
   kind: 'trigger';
   name: string;
   sensor: SensorKey;
@@ -93,11 +65,22 @@ interface TriggerSpec {
   downDelay: number;
 }
 
-type CurveSpec = GraphSpec | TriggerSpec |
-  { kind: 'flat'; name: string; percent: number } |
-  { kind: 'mix'; name: string; operation: number; children: string[] };
+export interface FlatSpec {
+  kind: 'flat';
+  name: string;
+  percent: number;
+}
 
-interface ControlProfileSpec {
+export interface MixSpec {
+  kind: 'mix';
+  name: string;
+  operation: number;
+  children: string[];
+}
+
+export type CurveSpec = GraphSpec | TriggerSpec | FlatSpec | MixSpec;
+
+export interface ControlProfileSpec {
   curve: string;
   offset: number;
   minPercent: number;
@@ -106,6 +89,9 @@ interface ControlProfileSpec {
   stepDown: number;
   startPercent: number;
   stopPercent: number;
+  manualControl?: boolean;
+  manualValue?: number;
+  forceApply?: boolean;
 }
 
 export interface ProfileDefinition {
@@ -125,6 +111,11 @@ export interface ProfileDefinition {
 
 export interface NativeCurve {
   Name: string;
+  IsHidden?: boolean;
+  CommandMode?: number;
+  MaximumTemperature?: number;
+  MinimumTemperature?: number;
+  MaximumCommand?: number;
   SelectedTempSource?: { Identifier: string } | null;
   Points?: string[];
   HysteresisConfig?: {
@@ -155,6 +146,10 @@ export interface NativeControl {
   SelectedCommandStepDown: number;
   SelectedStart: number;
   SelectedStop: number;
+  ManualControl?: boolean;
+  ManualControlValue?: number;
+  ForceApply?: boolean;
+  Calibration?: unknown[];
 }
 
 export interface NativeFanControlConfig {
@@ -227,6 +222,8 @@ export function loadProfile(
       minPercent: control.MinimumPercent, maxPercent: control.MaximumPercent,
       stepUp: control.SelectedCommandStepUp, stepDown: control.SelectedCommandStepDown,
       startPercent: control.SelectedStart, stopPercent: control.SelectedStop,
+      ...(control.ManualControl ? { manualControl: true, manualValue: typeof control.ManualControlValue === 'number' ? control.ManualControlValue : 50 } : {}),
+      ...(control.ForceApply ? { forceApply: true } : {}),
     };
   }
   if (!controls.bottom && !controls.aerodeck) throw new Error('Missing Fan Control header bottom');
@@ -250,9 +247,6 @@ export const ADRENALIN_GPU_CURVE: Record<BuiltinProfileId, CurvePoint[]> = {
   alpha4: installedGpuCurve,
   stable: installedGpuCurve,
   stableLite: installedGpuCurve,
-  beta3: installedGpuCurve,
-  beta2: installedGpuCurve,
-  profileAlpha: installedGpuCurve,
   average: [[45, 20], [60, 25], [75, 45], [85, 70], [92, 100]],
   basic: [[40, 20], [60, 45], [75, 70], [88, 100]],
   amateur: [[50, 0], [65, 50], [75, 85], [85, 100]],
@@ -276,30 +270,29 @@ function makeAerodeckShift(baseShift: (curveName: string, env: CoolingEnvironmen
   };
 }
 
-const ENVIRONMENT_CURVE_SHIFTS = new Map<ProfileId, (curveName: string, env: CoolingEnvironment) => number>([
-  ['stable', stableCurveShift],
-  ['stableLite', stableLiteCurveShift],
-  ['stable1001', stable1001CurveShift],
-  ['stable1001Lite', stable1001LiteCurveShift],
-  ['stable1002', stable1002CurveShift],
-  ['stable1002Lite', stable1002LiteCurveShift],
+type EnvironmentCurveShift = (curveName: string, environment: CoolingEnvironment) => number;
+
+/** Pick a release's shift function from its generated environment.mjs namespace. */
+function generatedCurveShift(environment: unknown): EnvironmentCurveShift | undefined {
+  if (!environment || typeof environment !== 'object') return undefined;
+  const exports = environment as Record<string, unknown>;
+  const candidate = exports.default ?? Object.values(exports).find((value) => typeof value === 'function');
+  return typeof candidate === 'function' ? candidate as EnvironmentCurveShift : undefined;
+}
+
+const ENVIRONMENT_CURVE_SHIFTS = new Map<ProfileId, EnvironmentCurveShift>([
+  // Every release folder with environment.mjs registers itself automatically.
+  ...GENERATED_PROFILES.flatMap(({ id, environment }) => {
+    const shift = generatedCurveShift(environment);
+    return shift ? [[id, shift] as const] : [];
+  }),
   // The 1.1.0 releases reuse the helpers from 1.0.0.2; 1.1.0-aerodeck extends them for the AeroDeck intake.
   ['stable110', stable1002CurveShift],
   ['stable110Lite', stable1002LiteCurveShift],
-  ['stable110Aerodeck', aerodeck110CurveShift],
-  ['stable110LiteAerodeck', aerodeck110LiteCurveShift],
-  ['stable115Aerodeck', aerodeck115CurveShift],
-  ['stable115LiteAerodeck', aerodeck115LiteCurveShift],
-  ['stable150Aerodeck', aerodeck150CurveShift],
-  ['stable150LiteAerodeck', aerodeck150LiteCurveShift],
-  ['stable170Aerodeck', aerodeck170CurveShift],
-  ['stable170LiteAerodeck', aerodeck170LiteCurveShift],
-  ['stable200Aerodeck', aerodeck200CurveShift],
-  ['stable200LiteAerodeck', aerodeck200LiteCurveShift],
-  ['stable202LiteAerodeck', aerodeck202LiteCurveShift],
-  ['stable202Gen2Opt', gen2OptCurveShift],
-  ['stable210Aerodeck', aerodeck210CurveShift],
-  ['stable210LiteAerodeck', aerodeck210LiteCurveShift],
+  // Directional variants built by testing/*/build-profiles.mjs keep bespoke compensation.
+  ['custom:test-profiles/2.2.5-gen2-opt/fancontrol-b4-matx.json', gen225OptCurveShift],
+  ['custom:test-profiles/2.5.0-extreme/fancontrol-b4-matx.json', extreme250CurveShift],
+  ['custom:test-profiles/2.5.0-extreme/fancontrol-b4-matx-cooling.json', extreme250CurveShift],
   ['custom:test-profiles/2.0.2-lite-aerodeck-rad-exhaust/fancontrol-b4-matx.json', makeDirectionalShift(aerodeck202LiteCurveShift, 'exhaust')],
   ['custom:test-profiles/2.0.2-aerodeck-rad-exhaust-top-intake/fancontrol-b4-matx.json', makeDirectionalShift(aerodeck202LiteCurveShift, 'exhaust', 'intake')],
   ['custom:test-profiles/2.0.2-lite-aerodeck-rad-exhaust-top-intake/fancontrol-b4-matx.json', makeDirectionalShift(aerodeck202LiteCurveShift, 'exhaust', 'intake')],
@@ -308,8 +301,6 @@ const ENVIRONMENT_CURVE_SHIFTS = new Map<ProfileId, (curveName: string, env: Coo
   ['custom:test-profiles/2.0.0-aerodeck-gpu-louver/fancontrol-b4-matx.json', aerodeck200CurveShift],
   ['custom:test-profiles/1.1.0-aerodeck-no-bottom/fancontrol-b4-matx.json', makeAerodeckShift(stable1002CurveShift)],
   ['custom:test-profiles/1.1.0-lite-aerodeck-no-bottom/fancontrol-b4-matx.json', makeAerodeckShift(stable1002LiteCurveShift)],
-  ['beta3', beta3CurveShift],
-  ['beta2', beta2CurveShift],
 ]);
 
 export type ProfileCategory =
@@ -377,7 +368,16 @@ function resolveEnvironmentCurveShift(
 ) {
   const direct = ENVIRONMENT_CURVE_SHIFTS.get(profile.id);
   if (direct) return direct;
-  const baseShift = profile.baseProfileId ? ENVIRONMENT_CURVE_SHIFTS.get(profile.baseProfileId) : undefined;
+  let baseShift: EnvironmentCurveShift | undefined;
+  let currentId = profile.baseProfileId;
+  const visited = new Set<string>([profile.id]);
+  for (let hop = 0; hop < 4 && currentId && !visited.has(currentId); hop++) {
+    visited.add(currentId);
+    baseShift = ENVIRONMENT_CURVE_SHIFTS.get(currentId);
+    if (baseShift) break;
+    const parent = runtimeProfiles.get(currentId) ?? (PROFILES as Record<string, ProfileDefinition | undefined>)[currentId];
+    currentId = parent?.baseProfileId;
+  }
   if (!baseShift) return undefined;
   const shift = profile.controls?.aerodeck ? makeAerodeckShift(baseShift) : baseShift;
   return profile.radiatorDirection === 'exhaust' || profile.topDirection === 'intake'
@@ -390,23 +390,33 @@ export function hasEnvironmentCompensation(profileId: ProfileId): boolean {
   return Boolean(resolveEnvironmentCurveShift(profile ?? { id: profileId }));
 }
 
-export function parseStableVersion(label: string): [number, number] | null {
+/** Stable release version tuple (e.g. 2.0.2, 1.0.0.1); null for pre-releases and non-version labels. */
+export function parseStableVersion(label: string): number[] | null {
   if (/^\d+\.\d+\.\d+-(alpha|beta)\b/i.test(label)) return null;
-  const match = label.match(/^(\d+)\.(\d+)(?:\.\d+)?/);
+  const match = label.match(/^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?/);
   if (!match) return null;
-  return [Number(match[1]), Number(match[2])];
+  const version = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (match[4] !== undefined) version.push(Number(match[4]));
+  return version;
+}
+
+function compareVersions(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
 }
 
 export function getBenchmarkProfileCategory(
   { id, label }: Pick<ProfileDefinition, 'id' | 'label'>,
-  latestVersion: [number, number] | null,
+  latestVersion: readonly number[] | null,
 ): string {
   const version = parseStableVersion(label);
   if (version) {
-    if (latestVersion && version[0] === latestVersion[0] && version[1] === latestVersion[1]) {
-      return `Latest (v${version[0]}.${version[1]})`;
-    }
-    return `Version ${version[0]}.${version[1]}`;
+    return latestVersion && compareVersions(version, latestVersion) === 0
+      ? `Latest (v${version.join('.')})`
+      : `Version ${version.join('.')}`;
   }
   if (id === 'stable' || id === 'stableLite') return 'Stable releases';
   if (id === 'main') return 'Baseline';
@@ -416,15 +426,15 @@ export function getBenchmarkProfileCategory(
 }
 
 export function buildBenchmarkProfileGroups(available: readonly ProfileDefinition[]) {
-  const versions = new Map<string, [number, number]>();
+  const versions = new Map<string, number[]>();
   for (const profile of available) {
     const v = parseStableVersion(profile.label);
-    if (v) versions.set(`${v[0]}.${v[1]}`, v);
+    if (v) versions.set(v.join('.'), v);
   }
-  const sortedVersions = [...versions.values()].sort((a, b) => (b[0] - a[0]) || (b[1] - a[1]));
+  const sortedVersions = [...versions.values()].sort((a, b) => compareVersions(b, a));
   const latestVersion = sortedVersions[0] ?? null;
   const versionCategories = sortedVersions.map((v, index) =>
-    index === 0 ? `Latest (v${v[0]}.${v[1]})` : `Version ${v[0]}.${v[1]}`,
+    index === 0 ? `Latest (v${v.join('.')})` : `Version ${v.join('.')}`,
   );
   const profileCategories = [
     ...versionCategories,
@@ -438,21 +448,52 @@ export function buildBenchmarkProfileGroups(available: readonly ProfileDefinitio
     ? available
         .filter((p) => {
           const v = parseStableVersion(p.label);
-          return v !== null && v[0] === latestVersion[0] && v[1] === latestVersion[1];
+          return v !== null && compareVersions(v, latestVersion) === 0;
         })
         .map((p) => p.id)
     : [];
   return { latestVersion, profileCategories, latestIds };
 }
 
+interface EmbeddedHardwareSidecar {
+  baseProfileId?: string;
+  layout?: CaseLayoutId;
+  radiatorDirection?: RadiatorDirection;
+  topDirection?: FanDirection;
+  bottomMod?: BottomFanMod;
+  bottomSpacers?: boolean;
+  category?: ProfileCategory;
+  fans?: unknown;
+}
+
+function embeddedMetadata(hardware: unknown): Pick<ProfileDefinition, 'baseProfileId' | 'fanHardware' | 'caseLayout' | 'radiatorDirection' | 'topDirection' | 'bottomMod' | 'bottomSpacers' | 'category'> | undefined {
+  if (!hardware || typeof hardware !== 'object') return undefined;
+  const sidecar = hardware as EmbeddedHardwareSidecar;
+  if (sidecar.fans === undefined && sidecar.baseProfileId === undefined && sidecar.layout === undefined &&
+    sidecar.radiatorDirection === undefined && sidecar.topDirection === undefined && sidecar.bottomMod === undefined &&
+    sidecar.bottomSpacers === undefined && sidecar.category === undefined) return undefined;
+  return {
+    baseProfileId: sidecar.baseProfileId,
+    fanHardware: sidecar.fans !== undefined ? readFanHardware(sidecar.fans) : undefined,
+    caseLayout: sidecar.layout,
+    radiatorDirection: sidecar.radiatorDirection,
+    topDirection: sidecar.topDirection,
+    bottomMod: sidecar.bottomMod,
+    bottomSpacers: sidecar.bottomSpacers,
+    category: sidecar.category,
+  };
+}
+
+const EMBEDDED_PROFILES: Record<string, ProfileDefinition> = Object.fromEntries(
+  GENERATED_PROFILES.map(({ id, label, config, hardware }) => [
+    id,
+    loadProfile(id, label, config, embeddedMetadata(hardware)),
+  ]),
+);
+
+/** Release folders embed automatically from profileRegistry.generated.ts; only the root presets stay explicit. */
 export const PROFILES: Record<BuiltinProfileId, ProfileDefinition> = {
-  stable: loadProfile('stable', '1.0.0', stableConfig),
-  stableLite: loadProfile('stableLite', '1.0.0-lite', stableLiteConfig),
-  beta3: loadProfile('beta3', '0.1.0-beta.3', beta3Config),
-  beta2: loadProfile('beta2', '0.1.0-beta.2', beta2Config),
-  profileAlpha: loadProfile('profileAlpha', '0.1.0-beta.1 (profile alpha)', profileAlphaConfig),
-  alpha4: loadProfile('alpha4', '0.1.0-alpha.4', alpha4Config),
-  alpha3: loadProfile('alpha3', '0.1.0-alpha.3', alpha3Config),
+  ...EMBEDDED_PROFILES,
   main: loadProfile('main', 'main.json (baseline)', mainConfig),
   average: loadProfile('average', 'Intermediate Curve Profile', averageConfig),
   basic: loadProfile('basic', 'Basic Curve Profile (BIOS linear)', basicConfig),
@@ -524,6 +565,11 @@ export class FanControlRuntime {
     this.time = 0;
   }
 
+  clearCurveMemory() {
+    this.graphMem.clear();
+    this.trigMem.clear();
+  }
+
   step(
     profile: ProfileDefinition,
     readings: SensorReadings,
@@ -562,10 +608,14 @@ export class FanControlRuntime {
     for (const key of CONTROL_KEYS) {
       const control = profile.controls[key];
       if (!control) continue;
-      const target = Math.max(control.minPercent, Math.min(control.maxPercent, (commands.get(control.curve) ?? 0) + control.offset));
+      const target = control.manualControl
+        ? Math.max(0, Math.min(100, control.manualValue ?? 50))
+        : Math.max(control.minPercent, Math.min(control.maxPercent, (commands.get(control.curve) ?? 0) + control.offset));
       const previous = this.prevDuty[key];
       const stopThreshold = control.stopPercent > 0 ? control.stopPercent : control.startPercent;
-      const stopped = previous === 0 ? target < control.startPercent : target < stopThreshold;
+      const stopped = control.manualControl
+        ? target <= 0
+        : (previous === 0 ? target < control.startPercent : target < stopThreshold);
       const maxDown = control.stepDown * Math.max(1, dtSeconds);
       const maxUp = control.stepUp * Math.max(1, dtSeconds);
       const duty = stopped ? 0 : steady ? target : Math.max(previous - maxDown, Math.min(previous + maxUp, target));

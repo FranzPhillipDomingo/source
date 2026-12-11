@@ -132,23 +132,24 @@ describe('benchmark workers', () => {
 
   it('rounds the 75% auto budget down with at least one worker and caps explicit limits', () => {
     expect([16, 8, 7, 4, 3, 2, 1, 0, NaN].map((threads) => benchmarkWorkerLimit(threads))).toEqual([12, 6, 5, 3, 2, 1, 1, 1, 1]);
-    expect([16, 8, 7, 4, 3, 2, 1, 0, NaN].map(benchmarkMaxWorkers)).toEqual([15, 7, 6, 3, 2, 1, 1, 1, 1]);
+    expect([16, 8, 7, 4, 3, 2, 1, 0, NaN].map(benchmarkMaxWorkers)).toEqual([15, 15, 15, 15, 15, 15, 15, 1, 1]);
     expect(benchmarkWorkerLimit(16, 999)).toBe(15);
     expect(benchmarkWorkerLimit(16, 2.8)).toBe(2);
     expect(benchmarkWorkerLimit(16, NaN)).toBe(12);
+    expect(benchmarkWorkerLimit(8, 15)).toBe(15);
   });
 
-  it('builds power-of-two worker options up to the reserved max cap', () => {
-    expect(benchmarkWorkerOptions(1)).toEqual(['auto', 1]);
-    expect(benchmarkWorkerOptions(2)).toEqual(['auto', 1]);
-    expect(benchmarkWorkerOptions(3)).toEqual(['auto', 1, 2]);
-    expect(benchmarkWorkerOptions(4)).toEqual(['auto', 1, 2, 3]);
-    expect(benchmarkWorkerOptions(8)).toEqual(['auto', 1, 2, 4, 7]);
-    expect(benchmarkWorkerOptions(9)).toEqual(['auto', 1, 2, 4, 8]);
+  it('builds power-of-two worker options up to the 15-thread ceiling', () => {
+    expect(benchmarkWorkerOptions(1)).toEqual(['auto', 1, 2, 4, 8, 15]);
+    expect(benchmarkWorkerOptions(2)).toEqual(['auto', 1, 2, 4, 8, 15]);
+    expect(benchmarkWorkerOptions(3)).toEqual(['auto', 1, 2, 4, 8, 15]);
+    expect(benchmarkWorkerOptions(4)).toEqual(['auto', 1, 2, 4, 8, 15]);
+    expect(benchmarkWorkerOptions(8)).toEqual(['auto', 1, 2, 4, 8, 15]);
+    expect(benchmarkWorkerOptions(9)).toEqual(['auto', 1, 2, 4, 8, 15]);
     expect(benchmarkWorkerOptions(16)).toEqual(['auto', 1, 2, 4, 8, 15]);
-    expect(benchmarkWorkerOptions(17)).toEqual(['auto', 1, 2, 4, 8, 16]);
-    expect(benchmarkWorkerOptions(24)).toEqual(['auto', 1, 2, 4, 8, 16, 23]);
-    expect(benchmarkWorkerOptions(32)).toEqual(['auto', 1, 2, 4, 8, 16, 31]);
+    expect(benchmarkWorkerOptions(17)).toEqual(['auto', 1, 2, 4, 8, 15]);
+    expect(benchmarkWorkerOptions(24)).toEqual(['auto', 1, 2, 4, 8, 15]);
+    expect(benchmarkWorkerOptions(32)).toEqual(['auto', 1, 2, 4, 8, 15]);
     expect(benchmarkWorkerOptions(NaN)).toEqual(['auto', 1]);
   });
 

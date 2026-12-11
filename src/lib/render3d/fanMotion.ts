@@ -96,6 +96,17 @@ export function bankRpmFromMetrics(
   return typeof val === 'number' && Number.isFinite(val) ? val : 0;
 }
 
+export function rotorRpmFromMetrics(
+  rotorId: string,
+  bank: FanBankKey,
+  rpms?: Partial<Record<FanBankKey, number>>,
+  rotorRpms?: Record<string, number>,
+): number {
+  const perRotor = rotorRpms?.[rotorId];
+  if (typeof perRotor === 'number' && Number.isFinite(perRotor)) return perRotor;
+  return bankRpmFromMetrics(bank, rpms);
+}
+
 export function syncThreeCameraFromBasis(
   persp: PerspectiveCamera,
   ortho: OrthographicCamera,

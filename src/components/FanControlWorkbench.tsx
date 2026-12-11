@@ -1,14 +1,17 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AirflowViewport,
   AirflowViewportHandle,
   CameraPresetKey,
   CameraState,
 } from '@/components/AirflowViewport';
+import { ManualFanControlCard, ViewportFanQuickControl } from '@/components/ManualFanControlCard';
+import { ProfileTunerPanel } from '@/components/ProfileTunerPanel';
 import { ProfileComparison } from '@/components/ProfileComparison';
-import { BenchmarkDialog } from '@/components/BenchmarkDialog';
+import { BenchmarkDialog, type BenchmarkDialogHandle } from '@/components/BenchmarkDialog';
+import { FdsLeaderboard, FdsStandingStrip } from '@/components/FdsLeaderboard';
 import { getProbeLocations, ComponentHeatLegend, TemperatureLegend, TemperatureProbe } from '@/components/TemperatureProbe';
 import { ThermalHistoryChart, type ThermalSample } from '@/components/ThermalHistoryChart';
 import { useCaseSimulation } from '@/components/useCaseSimulation';
@@ -16,17 +19,21 @@ import { AIRFLOW_CONTROLS, DUST_PERCENT_RANGE, HARDWARE_FAULT_CONTROLS, ROOM_AMB
 import {
   AlertTriangleIcon,
   CompareIcon,
+  CubeIcon,
   DustIcon,
   FaultIcon,
   InfoCircleIcon,
   ShieldCheckIcon,
   ThermometerIcon,
+  TrophyIcon,
 } from '@/components/Icons';
+import { buildHistoryLeaderboard, type BenchmarkHistorySummary } from '@/lib/benchmarkHistory';
 import {
   CASE_CENTER, CaseLayoutId, DESK_GAP_MM, REASONING_ITEMS, Vec3, VERTICAL_DESK_GAP_MM, getCaseSpecs,
 } from '@/lib/caseGeometry';
 import type { BottomFanMod, FanDirection, FanHardwareOverrides, RadiatorDirection } from '@/lib/fanHardware';
-import { getAllProfiles, getProfile, registerProfiles, ProfileDefinition, ProfileId } from '@/lib/fanProfiles';
+import { getAllProfiles, getProfile, registerProfiles, type ControlKey, ProfileDefinition, ProfileId } from '@/lib/fanProfiles';
+import { DRAFT_PROFILE_ID } from '@/lib/profileEditor';
 import { extractAirSlice, gridBoundsForLayout, slicePositionMm, SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/airflowField';
 import { coolingPerformance } from '@/lib/physics/coolingComparison';
 import { FIELD_SCALES, scaleCss } from '@/lib/physics/fieldColors';
@@ -34,6 +41,7 @@ import {
   CFDMetrics,
   DEFAULT_FAULTS,
   DEFAULT_UNCERTAINTIES,
+  type ManualFanOverrides,
   PhysicsUncertainties,
   SimulationFaults,
   SimulationInputs,
@@ -164,7 +172,17 @@ export function FanControlWorkbench() {
 
   const [paused, setPaused] = useState(false);
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
-  const [sidebarTab, setSidebarTab] = useState<'live' | 'tuning' | 'inspect'>('live');
+  const [mainView, setMainView] = useState<'workbench' | 'leaderboard'>('workbench');
+  const [expandedLeaderboardProfileId, setExpandedLeaderboardProfileId] = useState<ProfileId | null>(null);
+  const [historyEntries, setHistoryEntries] = useState<BenchmarkHistorySummary[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState('');
+  const benchmarkDialogRef = useRef<BenchmarkDialogHandle>(null);
+  const [sidebarTab, setSidebarTab] = useState<'live' | 'profile' | 'tuning' | 'inspect'>('live');
+  const [manualFans, setManualFans] = useState<ManualFanOverrides>({});
+  const [selectedRotorId, setSelectedRotorId] = useState<string | null>(null);
+  const [draftProfile, setDraftProfile] = useState<ProfileDefinition | null>(null);
+  const [tunerFocusControl, setTunerFocusControl] = useState<ControlKey | null>(null);
   const [cameraPreset, setCameraPreset] = useState<CameraPresetKey>('assembled');
   const [xray, setXray] = useState(false);
   const [ortho, setOrtho] = useState(false);
@@ -194,9 +212,33 @@ export function FanControlWorkbench() {
   const [profileSources, setProfileSources] = useState<Array<{ id: string; label: string; relPath: string; curveCount: number }>>([]);
   const [profileVersion, setProfileVersion] = useState(0);
 
+  const activeProfiles = useMemo(
+    () => (draftProfile ? [draftProfile, ...detectedProfiles] : detectedProfiles),
+    [draftProfile, detectedProfiles],
+  );
+  useEffect(() => {
+    if (draftProfile) registerProfiles([draftProfile]);
+  }, [draftProfile]);
+
+  const effectiveProfileId = draftProfile ? draftProfile.id : profileId;
+
   const inputs: SimulationInputs = useMemo(
     () => ({
-      profileId,
+      profileId: effectiveProfileId,
+      ambientC,
+      cpuWatts,
+      gpuWatts,
+      gpuZeroRpm,
+      uncertainties,
+      faults,
+      manualFans,
+    }),
+    [effectiveProfileId, ambientC, cpuWatts, gpuWatts, gpuZeroRpm, uncertainties, faults, manualFans],
+  );
+
+  const benchmarkInputs: SimulationInputs = useMemo(
+    () => ({
+      profileId: effectiveProfileId,
       ambientC,
       cpuWatts,
       gpuWatts,
@@ -204,18 +246,19 @@ export function FanControlWorkbench() {
       uncertainties,
       faults,
     }),
-    [profileId, ambientC, cpuWatts, gpuWatts, gpuZeroRpm, uncertainties, faults],
+    [effectiveProfileId, ambientC, cpuWatts, gpuWatts, gpuZeroRpm, uncertainties, faults],
   );
 
+  const simulationSuspended = benchmarkOpen || mainView === 'leaderboard';
   const { frame, error, remainingSec, reset, singleStep, toggleFastForward } = useCaseSimulation(
-    inputs, vsMode ? profileIdB : null, paused, detectedProfiles, profileVersion, benchmarkOpen,
+    inputs, vsMode ? profileIdB : null, paused, activeProfiles, profileVersion, simulationSuspended, profileId,
   );
   const metrics = frame?.a.metrics ?? null;
   const metricsB = frame?.b?.metrics ?? null;
   const field = frame?.a.field ?? null;
   const fieldB = frame?.b?.field ?? null;
   const applied = frame?.inputs ?? inputs;
-  const profileDef = getProfile(profileId);
+  const profileDef = draftProfile ?? getProfile(profileId);
   const profileDefB = getProfile(profileIdB);
   const caseLayout: CaseLayoutId = profileDef.caseLayout ?? 'horizontal';
   const caseLayoutB: CaseLayoutId = profileDefB.caseLayout ?? 'horizontal';
@@ -288,21 +331,79 @@ export function FanControlWorkbench() {
     [sliceEnabled, sliceAxis, sliceFraction, sliceMetric, sliceTexB],
   );
 
+  const fetchHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      const res = await fetch('/api/benchmark-history');
+      if (!res.ok) throw new Error('Failed to load benchmark history.');
+      const data = (await res.json()) as { entries?: BenchmarkHistorySummary[] };
+      if (Array.isArray(data.entries)) setHistoryEntries(data.entries);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Could not load benchmark history.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    fetch('/api/profiles')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.files) setRepoFiles(data.files);
-        if (Array.isArray(data?.profileSources)) setProfileSources(data.profileSources);
-        if (Array.isArray(data?.profiles) && data.profiles.length) {
-          const prev = JSON.stringify(getAllProfiles());
-          registerProfiles(data.profiles);
-          const nextList = getAllProfiles();
-          setDetectedProfiles(nextList);
-          if (JSON.stringify(nextList) !== prev) setProfileVersion((v) => v + 1);
-        }
-      })
-      .catch(() => {});
+    void fetchHistory();
+  }, [fetchHistory]);
+
+  useEffect(() => {
+    const syncFromHash = () => {
+      if (window.location.hash === '#leaderboard') setMainView('leaderboard');
+      else if (window.location.hash === '' || window.location.hash === '#workbench') setMainView('workbench');
+    };
+    syncFromHash();
+    window.addEventListener('hashchange', syncFromHash);
+    return () => window.removeEventListener('hashchange', syncFromHash);
+  }, []);
+
+  const setView = useCallback((next: 'workbench' | 'leaderboard', focusProfileId?: ProfileId) => {
+    setMainView(next);
+    if (focusProfileId) setExpandedLeaderboardProfileId(focusProfileId);
+    const targetHash = next === 'leaderboard' ? '#leaderboard' : '';
+    if (window.location.hash !== targetHash) {
+      window.history.replaceState(null, '', targetHash || window.location.pathname + window.location.search);
+    }
+  }, []);
+
+  const leaderboardRows = useMemo(() => buildHistoryLeaderboard(historyEntries), [historyEntries]);
+  const availableProfileIds = useMemo(() => new Set(detectedProfiles.map((p) => p.id)), [detectedProfiles]);
+
+  const refreshProfiles = useCallback(async () => {
+    try {
+      const r = await fetch('/api/profiles');
+      const data = r.ok ? await r.json() : null;
+      if (data?.files) setRepoFiles(data.files);
+      if (Array.isArray(data?.profileSources)) setProfileSources(data.profileSources);
+      if (Array.isArray(data?.profiles) && data.profiles.length) {
+        const prev = JSON.stringify(getAllProfiles());
+        registerProfiles(data.profiles);
+        const nextList = getAllProfiles().filter((p) => p.id !== DRAFT_PROFILE_ID);
+        setDetectedProfiles(nextList);
+        if (JSON.stringify(nextList) !== prev) setProfileVersion((v) => v + 1);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshProfiles();
+  }, [refreshProfiles]);
+
+  const handleChangeDraft = useCallback((next: ProfileDefinition) => {
+    registerProfiles([next]);
+    setDraftProfile(next);
+  }, []);
+
+  const selectBaseProfile = useCallback((nextId: ProfileId) => {
+    setDraftProfile(null);
+    setManualFans({});
+    setSelectedRotorId(null);
+    setProfileId(nextId);
   }, []);
 
   const handleWorkloadPreset = (nextPreset: WorkloadPresetId) => {
@@ -324,7 +425,7 @@ export function FanControlWorkbench() {
     vpRef.current?.applyPreset(item.preset as CameraPresetKey);
   };
 
-  const sidebarTabOrder = ['live', 'tuning', 'inspect'] as const;
+  const sidebarTabOrder = ['live', 'profile', 'tuning', 'inspect'] as const;
   const handleSidebarTabKeyDown = (event: React.KeyboardEvent, index: number) => {
     let nextIndex = -1;
     if (event.key === 'ArrowRight') nextIndex = (index + 1) % sidebarTabOrder.length;
@@ -368,6 +469,23 @@ export function FanControlWorkbench() {
     </select>
   );
 
+  const manualRotorIds = useMemo(() => {
+    const ids = new Set<string>(Object.keys(manualFans.rotors ?? {}));
+    const ch = manualFans.channels ?? {};
+    const prefixMap: Partial<Record<string, string[]>> = {
+      radiator: ['side-0', 'side-1', 'side-2'],
+      top: ['top-0', 'top-1'],
+      bottom: ['bottom-0', 'bottom-1', 'bottom-2'],
+      aerodeck: ['aerodeck-0', 'aerodeck-1', 'aerodeck-2'],
+      gpu: ['gpu-0', 'gpu-1', 'gpu-2'],
+      psu: ['psu-0'],
+    };
+    for (const key of Object.keys(ch)) {
+      for (const id of prefixMap[key] ?? []) ids.add(id);
+    }
+    return [...ids];
+  }, [manualFans]);
+
   const renderViewport = (second: boolean) => (
     <AirflowViewport
       ref={second ? undefined : vpRef}
@@ -385,9 +503,12 @@ export function FanControlWorkbench() {
       showSchematicArrows={showSchematicArrows}
       showCfdParticles={showCfdParticles}
       paused={paused}
-      suspended={benchmarkOpen}
+      suspended={simulationSuspended}
       selectedPart={selectedPart}
       onSelectPart={setSelectedPart}
+      selectedRotorId={second ? null : selectedRotorId}
+      onSelectRotor={second ? undefined : setSelectedRotorId}
+      manualRotorIds={second ? undefined : manualRotorIds}
       onCameraFlagsChange={({ ortho: nextOrtho, xray: nextXray }) => {
         setOrtho(nextOrtho);
         setXray(nextXray);
@@ -421,8 +542,10 @@ export function FanControlWorkbench() {
   );
 
   return (
-    <div className={`wb-root${vsMode ? ' wb-root-compare' : ''}`}>
-      <a className="wb-skip-link" href="#wb-workspace">Skip to 3D workspace</a>
+    <div className={`wb-root${vsMode && mainView === 'workbench' ? ' wb-root-compare' : ''}${mainView === 'leaderboard' ? ' wb-root-leaderboard' : ''}`}>
+      <a className="wb-skip-link" href="#wb-workspace">
+        {mainView === 'leaderboard' ? 'Skip to FDS leaderboard' : 'Skip to 3D workspace'}
+      </a>
       <header className="wb-masthead">
         <div className="wb-brand">
           <span className="wb-brand-mark" aria-hidden="true"><i /><i /><i /></span>
@@ -431,25 +554,92 @@ export function FanControlWorkbench() {
             <span>Lian Li B4-mATX Mesh · 3D CFD &amp; Fan Control Diagnostics</span>
           </div>
         </div>
+        <nav className="wb-view-nav" aria-label="Main workspace view">
+          <button
+            type="button"
+            className={`wb-view-tab ${mainView === 'workbench' ? 'active' : ''}`}
+            aria-current={mainView === 'workbench' ? 'page' : undefined}
+            onClick={() => setView('workbench')}
+          >
+            <CubeIcon size={14} />
+            <span>3D Workbench</span>
+          </button>
+          <button
+            type="button"
+            className={`wb-view-tab ${mainView === 'leaderboard' ? 'active' : ''}`}
+            aria-current={mainView === 'leaderboard' ? 'page' : undefined}
+            onClick={() => setView('leaderboard')}
+          >
+            <TrophyIcon size={14} />
+            <span>FDS Leaderboard</span>
+            {leaderboardRows.length > 0 && (
+              <span className="wb-view-count">{leaderboardRows.length}</span>
+            )}
+          </button>
+        </nav>
         <div className="wb-header-actions">
           <BenchmarkDialog
-            inputs={inputs}
-            profiles={detectedProfiles}
+            ref={benchmarkDialogRef}
+            inputs={benchmarkInputs}
+            profiles={activeProfiles}
             onOpenChange={setBenchmarkOpen}
+            historyEntries={historyEntries}
+            historyLoading={historyLoading}
+            historyError={historyError}
+            onRefreshHistory={fetchHistory}
+            onOpenLeaderboard={() => setView('leaderboard')}
           />
-          <button className="wb-btn" disabled={Boolean(error)} onClick={toggleFastForward}>
-            {remainingSec > 0 ? 'Cancel run' : 'Run +60 s'}
-          </button>
-          <button className={`wb-btn ${paused ? 'warn' : ''}`} onClick={() => setPaused((value) => !value)} aria-pressed={paused}>
-            {paused ? 'Resume' : 'Pause'}
-          </button>
-          <button className="wb-btn wb-primary" onClick={() => setVsMode((value) => !value)} aria-pressed={vsMode}>
-            <CompareIcon size={15} />
-            <span>{vsMode ? 'Exit comparison' : 'Compare profiles'}</span>
-          </button>
+          {mainView === 'workbench' && (
+            <>
+              <button className="wb-btn" disabled={Boolean(error)} onClick={toggleFastForward}>
+                {remainingSec > 0 ? 'Cancel run' : 'Run +60 s'}
+              </button>
+              <button className={`wb-btn ${paused ? 'warn' : ''}`} onClick={() => setPaused((value) => !value)} aria-pressed={paused}>
+                {paused ? 'Resume' : 'Pause'}
+              </button>
+              <button className="wb-btn wb-primary" onClick={() => setVsMode((value) => !value)} aria-pressed={vsMode}>
+                <CompareIcon size={15} />
+                <span>{vsMode ? 'Exit comparison' : 'Compare profiles'}</span>
+              </button>
+            </>
+          )}
         </div>
       </header>
-      <div id="wb-workspace" role="main" tabIndex={-1} className={`wb-stage${vsMode ? ' wb-stage-compare' : ''}`}>
+      <main
+        id={mainView === 'leaderboard' ? 'wb-workspace' : undefined}
+        tabIndex={-1}
+        className="wb-leaderboard-page"
+        hidden={mainView !== 'leaderboard'}
+      >
+        <FdsLeaderboard
+          variant="page"
+          entries={historyEntries}
+          loading={historyLoading}
+          error={historyError}
+          activeProfileId={profileId}
+          availableProfileIds={availableProfileIds}
+          initialExpandedProfileId={expandedLeaderboardProfileId}
+          onSelectProfile={(id) => {
+            selectBaseProfile(id);
+            setVsMode(false);
+            setView('workbench');
+          }}
+          onCompareProfile={(id) => {
+            setProfileIdB(id);
+            setVsMode(true);
+            setView('workbench');
+          }}
+          onOpenReport={(reportId) => benchmarkDialogRef.current?.openSavedReport(reportId)}
+          onRunFdsBenchmark={() => benchmarkDialogRef.current?.openBenchmark({ suiteId: 'full' })}
+          onRefresh={() => void fetchHistory()}
+        />
+      </main>
+      <div
+        id={mainView === 'workbench' ? 'wb-workspace' : undefined}
+        role={mainView === 'workbench' ? 'main' : undefined}
+        tabIndex={-1}
+        className={`wb-stage${vsMode ? ' wb-stage-compare' : ''}`}
+      >
         <div className="wb-toolbar">
           <div className="wb-btn-row">
             <select
@@ -584,6 +774,20 @@ export function FanControlWorkbench() {
             <div className="wb-model-view">
               {renderViewport(false)}
               {renderSliceLegend(sliceTex)}
+              {selectedRotorId && (
+                <ViewportFanQuickControl
+                  rotorId={selectedRotorId}
+                  caseLayout={caseLayout}
+                  metrics={metrics}
+                  manualFans={manualFans}
+                  onChangeManualFans={setManualFans}
+                  onClose={() => setSelectedRotorId(null)}
+                  onTuneBank={(bank) => {
+                    setTunerFocusControl(bank);
+                    setSidebarTab('profile');
+                  }}
+                />
+              )}
             </div>
           </section>
           {vsMode && (
@@ -627,7 +831,7 @@ export function FanControlWorkbench() {
                   className="wb-select"
                   aria-label="Profile A"
                   value={profileId}
-                  onChange={(e) => setProfileId(e.target.value as ProfileId)}
+                  onChange={(e) => selectBaseProfile(e.target.value as ProfileId)}
                 >
                   {detectedProfiles.map((p) => (
                     <option key={p.id} value={p.id}>{p.label}</option>
@@ -655,7 +859,7 @@ export function FanControlWorkbench() {
                 className="wb-select"
                 aria-label="Profile"
                 value={profileId}
-                onChange={(e) => setProfileId(e.target.value as ProfileId)}
+                onChange={(e) => selectBaseProfile(e.target.value as ProfileId)}
               >
                 {detectedProfiles.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -667,6 +871,13 @@ export function FanControlWorkbench() {
             </div>
           )}
           {vsMode && <div className="wb-workload-select">{workloadPicker}</div>}
+
+          <FdsStandingStrip
+            rows={leaderboardRows}
+            activeProfileId={profileId}
+            loading={historyLoading}
+            onOpenLeaderboard={(focusId) => setView('leaderboard', focusId)}
+          />
 
           {selectedPreset && <p className="wb-workload-note">{workload.note}</p>}
 
@@ -748,7 +959,12 @@ export function FanControlWorkbench() {
               onClick={() => setSidebarTab(tab)}
               onKeyDown={(event) => handleSidebarTabKeyDown(event, index)}
             >
-              {tab === 'live' ? 'Live' : tab === 'tuning' ? (
+              {tab === 'live' ? 'Live' : tab === 'profile' ? (
+                <>
+                  <span>Tune</span>
+                  {draftProfile && <span className="wb-tab-badge">*</span>}
+                </>
+              ) : tab === 'tuning' ? (
                 <>
                   <span>Faults &amp; CFD</span>
                   {tuningActiveCount > 0 && <span className="wb-tab-badge">{tuningActiveCount}</span>}
@@ -962,83 +1178,40 @@ export function FanControlWorkbench() {
 
         {sidebarTab === 'live' && metrics && <ThermalHistoryChart samples={thermalHistory} profileLabel={vsMode ? 'A' : undefined} />}
 
-        {sidebarTab === 'live' && metrics && <div className="wb-card">
-          <div className="wb-card-title" role="heading" aria-level={2}>
-            <span>Fans &amp; resolved airflow{vsMode ? ' · A' : ''}</span>
-            <span>Static ΔP / CFM</span>
-          </div>
+        {sidebarTab === 'live' && metrics && (
+          <ManualFanControlCard
+            metrics={metrics}
+            metricsB={metricsB}
+            vsMode={vsMode}
+            caseLayout={caseLayout}
+            fanHardware={fanHardware}
+            manualFans={manualFans}
+            onChangeManualFans={setManualFans}
+            selectedRotorId={selectedRotorId}
+            onSelectRotor={(id) => {
+              setSelectedRotorId(id);
+              vpRef.current?.focusRotor(id);
+            }}
+          />
+        )}
 
-          {[
-            {
-              label: `Radiator${(metrics.radiatorDirection ?? 'intake') === 'exhaust' ? ' (exhaust)' : ''} · 3× ${fanHardware?.radiator?.name ?? 'RS120'}`,
-              duty: metrics.duties.radiator,
-              dutyB: metricsB?.duties.radiator,
-              rpm: metrics.rpms.radiator,
-              sub: `${metrics.flowsCfm.radiator.toFixed(1)} CFM (R ${metrics.flowsCfm.radiatorRear.toFixed(1)} · M ${metrics.flowsCfm.radiatorMid.toFixed(1)} · F ${metrics.flowsCfm.radiatorFront.toFixed(1)})`,
-              color: '#ffffff',
-            },
-            {
-              label: `${caseLayout === 'verticalAerodeck' ? 'Back' : 'Top'}${(metrics.topDirection ?? 'exhaust') === 'intake' ? ' (intake)' : ''} · 2× ${fanHardware?.top?.name ?? '15 mm slim'}`,
-              duty: metrics.duties.top,
-              dutyB: metricsB?.duties.top,
-              rpm: metrics.rpms.top,
-              sub: `${metrics.flowsCfm.top.toFixed(1)} CFM (Rear ${metrics.flowsCfm.topRear.toFixed(1)} vs Center ${metrics.flowsCfm.topCenter.toFixed(1)})`,
-              color: '#d4d4d4',
-            },
-            ...(metrics.duties.bottom !== undefined ? [{
-              label: `${caseLayout === 'verticalAerodeck' ? 'Inner front' : 'Bottom'}${metrics.bottomMod === 'upperGpuLouver' || metrics.bottomSpacers ? ` (${[...(metrics.bottomSpacers ? ['spacers'] : []), ...(metrics.bottomMod === 'upperGpuLouver' ? ['GPU louver'] : [])].join(' + ')})` : ''} · 3× ${fanHardware?.bottom?.name ?? 'P12 Pro Rev'}`,
-              duty: metrics.duties.bottom,
-              dutyB: metricsB?.duties.bottom,
-              rpm: metrics.rpms.bottom ?? 0,
-              sub: `${(metrics.flowsCfm.bottom ?? 0).toFixed(1)} CFM (Front bypass ${metrics.flowsCfm.bottomBypass.toFixed(1)} CFM)`,
-              color: '#a3a3a3',
-            }] : []),
-            ...(metrics.duties.aerodeck !== undefined ? [{
-              label: `AeroDeck · 3× ${fanHardware?.aerodeck?.name ?? 'P12 Pro PST CO'}`,
-              duty: metrics.duties.aerodeck,
-              dutyB: metricsB?.duties.aerodeck,
-              rpm: metrics.rpms.aerodeck ?? 0,
-              sub: metrics.duties.bottom !== undefined
-                ? `${(metrics.flowsCfm.aerodeck ?? 0).toFixed(1)} CFM → gap plenum → inner front`
-                : `${(metrics.flowsCfm.aerodeck ?? 0).toFixed(1)} CFM → open front → GPU (${metrics.flowsCfm.bottomBypass.toFixed(1)} CFM bypass)`,
-              color: '#e5e5e5',
-            }] : []),
-            {
-              label: 'GPU · 3× WINDFORCE',
-              duty: metrics.duties.gpu,
-              dutyB: metricsB?.duties.gpu,
-              rpm: metrics.rpms.gpu,
-              sub: `Screen Cooling ${metrics.flowsCfm.gpuScreenCooling.toFixed(1)} · Side fins ${metrics.flowsCfm.gpuSideFins.toFixed(1)} CFM`,
-              color: '#f87171',
-            },
-            {
-              label: 'Pump · Nautilus 360',
-              duty: metrics.duties.pump,
-              dutyB: metricsB?.duties.pump,
-              rpm: metrics.rpms.pump,
-              sub: `Hose pocket ΔP ${metrics.pressuresPa.hosePocket.toFixed(1)} Pa · GPU ΔP ${metrics.pressuresPa.gpuPlenum.toFixed(1)} Pa`,
-              color: '#737373',
-            },
-          ].map((row) => (
-            <div key={row.label} className="wb-fan-card">
-              <div className="wb-fan-head">
-                <strong>{row.label}</strong>
-                <span>
-                  {row.duty.toFixed(0)}% · {Math.round(row.rpm)} RPM
-                </span>
-              </div>
-              <div className="wb-bar-track">
-                <div className="wb-bar-fill" style={{ width: `${row.duty}%`, background: row.color }} />
-              </div>
-              {vsMode && row.dutyB !== undefined && (
-                <div className="wb-bar-track wb-bar-track-b">
-                  <div className="wb-bar-fill" style={{ width: `${row.dutyB}%`, background: 'var(--profile-b)' }} />
-                </div>
-              )}
-              <div className="wb-fan-sub">{row.sub}</div>
-            </div>
-          ))}
-        </div>}
+        {sidebarTab === 'profile' && (
+          <ProfileTunerPanel
+            baseProfile={getProfile(profileId)}
+            draftProfile={draftProfile}
+            onChangeDraft={handleChangeDraft}
+            onRevertDraft={() => setDraftProfile(null)}
+            metrics={metrics}
+            sourceRelPath={profileSources.find((s) => s.id === profileId)?.relPath}
+            focusControl={tunerFocusControl}
+            onSaved={async ({ profile }) => {
+              registerProfiles([profile]);
+              await refreshProfiles();
+              setDraftProfile(null);
+              setProfileId(profile.id);
+            }}
+          />
+        )}
 
         {sidebarTab === 'tuning' && (
           <>

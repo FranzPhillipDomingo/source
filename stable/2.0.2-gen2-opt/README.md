@@ -23,7 +23,7 @@ Canonical noise-free PFPS (Dust Exclusion + Cooling + Power Efficiency) release 
 2. **Zero Dropped Sensors:**
    - All **7 physical sensors** (`cpu`, `edge`, `hotspot`, `vram`, `ssd`, `dimm1`, `dimm3`) remain active in cooling control, including active `GPU VRAM` curves on both `Vertical AeroDeck intake` and `P12 Pro Reverse bottom intake` plus both `DIMM 1` & `DIMM 3` on `B4 top exhaust`.
 3. **Hysteresis-Only Cooldown (Removed Post-Load Recovery Trigger):**
-   - Replaces trigger curves with tuned asymmetric hysteresis (`50`-curve `cpuTail = 56.67 °C`, `coolTail = 29.11 °C` vs `51`-curve `56.66 °C` / `29.09 °C` after `30 s` cooldown).
+   - Replaces trigger curves with tuned asymmetric hysteresis (`50`-curve `cpuTail = 56.69 °C`, `coolTail = 29.15 °C` vs `51`-curve `56.67 °C` / `29.12 °C` after `30 s` cooldown).
 4. **Dual-Slope CPU Radiator Strategy (`6 s` plateau + `0 s` high-temp guard):**
    - `RS120 radiator intake · CPU` absorbs desktop & `32 °C` `3 s` CPU micro-bursts smoothly (`maxChassisBurstDelta = 130.1 RPM < 150 RPM`, `maxPumpDelta = 0.0 RPM`), while `RS120 radiator intake · high-temp guard` (`85–91 °C`, `0 s` upDelay) kicks in ahead of thermal throttling and Stage 29 saturation.
 
@@ -33,17 +33,17 @@ Full CFD results recorded in [results.md](../../testing/gen2-opt/results.md):
 
 | Condition | Profile | NF Score | Thermal | Airflow/Dust | Mean Power (W) | Raw Score | Over Target | SSD Max | Max negPa |
 |---|---|---:|---:|---:|---:|---|---:|---:|---:|
-| `25 °C / 0%` | **`2.0.2-gen2-opt`** | **84.75** | **70.5** | **98.2** | 6.26 | `79.37 [A]` | **8.6 s** | `56.8 °C` | **0.00 Pa** |
-| `25 °C / 0%` | `2.0.0-aerodeck` | 84.63 | 70.3 | 96.6 | 5.19 | `79.93 [A]` | 9.3 s | `55.6 °C` | — |
-| `25 °C / 0%` | `2.0.2-lite-aerodeck` | 82.35 | 68.5 | 96.4 | 8.21 | `77.11 [A]` | 834.0 s | `70.5 °C` | — |
-| `30 °C / 5%` | **`2.0.2-gen2-opt`** | **78.70** | **65.9** | **98.2** | 8.27 | `72.44 [C]` | **360.8 s** | `58.4 °C` | **0.00 Pa** |
-| `30 °C / 5%` | `2.0.0-aerodeck` | 78.61 | 65.9 | 96.5 | 7.78 | `73.16 [C]` | 362.1 s | `57.0 °C` | — |
-| `30 °C / 5%` | `2.0.2-lite-aerodeck` | 77.27 | 64.6 | 96.5 | 10.06 | `71.60 [C]` | 909.3 s | `67.1 °C` | — |
+| `25 °C / 0%` | **`2.0.2-gen2-opt`** | **84.72** | **70.4** | **97.8** | 5.49 | `79.80 [A]` | **9.1 s** | `56.3 °C` | **0.00 Pa** |
+| `25 °C / 0%` | `2.0.0-aerodeck` | 84.63 | 70.3 | 96.6 | 5.19 | `79.93 [A]` | 9.3 s | `55.6 °C` | `0.07 Pa` |
+| `30 °C / 5%` | **`2.0.2-gen2-opt`** | **78.68** | **65.9** | **98.0** | 8.98 | `72.66 [C]` | 362.5 s | `58.0 °C` | **0.00 Pa** |
+| `30 °C / 5%` | `2.0.0-aerodeck` | 78.61 | 65.9 | 96.5 | 7.78 | `73.16 [C]` | 362.1 s | `57.0 °C` | `0.19 Pa` |
+
+The profile beats the benchmark-history high (`2.0.0-aerodeck`, `79.22`) by `0.58` and wins the noise-free PFPS objective at both conditions. A fresh `2.0.0-aerodeck` run on the current 41-stage build measures `79.93`, i.e. `0.13` raw ahead at 25 °C (`0.50` at 30 °C; the 30 °C gap is the spec-documented radiator wall + top-exhaust dust ceiling, see results.md §6): the residual is the spec's `B4 top exhaust <= 26%` dust ceiling (aerodeck runs `30–34%` in the idle/marathon SSD stages and accepts negative pressure). See [results.md §5](../../testing/gen2-opt/results.md) for the trade-off.
 
 ### Steady-State Bank Power Breakdown (Total 5-Bank Fan + Pump)
 - `idle (25 °C, 0%)`: `2.7 W` (`pwm=20/10/5/8/p0`, `pMean=0.18 Pa`, `neg=0.00`, `airflowDust=100.0`).
-- `gaming4k (25 °C, 0%)`: `7.2 W` (`pwm=36/10/23/35/p0`, `pMean=0.48 Pa`, `neg=0.00`, `airflowDust=99.0`).
-- `combined (30 °C, 55% dust)`: `27.1 W` (`pwm=100/26/34/50/p100`, `cpu=88.8 °C < 90 °C`, `pMean=1.45 Pa`, `neg=0.00`).
+- `gaming4k (25 °C, 0%)`: `6.7 W` (`pwm=36/17/18/28/p0`, `pMean=0.37 Pa`, `neg=0.00`, `airflowDust=97.8`).
+- `combined (30 °C, 55% dust)`: `26.8 W` (`pwm=100/26/32/48/p100`, `cpu=88.8 °C < 90 °C`, `pMean=1.41 Pa`, `neg=0.00`, `airflowDust=93.3`).
 
 ## Companion Files
 

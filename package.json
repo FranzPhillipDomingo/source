@@ -3,11 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "predev": "node -e \"const { rmSync } = require('node:fs'); for (const path of ['.next/cache', '.next/dev/cache', '.next/dev/turbopack']) rmSync(path, { recursive: true, force: true });\"",
+    "predev": "node scripts/build-profile-registry.mjs && node -e \"const { rmSync } = require('node:fs'); for (const path of ['.next/cache', '.next/dev/cache', '.next/dev/turbopack']) rmSync(path, { recursive: true, force: true });\"",
     "dev": "next dev",
+    "prebuild": "node scripts/build-profile-registry.mjs",
     "build": "next build",
     "start": "next start",
+    "pretest": "node scripts/build-profile-registry.mjs",
     "test": "vitest run",
+    "pretypecheck": "node scripts/build-profile-registry.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

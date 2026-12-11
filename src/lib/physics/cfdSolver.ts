@@ -5,6 +5,7 @@ import {
   VERTICAL_CASE_DEPTH_MM, VERTICAL_DESK_GAP_MM, VERTICAL_TABLE_Y_MM, Vec3, clamp, nearestFloorEdge, toHorizontalCoords,
 } from '@/lib/caseGeometry';
 import {
+  type ControlKey,
   FanControlOutput,
   FanControlRuntime,
   type ProfileDefinition,
@@ -85,6 +86,13 @@ export interface SimulationFaults {
   burstActive: boolean;
 }
 
+export type ActuatorKey = ControlKey | 'gpu' | 'psu';
+
+export interface ManualFanOverrides {
+  channels?: Partial<Record<ActuatorKey, number>>;
+  rotors?: Partial<Record<string, number>>;
+}
+
 export interface SimulationInputs {
   profileId: ProfileId;
   ambientC: number;
@@ -93,6 +101,7 @@ export interface SimulationInputs {
   gpuZeroRpm: boolean;
   uncertainties: PhysicsUncertainties;
   faults: SimulationFaults;
+  manualFans?: ManualFanOverrides;
 }
 
 type FanSpeeds = {
@@ -151,6 +160,9 @@ export interface CFDMetrics {
   coolantC: number;
   duties: FanSpeeds;
   rpms: FanSpeeds;
+  rotorDuties?: Record<string, number>;
+  rotorRpms?: Record<string, number>;
+  rotorFlowsCfm?: Record<string, number>;
   flowsCfm: {
     radiator: number;
     radiatorRear: number;
@@ -272,6 +284,28 @@ const INITIAL_INPUTS: SimulationInputs = {
   profileId: 'alpha4', ambientC: 25, cpuWatts: IDLE_CPU_W, gpuWatts: 18, gpuZeroRpm: true,
   uncertainties: DEFAULT_UNCERTAINTIES, faults: DEFAULT_FAULTS,
 };
+
+// CPU and GPU die readings run 2 °C hot against the measured rig. This trims the
+// reported metrics everywhere (workbench, benchmarker, profile comparison) while fan
+// curves keep reading the raw solver nodes.
+const DIE_TEMP_CALIBRATION_C = -2;
+
+function calibrateDieTemp(value: number | null, ambientC: number) {
+  return value === null ? null : Math.max(ambientC, value + DIE_TEMP_CALIBRATION_C);
+}
+
+function calibrateDieTemps(
+  temps: Record<'cpu' | 'edge' | 'hotspot' | 'vram' | 'ssd' | 'dimm1' | 'dimm3', number>,
+  ambientC: number,
+) {
+  return {
+    ...temps,
+    cpu: calibrateDieTemp(temps.cpu, ambientC)!,
+    edge: calibrateDieTemp(temps.edge, ambientC)!,
+    hotspot: calibrateDieTemp(temps.hotspot, ambientC)!,
+    vram: calibrateDieTemp(temps.vram, ambientC)!,
+  };
+}
 
 function pointToSegmentDistSq(p: Vec3, a: Vec3, b: Vec3): number {
   const abx = b[0] - a[0];
@@ -557,15 +591,16 @@ export class B4CFDSolver {
   private readonly fanFacesX = new Int8Array(MAX_U_LEN);
   private readonly fanFacesY = new Int8Array(MAX_V_LEN);
   private readonly fanFacesZ = new Int8Array(MAX_W_LEN);
-  private readonly fanDisks: { bank: FanBank; faces: number[] }[] = [
-    ...Array.from({ length: 3 }, () => ({ bank: 'bottom' as const, faces: [] as number[] })),
-    ...Array.from({ length: 2 }, () => ({ bank: 'top' as const, faces: [] as number[] })),
-    ...Array.from({ length: 3 }, () => ({ bank: 'gpu' as const, faces: [] as number[] })),
-    ...Array.from({ length: 3 }, () => ({ bank: 'radiator' as const, faces: [] as number[] })),
-    ...Array.from({ length: 3 }, () => ({ bank: 'aerodeck' as const, faces: [] as number[] })),
+  private readonly fanDisks: { bank: FanBank; slot: number; rotorId: string; faces: number[] }[] = [
+    ...Array.from({ length: 3 }, (_, slot) => ({ bank: 'bottom' as const, slot, rotorId: `bottom-${slot}`, faces: [] as number[] })),
+    ...Array.from({ length: 2 }, (_, slot) => ({ bank: 'top' as const, slot, rotorId: `top-${slot}`, faces: [] as number[] })),
+    ...Array.from({ length: 3 }, (_, slot) => ({ bank: 'gpu' as const, slot, rotorId: `gpu-${slot}`, faces: [] as number[] })),
+    ...Array.from({ length: 3 }, (_, slot) => ({ bank: 'radiator' as const, slot, rotorId: `side-${slot}`, faces: [] as number[] })),
+    ...Array.from({ length: 3 }, (_, slot) => ({ bank: 'aerodeck' as const, slot, rotorId: `aerodeck-${slot}`, faces: [] as number[] })),
   ];
   private readonly fanPressure = new Float32Array(this.fanDisks.length);
   private readonly fanDrag = new Float32Array(this.fanDisks.length);
+  private readonly flowSolvedDiskRpms = new Float32Array(this.fanDisks.length).fill(-1);
 
   // Precompiled active face topology for momentum/drag updates
   private ambUCount = 0;
@@ -649,6 +684,8 @@ export class B4CFDSolver {
   private commands: FanControlOutput = { radiator: 0, top: 0, bottom: 0, pump: 75 };
   private duties: FanSpeeds = { radiator: 0, top: 0, bottom: 0, pump: 75, gpu: 0, psu: 0 };
   private rpms: FanSpeeds = { ...this.duties };
+  private rotorDuties: Record<string, number> = {};
+  private rotorRpms: Record<string, number> = {};
   private heatBalance = EMPTY_HEAT_BALANCE;
   private field!: AirflowSnapshot;
   private lastMetrics!: CFDMetrics;
@@ -1355,7 +1392,7 @@ export class B4CFDSolver {
     const { ratedRpmRatio, pressureMismatch } = seriesActive
       ? this.seriesFanMismatch()
       : { ratedRpmRatio: 1, pressureMismatch: 0 };
-    this.fanDisks.forEach(({ bank, faces }, disk) => {
+    this.fanDisks.forEach(({ bank, slot, rotorId, faces }, disk) => {
       if (!faces.length) {
         this.fanPressure[disk] = 0;
         this.fanDrag[disk] = 0;
@@ -1363,7 +1400,8 @@ export class B4CFDSolver {
       }
       const config = FAN_CURVES[bank];
       const model = bank === 'gpu' ? undefined : this.profile.fanHardware?.[bank];
-      const ratio = (this.rpms[bank] ?? 0) / (model ? ratedFanRpm(model) : config.rpm);
+      const diskRpm = this.rotorRpms[rotorId] ?? this.rpms[bank] ?? 0;
+      const ratio = diskRpm / (model ? ratedFanRpm(model) : config.rpm);
       const points = model?.pressureByCfm ?? config.points;
       const side = bank === 'radiator';
       const top = bank === 'top';
@@ -1382,9 +1420,10 @@ export class B4CFDSolver {
       }
       let pressureScale = 1;
       if (seriesActive && bank === 'bottom' && ratio > 0) {
+        const pairedAdRpm = this.rotorRpms[`aerodeck-${slot}`] ?? adRpm;
         const swirlFactor = clamp(1 - 0.14 * clamp(ratedRpmRatio - 1.15, 0, 0.5) - 0.06 * pressureMismatch, 0.88, 1);
-        const starveFactor = botRpm > adRpm
-          ? clamp(1 - 0.40 * (botRpm / Math.max(100, adRpm) - 1), 0.50, 1)
+        const starveFactor = diskRpm > pairedAdRpm
+          ? clamp(1 - 0.40 * (diskRpm / Math.max(100, pairedAdRpm) - 1), 0.50, 1)
           : 1;
         pressureScale = swirlFactor * starveFactor;
       }
@@ -1549,17 +1588,40 @@ export class B4CFDSolver {
     const adRpm = rpms.aerodeck ?? 0;
     const botRpm = rpms.bottom ?? 0;
     const seriesActive = this.bounds.layout === 'verticalAerodeck' && adRpm > 5 && botRpm > 5;
+    const rotorGroups: Partial<Record<keyof FanSpeeds, { prefix: string; count: number }>> = {
+      radiator: { prefix: 'side', count: 3 },
+      top: { prefix: 'top', count: 2 },
+      bottom: { prefix: 'bottom', count: 3 },
+      aerodeck: { prefix: 'aerodeck', count: 3 },
+      gpu: { prefix: 'gpu', count: 3 },
+    };
     for (let i = 0; i < NOISE_BANKS.length; i++) {
       const [key, refRpm, refDba, slope, hasFilter] = NOISE_BANKS[i];
       const rpm = rpms[key] ?? 0;
-      if (rpm <= 5) continue;
-      const ratio = clamp(rpm / refRpm, 0.08, 1.5);
-      const applyFilterTurb = hasFilter && (key !== 'radiator' || hasSideFilter);
-      const louverTurb = key === 'bottom' && this.profile?.bottomMod === 'upperGpuLouver'
-        ? 0.8 * (clamp(rpm / 3000, 0, 1) ** 2)
-        : 0;
-      const spl = refDba + slope * Math.log10(ratio) + (applyFilterTurb ? turb : 0.4 * turb) + louverTurb;
-      const bankEnergy = 10 ** (spl / 10);
+      const group = rotorGroups[key];
+      let bankEnergy = 0;
+      if (group && this.rotorRpms[`${group.prefix}-0`] !== undefined) {
+        for (let slot = 0; slot < group.count; slot++) {
+          const rRpm = this.rotorRpms[`${group.prefix}-${slot}`] ?? rpm;
+          if (rRpm <= 5) continue;
+          const ratio = clamp(rRpm / refRpm, 0.08, 1.5);
+          const applyFilterTurb = hasFilter && (key !== 'radiator' || hasSideFilter);
+          const louverTurb = key === 'bottom' && this.profile?.bottomMod === 'upperGpuLouver'
+            ? 0.8 * (clamp(rRpm / 3000, 0, 1) ** 2)
+            : 0;
+          const spl = refDba + slope * Math.log10(ratio) + (applyFilterTurb ? turb : 0.4 * turb) + louverTurb;
+          bankEnergy += (1 / group.count) * (10 ** (spl / 10));
+        }
+      } else if (rpm > 5) {
+        const ratio = clamp(rpm / refRpm, 0.08, 1.5);
+        const applyFilterTurb = hasFilter && (key !== 'radiator' || hasSideFilter);
+        const louverTurb = key === 'bottom' && this.profile?.bottomMod === 'upperGpuLouver'
+          ? 0.8 * (clamp(rpm / 3000, 0, 1) ** 2)
+          : 0;
+        const spl = refDba + slope * Math.log10(ratio) + (applyFilterTurb ? turb : 0.4 * turb) + louverTurb;
+        bankEnergy = 10 ** (spl / 10);
+      }
+      if (bankEnergy <= 0) continue;
       if (seriesActive && (key === 'aerodeck' || key === 'bottom')) {
         seriesEnergy += bankEnergy;
       } else {
@@ -1583,10 +1645,17 @@ export class B4CFDSolver {
   }
 
   private computeMetricsSnapshot(inputs: SimulationInputs): CFDMetrics {
-    const reported = this.getReportedReadings(inputs.faults);
+    const ambientC = inputs.ambientC;
+    const rawReported = this.getReportedReadings(inputs.faults);
+    const reported = {
+      ...rawReported,
+      cpu: calibrateDieTemp(rawReported.cpu, ambientC),
+      edge: calibrateDieTemp(rawReported.edge, ambientC),
+      hotspot: calibrateDieTemp(rawReported.hotspot, ambientC),
+      vram: calibrateDieTemp(rawReported.vram, ambientC),
+    };
     const { duties, rpms } = this;
     const faceArea = FACE_AREA;
-    const ambientC = inputs.ambientC;
     const dust = clamp(inputs.uncertainties.dustBuildup ?? 0, 0, 1);
     let radRear = 0;
     let radMid = 0;
@@ -1757,7 +1826,7 @@ export class B4CFDSolver {
 
     const radTotal = radRear + radMid + radFront;
     const topTotal = topRear + topCenter;
-    const physicalTemps = this.thermal.temperatures();
+    const physicalTemps = calibrateDieTemps(this.thermal.temperatures(), ambientC);
     const caseMean = cellCount > 0 ? pSum / cellCount : 0;
     const filteredIntakeCfm = filteredIn * M3S_TO_CFM;
     const unfilteredIntakeCfm = unfilteredIn * M3S_TO_CFM;
@@ -1766,7 +1835,24 @@ export class B4CFDSolver {
     const filterLoadMgHr = filteredIntakeCfm * mgPerHrPerCfm * 0.78;
     const dustIngressMgHr = unfilteredIntakeCfm * mgPerHrPerCfm + filteredIntakeCfm * mgPerHrPerCfm * 0.22;
     const fanHardware = this.profile.fanHardware;
-    const powerW = estimateCoolingPower(rpms, fanHardware);
+    const powerW = estimateCoolingPower(rpms, fanHardware, this.rotorRpms);
+    const rotorFlowsCfm: Record<string, number> = {};
+    for (const { bank, rotorId, faces } of this.fanDisks) {
+      if (!faces.length) continue;
+      const side = bank === 'radiator';
+      const top = bank === 'top';
+      const radExhaust = side && radDir === 'exhaust';
+      const topIntake = top && topDir === 'intake';
+      const velocity = side ? w : isVertical ? u : v;
+      const sign = side
+        ? (radExhaust ? 1 : -1)
+        : top && topIntake
+          ? (isVertical ? 1 : -1)
+          : (isVertical ? -1 : 1);
+      let q = 0;
+      for (const f of faces) q += sign * velocity[f];
+      rotorFlowsCfm[rotorId] = Math.max(0, q * faceArea * M3S_TO_CFM);
+    }
     const hasBottom = this.duties.bottom !== undefined;
     const hasAerodeck = this.duties.aerodeck !== undefined || isVertical;
     const fansStoppedByPwm = fanHardware && CHASSIS_FAN_BANKS.filter((bank) =>
@@ -1799,6 +1885,8 @@ export class B4CFDSolver {
       coolantC: this.thermal.coolantC,
       duties,
       rpms,
+      rotorDuties: { ...this.rotorDuties },
+      rotorRpms: { ...this.rotorRpms },
       flowsCfm: {
         radiator: radTotal * M3S_TO_CFM,
         radiatorRear: radRear * M3S_TO_CFM,
@@ -1818,6 +1906,7 @@ export class B4CFDSolver {
         netExhaust: netOut * M3S_TO_CFM,
         balanceErrorCfm: Math.abs(netIn - netOut) * M3S_TO_CFM,
       },
+      rotorFlowsCfm,
       pressuresPa: {
         caseMean,
         gpuPlenum: pGpuCnt > 0 ? pGpuSum / pGpuCnt : 0,
@@ -1883,41 +1972,96 @@ export class B4CFDSolver {
     ].map((flag) => Number(Boolean(flag))).join(':');
   }
 
-  private chassisFanRpm(bank: ChassisFanBank): number {
+  private chassisFanRpmAtDuty(bank: ChassisFanBank, duty: number): number {
     const model = this.profile.fanHardware?.[bank];
-    const duty = this.duties[bank] ?? 0;
     if (!model) return interpolateCurve(RPM_CALIBRATION[bank === 'aerodeck' ? 'bottom' : bank], duty);
     return duty === 0 || duty < model.rpmByPwm[0][0] ? 0 : interpolateCurve(model.rpmByPwm, duty);
+  }
+
+  private actuatorRpmAtDuty(bank: ActuatorKey, duty: number, stalled = false): number {
+    if (stalled) return 0;
+    const d = clamp(duty, 0, 100);
+    if (bank === 'gpu') return d <= 0 ? 0 : interpolateCurve(RPM_CALIBRATION.gpu, d);
+    if (bank === 'pump') return interpolateCurve(RPM_CALIBRATION.pump, d);
+    if (bank === 'psu') return d > 0 ? 750 + 22.5 * d : 0;
+    return this.chassisFanRpmAtDuty(bank, d);
   }
 
   private updateActuators(inputs: SimulationInputs) {
     // The GPU driver has its own temperature control. Model separate start/stop points
     // around 50°C to represent Zero RPM without numerical chatter.
     this.gpuSpinning = !inputs.gpuZeroRpm || this.thermal.hotspotC >= (this.gpuSpinning ? 47 : 53);
-    const gpu = this.gpuSpinning ? gpuCurveDuty(inputs.profileId, this.thermal.hotspotC, false) : 0;
+    const autoGpu = this.gpuSpinning ? gpuCurveDuty(inputs.profileId, this.thermal.hotspotC, false) : 0;
     const systemDcW = this.effectiveCpuWatts(inputs) + inputs.gpuWatts + AUXILIARY_DC_W;
-    const psu = systemDcW > 340 ? clamp(20 + (systemDcW - 340) / 510 * 80, 20, 100) : 0;
-    const pumpDuty = inputs.faults.stallPump ? 0 : this.commands.pump;
+    const autoPsu = systemDcW > 340 ? clamp(20 + (systemDcW - 340) / 510 * 80, 20, 100) : 0;
+    const manualChannels = inputs.manualFans?.channels;
+    const manualRotors = inputs.manualFans?.rotors;
     const hasBottom = Boolean(this.profile.controls.bottom);
     const hasAerodeck = this.commands.aerodeck !== undefined || this.bounds.layout === 'verticalAerodeck';
-    this.duties = {
-      radiator: inputs.faults.stallRadiatorFans ? 0 : this.commands.radiator,
-      top: inputs.faults.stallTopFans ? 0 : this.commands.top,
-      ...(hasBottom ? { bottom: inputs.faults.stallBottomFans ? 0 : (this.commands.bottom ?? 0) } : {}),
-      ...(hasAerodeck ? { aerodeck: inputs.faults.stallAerodeckFans ? 0 : (this.commands.aerodeck ?? 0) } : {}),
-      pump: pumpDuty,
-      gpu,
-      psu,
+
+    const channelDuties: FanSpeeds = {
+      radiator: inputs.faults.stallRadiatorFans ? 0 : clamp(manualChannels?.radiator ?? this.commands.radiator, 0, 100),
+      top: inputs.faults.stallTopFans ? 0 : clamp(manualChannels?.top ?? this.commands.top, 0, 100),
+      ...(hasBottom ? { bottom: inputs.faults.stallBottomFans ? 0 : clamp(manualChannels?.bottom ?? (this.commands.bottom ?? 0), 0, 100) } : {}),
+      ...(hasAerodeck ? { aerodeck: inputs.faults.stallAerodeckFans ? 0 : clamp(manualChannels?.aerodeck ?? (this.commands.aerodeck ?? 0), 0, 100) } : {}),
+      pump: inputs.faults.stallPump ? 0 : clamp(manualChannels?.pump ?? this.commands.pump, 0, 100),
+      gpu: clamp(manualChannels?.gpu ?? autoGpu, 0, 100),
+      psu: clamp(manualChannels?.psu ?? autoPsu, 0, 100),
     };
-    const d = this.duties;
+
+    const nextRotorDuties: Record<string, number> = {};
+    const nextRotorRpms: Record<string, number> = {};
+    const resolveBank = (
+      bank: Exclude<ActuatorKey, 'pump' | 'psu'>,
+      prefix: string,
+      count: number,
+      stalled: boolean,
+    ) => {
+      const chDuty = channelDuties[bank] ?? 0;
+      let dutySum = 0;
+      let rpmSum = 0;
+      let anyOverride = false;
+      for (let slot = 0; slot < count; slot++) {
+        const rotorId = `${prefix}-${slot}`;
+        const override = manualRotors?.[rotorId];
+        if (override !== undefined) anyOverride = true;
+        const rDuty = stalled ? 0 : clamp(override ?? chDuty, 0, 100);
+        const rRpm = this.actuatorRpmAtDuty(bank, rDuty, stalled);
+        nextRotorDuties[rotorId] = rDuty;
+        nextRotorRpms[rotorId] = rRpm;
+        dutySum += rDuty;
+        rpmSum += rRpm;
+      }
+      if (anyOverride) {
+        channelDuties[bank] = dutySum / count;
+        return rpmSum / count;
+      }
+      return this.actuatorRpmAtDuty(bank, chDuty, stalled);
+    };
+
+    const radRpm = resolveBank('radiator', 'side', 3, Boolean(inputs.faults.stallRadiatorFans));
+    const topRpm = resolveBank('top', 'top', 2, Boolean(inputs.faults.stallTopFans));
+    const botRpm = hasBottom ? resolveBank('bottom', 'bottom', 3, Boolean(inputs.faults.stallBottomFans)) : undefined;
+    const adRpm = hasAerodeck ? resolveBank('aerodeck', 'aerodeck', 3, Boolean(inputs.faults.stallAerodeckFans)) : undefined;
+    const gpuRpm = resolveBank('gpu', 'gpu', 3, false);
+
+    const psuDuty = clamp(manualRotors?.['psu-0'] ?? channelDuties.psu, 0, 100);
+    const psuRpm = this.actuatorRpmAtDuty('psu', psuDuty, false);
+    channelDuties.psu = psuDuty;
+    nextRotorDuties['psu-0'] = psuDuty;
+    nextRotorRpms['psu-0'] = psuRpm;
+
+    this.rotorDuties = nextRotorDuties;
+    this.rotorRpms = nextRotorRpms;
+    this.duties = channelDuties;
     this.rpms = {
-      radiator: this.chassisFanRpm('radiator'),
-      top: this.chassisFanRpm('top'),
-      ...(hasBottom ? { bottom: this.chassisFanRpm('bottom') } : {}),
-      ...(hasAerodeck ? { aerodeck: this.chassisFanRpm('aerodeck') } : {}),
-      pump: inputs.faults.stallPump ? 0 : interpolateCurve(RPM_CALIBRATION.pump, d.pump),
-      gpu: interpolateCurve(RPM_CALIBRATION.gpu, d.gpu),
-      psu: psu > 0 ? 750 + 22.5 * psu : 0,
+      radiator: radRpm,
+      top: topRpm,
+      ...(hasBottom ? { bottom: botRpm } : {}),
+      ...(hasAerodeck ? { aerodeck: adRpm } : {}),
+      pump: this.actuatorRpmAtDuty('pump', channelDuties.pump, Boolean(inputs.faults.stallPump)),
+      gpu: gpuRpm,
+      psu: psuRpm,
     };
   }
 
@@ -1957,8 +2101,13 @@ export class B4CFDSolver {
     this.field.ambientC = inputs.ambientC;
     this.rebuildGeometry(inputs.uncertainties);
     const density = 101325 / (287.05 * (273.15 + inputs.ambientC));
-    if (this.profile.id !== inputs.profileId) {
-      const nextProfile = getProfile(inputs.profileId);
+    const latestProfile = getProfile(inputs.profileId);
+    if (latestProfile !== this.profile) {
+      const nextProfile = latestProfile;
+      const isHotEdit =
+        nextProfile.id === this.profile.id ||
+        nextProfile.baseProfileId === this.profile.id ||
+        this.profile.baseProfileId === nextProfile.id;
       const prevLayout = this.bounds.layout;
       const nextLayout = nextProfile.caseLayout ?? 'horizontal';
       const prevHasBottom = Boolean(this.profile.controls.bottom);
@@ -1971,9 +2120,11 @@ export class B4CFDSolver {
       const nextBottomMod = nextProfile.bottomMod;
       const prevBottomSpacers = Boolean(this.profile.bottomSpacers);
       const nextBottomSpacers = Boolean(nextProfile.bottomSpacers);
-      this.runtime.reset();
+      const hardwareChanged = this.profile.fanHardware !== nextProfile.fanHardware;
+      if (isHotEdit) this.runtime.clearCurveMemory();
+      else this.runtime.reset();
       this.profile = nextProfile;
-      if (prevLayout !== nextLayout || prevHasBottom !== nextHasBottom || prevRadDir !== nextRadDir || prevTopDir !== nextTopDir || prevBottomMod !== nextBottomMod || prevBottomSpacers !== nextBottomSpacers) {
+      if (prevLayout !== nextLayout || prevHasBottom !== nextHasBottom || prevRadDir !== nextRadDir || prevTopDir !== nextTopDir || prevBottomMod !== nextBottomMod || prevBottomSpacers !== nextBottomSpacers || hardwareChanged) {
         if (prevLayout !== nextLayout) {
           this.configureBounds(nextLayout);
           this.u.fill(0);
@@ -1987,7 +2138,9 @@ export class B4CFDSolver {
         this.rebuildGeometry(inputs.uncertainties);
         this.flowSolvedGeometryKey = '';
       }
+      this.flowSolvedDiskRpms.fill(-1);
       this.refreshFanCommands(inputs, 0, true);
+      this.controllerElapsed = 0;
       this.flowSolvedWorkloadKey = '';
     }
     const faultKey = this.getFaultKey(inputs.faults);
@@ -2006,7 +2159,11 @@ export class B4CFDSolver {
       const substeps = options?.fluidSubsteps ?? (this.simTime === 0 ? 10 : 4);
       if (!options?.skipFlow && substeps > 0 && !flowSolved) {
         const workloadKey = `${this.effectiveCpuWatts(inputs)}:${inputs.gpuWatts}:${faultKey}`;
+        const diskRpmChanged = this.fanDisks.some(
+          (d, idx) => Math.abs((this.rotorRpms[d.rotorId] ?? 0) - this.flowSolvedDiskRpms[idx]) > 0.5,
+        );
         const rpmChanged =
+          diskRpmChanged ||
           Math.abs(this.rpms.radiator - this.flowSolvedRpms.radiator) > 0.5 ||
           Math.abs(this.rpms.top - this.flowSolvedRpms.top) > 0.5 ||
           Math.abs((this.rpms.bottom ?? 0) - this.flowSolvedRpms.bottom) > 0.5 ||
@@ -2033,6 +2190,9 @@ export class B4CFDSolver {
           this.flowSolvedRpms.bottom = this.rpms.bottom ?? 0;
           this.flowSolvedRpms.aerodeck = this.rpms.aerodeck ?? 0;
           this.flowSolvedRpms.gpu = this.rpms.gpu;
+          for (let i = 0; i < this.fanDisks.length; i++) {
+            this.flowSolvedDiskRpms[i] = this.rotorRpms[this.fanDisks[i].rotorId] ?? 0;
+          }
           if (this.flowSettleTicks > 0) this.flowSettleTicks--;
         }
         flowSolved = true;
@@ -2118,6 +2278,7 @@ export class B4CFDSolver {
     this.flowSolvedWorkloadKey = '';
     this.flowSolvedMeanAirC = NaN;
     this.flowSolvedRpms = { radiator: -1, top: -1, bottom: -1, aerodeck: -1, gpu: -1 };
+    this.flowSolvedDiskRpms.fill(-1);
     this.flowSettleTicks = 0;
     this.controlFaultKey = this.getFaultKey(inputs.faults);
     this.gpuSpinning = false;

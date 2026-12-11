@@ -32,7 +32,7 @@ export interface FanHardware {
 export type FanHardwareOverrides = Partial<Record<ChassisFanBank, FanHardware>>;
 export const CHASSIS_FAN_BANKS = Object.keys(FAN_BANK_COUNTS) as ChassisFanBank[];
 
-const FAN_MODELS = {
+export const FAN_MODELS = {
   lianLiB4StockSlim: {
     name: 'Lian Li B4 stock 120×15 mm slim',
     // Estimated from the included pair's 12 V draw behind the shared ITE header (Lian Li does not publish an amps rating).
@@ -78,6 +78,28 @@ const FAN_MODELS = {
     pressureByCfm: [[0, 4.15], [72.8, 0]],
   },
 } satisfies Record<string, FanHardware>;
+
+export type FanModelKey = keyof typeof FAN_MODELS;
+export const FAN_MODEL_OPTIONS: ReadonlyArray<{ key: FanModelKey; label: string; hardware: FanHardware }> =
+  (Object.keys(FAN_MODELS) as FanModelKey[]).map((key) => ({
+    key,
+    label: FAN_MODELS[key].name,
+    hardware: FAN_MODELS[key],
+  }));
+
+export function findFanModelKey(hardware: FanHardware | undefined): FanModelKey | undefined {
+  if (!hardware) return undefined;
+  return (Object.keys(FAN_MODELS) as FanModelKey[]).find(
+    (key) => FAN_MODELS[key].name === hardware.name && FAN_MODELS[key].ratedCurrentA === hardware.ratedCurrentA,
+  );
+}
+
+export const DEFAULT_BANK_HARDWARE: Record<ChassisFanBank, FanHardware> = {
+  radiator: FAN_MODELS.corsairRs120,
+  top: FAN_MODELS.lianLiB4StockSlim,
+  bottom: FAN_MODELS.arcticP12ProReverse,
+  aerodeck: FAN_MODELS.arcticP12ProPstCo,
+};
 
 export function ratedFanRpm(model: FanHardware): number {
   return model.rpmByPwm.at(-1)![1];

@@ -2,15 +2,21 @@ import { clamp } from '@/lib/caseGeometry';
 import { FAN_BANK_COUNTS, ratedFanRpm, type ChassisFanBank, type FanHardwareOverrides } from '@/lib/fanHardware';
 import type { CFDMetrics, SimulationFaults } from './cfdSolver';
 
-// Shared fan-control targets from the case profile audit, in Celsius.
+// Hardware thermal targets for the installed rig, in Celsius:
+// - CPU (Ryzen 7 9800X3D): 95 °C TjMax (throttles at 95 °C; board protection beyond)
+// - GPU hotspot (Gigabyte RX 9070 GRE GAMING OC 12G): ~110 °C junction throttle (~118 °C thermal cut)
+// - GPU edge (RX 9070 GRE): 83 °C control target (~95 °C hardware ceiling)
+// - GPU memory (12 GB GDDR6): 92 °C protective setpoint
+// - SSD (Samsung 9100 PRO): 70 °C rated operating max (~80-85 °C throttle, ~90-95 °C critical)
+// - DIMMs (DDR5): 85 °C JEDEC operating max (~95-100 °C module protection)
 export const COOLING_TARGETS = [
-  ['cpu', 'CPU', 90],
-  ['hotspot', 'GPU hotspot', 97],
+  ['cpu', 'CPU', 95],
+  ['hotspot', 'GPU hotspot', 110],
   ['edge', 'GPU edge', 83],
   ['vram', 'GPU memory', 92],
-  ['ssd', 'SSD', 65],
-  ['dimm1', 'DIMM A2', 71],
-  ['dimm3', 'DIMM B2', 71],
+  ['ssd', 'SSD', 70],
+  ['dimm1', 'DIMM A2', 85],
+  ['dimm3', 'DIMM B2', 85],
 ] as const;
 
 export const COOLING_COOLANT_LIMIT_C = 50;
@@ -116,19 +122,60 @@ export function scoreToGrade(score: number, overTargetCount = 0, criticalFaultCo
   return GRADE_TIERS[Math.min(GRADE_TIERS.length - 1, baseIdx + (overTargetCount === 1 ? 1 : 0))];
 }
 
-export function estimateCoolingPower(rpms: CFDMetrics['rpms'], fans?: FanHardwareOverrides): number {
+const ROTOR_PREFIX_BY_BANK: Record<ChassisFanBank | 'gpu', { prefix: string; count: number }> = {
+  radiator: { prefix: 'side', count: 3 },
+  top: { prefix: 'top', count: 2 },
+  bottom: { prefix: 'bottom', count: 3 },
+  aerodeck: { prefix: 'aerodeck', count: 3 },
+  gpu: { prefix: 'gpu', count: 3 },
+};
+
+function resolvedBankWattage(
+  bank: ChassisFanBank | 'gpu',
+  rpm: number,
+  stockRpm: number,
+  stockWatts: number,
+  fans?: FanHardwareOverrides,
+  rotorRpms?: Record<string, number>,
+): number {
+  if (rotorRpms) {
+    const { prefix, count } = ROTOR_PREFIX_BY_BANK[bank];
+    const vals: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const r = rotorRpms[`${prefix}-${i}`];
+      if (typeof r === 'number' && Number.isFinite(r)) vals.push(r);
+    }
+    if (vals.length > 0) {
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      if (Math.abs(mean - rpm) < 1) {
+        return vals.reduce((sum, r) => sum + bankWattageAtRpm(bank as ChassisFanBank, r, stockRpm, stockWatts, fans), 0) / vals.length;
+      }
+    }
+  }
+  return bankWattageAtRpm(bank as ChassisFanBank, rpm, stockRpm, stockWatts, fans);
+}
+
+export function estimateCoolingPower(
+  rpms: CFDMetrics['rpms'],
+  fans?: FanHardwareOverrides,
+  rotorRpms?: Record<string, number>,
+): number {
   let total = COOLING_BANKS.reduce((sum, [key, , stockRpm, stockWatts]) => {
     const rpm = rpms[key];
-    return rpm === undefined ? sum : sum + bankWattageAtRpm(key as ChassisFanBank, rpm, stockRpm, stockWatts, fans);
+    if (rpm === undefined) return sum;
+    if (key === 'radiator' || key === 'top' || key === 'bottom' || key === 'gpu') {
+      return sum + resolvedBankWattage(key, rpm, stockRpm, stockWatts, fans, rotorRpms);
+    }
+    return sum + bankWattageAtRpm(key as ChassisFanBank, rpm, stockRpm, stockWatts, fans);
   }, 0);
   if (rpms.aerodeck !== undefined) {
-    total += bankWattageAtRpm('aerodeck', rpms.aerodeck, 3000, 11.88, fans);
+    total += resolvedBankWattage('aerodeck', rpms.aerodeck, 3000, 11.88, fans, rotorRpms);
   }
   return total;
 }
 
 export function coolingPerformance(metrics: CFDMetrics, ambientC: number, activeFaults?: Partial<SimulationFaults>) {
-  const powerW = estimateCoolingPower(metrics.rpms, metrics.fanHardware);
+  const powerW = estimateCoolingPower(metrics.rpms, metrics.fanHardware, metrics.rotorRpms);
 
   let burden = -Infinity;
   let mostLimited: string = COOLING_TARGETS[0][1];

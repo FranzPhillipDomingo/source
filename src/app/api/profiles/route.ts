@@ -1,8 +1,16 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isBottomFanMod, isCaseLayoutId, isFanDirection, readFanHardware } from '@/lib/fanHardware';
 import { isProfileCategory, loadProfile, type NativeFanControlConfig, type ProfileDefinition } from '@/lib/fanProfiles';
+import { GENERATED_PROFILES } from '@/lib/profileRegistry.generated';
+import {
+  SAVE_CHANNEL_META,
+  applyProfileEditsToNativeConfig,
+  buildHardwareSidecar,
+  validateSaveSlug,
+  type SaveChannel,
+} from '@/lib/profileEditor';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,34 +27,9 @@ interface DetectedProfileMeta {
   curveCount: number;
 }
 
+// Root presets stay explicit; every stable/beta/alpha release folder registers itself automatically.
 const CANONICAL_PROFILES: Record<string, { id: string; label: string }> = {
-  'stable/2.1.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable210Aerodeck', label: '2.1.0-aerodeck' },
-  'stable/2.1.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable210LiteAerodeck', label: '2.1.0-lite-aerodeck' },
-  'stable/2.0.2-gen2-opt/fancontrol-b4-matx.json': { id: 'stable202Gen2Opt', label: '2.0.2-gen2-opt' },
-  'stable/2.0.2-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable202LiteAerodeck', label: '2.0.2-lite-aerodeck' },
-  'stable/2.0.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable200Aerodeck', label: '2.0.0-aerodeck' },
-  'stable/2.0.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable200LiteAerodeck', label: '2.0.0-lite-aerodeck' },
-  'stable/1.7.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable170Aerodeck', label: '1.7.0-aerodeck' },
-  'stable/1.7.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable170LiteAerodeck', label: '1.7.0-lite-aerodeck' },
-  'stable/1.5.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable150Aerodeck', label: '1.5.0-aerodeck' },
-  'stable/1.5.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable150LiteAerodeck', label: '1.5.0-lite-aerodeck' },
-  'stable/1.1.5-aerodeck/fancontrol-b4-matx.json': { id: 'stable115Aerodeck', label: '1.1.5-aerodeck' },
-  'stable/1.1.5-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable115LiteAerodeck', label: '1.1.5-lite-aerodeck' },
-  'stable/1.1.0-aerodeck/fancontrol-b4-matx.json': { id: 'stable110Aerodeck', label: '1.1.0-aerodeck' },
-  'stable/1.1.0-lite-aerodeck/fancontrol-b4-matx.json': { id: 'stable110LiteAerodeck', label: '1.1.0-lite-aerodeck' },
-  'stable/1.1.0/fancontrol-b4-matx.json': { id: 'stable110', label: '1.1.0' },
-  'stable/1.1.0-lite/fancontrol-b4-matx.json': { id: 'stable110Lite', label: '1.1.0-lite' },
-  'stable/1.0.0.2/fancontrol-b4-matx.json': { id: 'stable1002', label: '1.0.0.2' },
-  'stable/1.0.0.2-lite/fancontrol-b4-matx.json': { id: 'stable1002Lite', label: '1.0.0.2-lite' },
-  'stable/1.0.0.1/fancontrol-b4-matx.json': { id: 'stable1001', label: '1.0.0.1' },
-  'stable/1.0.0.1-lite/fancontrol-b4-matx.json': { id: 'stable1001Lite', label: '1.0.0.1-lite' },
-  'stable/1.0.0/fancontrol-b4-matx.json': { id: 'stable', label: '1.0.0' },
-  'stable/1.0.0-lite/fancontrol-b4-matx.json': { id: 'stableLite', label: '1.0.0-lite' },
-  'beta/0.1.0-beta.3/fancontrol-b4-matx.json': { id: 'beta3', label: '0.1.0-beta.3' },
-  'beta/0.1.0-beta.2/fancontrol-b4-matx.json': { id: 'beta2', label: '0.1.0-beta.2' },
-  'beta/0.1.0-beta.1/fancontrol-b4-matx.json': { id: 'profileAlpha', label: '0.1.0-beta.1 (profile alpha)' },
-  'alpha/0.1.0-alpha.4/fancontrol-b4-matx.json': { id: 'alpha4', label: '0.1.0-alpha.4' },
-  'alpha/0.1.0-alpha.3/fancontrol-b4-matx.json': { id: 'alpha3', label: '0.1.0-alpha.3' },
+  ...Object.fromEntries(GENERATED_PROFILES.map(({ relPath, id, label }) => [relPath, { id, label }])),
   'main.json': { id: 'main', label: 'main.json (baseline)' },
   'profile-average.json': { id: 'average', label: 'Intermediate Curve Profile' },
   'profile-basic.json': { id: 'basic', label: 'Basic Curve Profile (BIOS linear)' },
@@ -92,7 +75,7 @@ function readProfileHardware(root: string, relPath: string) {
     (bottomMod !== undefined && !isBottomFanMod(bottomMod)) ||
     (bottomSpacers !== undefined && typeof bottomSpacers !== 'boolean') ||
     (category !== undefined && !isProfileCategory(category)) ||
-    (fans === undefined && radiatorDirection === undefined && topDirection === undefined && bottomMod === undefined && bottomSpacers === undefined && category === undefined && layout === undefined)) {
+    (label === undefined && baseProfileId === undefined && fans === undefined && radiatorDirection === undefined && topDirection === undefined && bottomMod === undefined && bottomSpacers === undefined && category === undefined && layout === undefined)) {
     throw new Error('Invalid fan hardware profile metadata.');
   }
   return {
@@ -134,7 +117,7 @@ export async function GET() {
   for (const file of files) {
     if (!file.relPath.endsWith('.json') || isIgnoredProfileJson(file.relPath)) continue;
     try {
-      const raw = fs.readFileSync(path.join(cwd, file.relPath), 'utf8');
+      const raw = fs.readFileSync(path.join(/*turbopackIgnore: true*/ cwd, file.relPath), 'utf8');
       const parsed = JSON.parse(raw) as { __VERSION__?: string; FanControl?: NativeFanControlConfig };
       if (!parsed?.FanControl?.Controls || !parsed?.FanControl?.FanCurves) continue;
       const mapped = CANONICAL_PROFILES[file.relPath];
@@ -204,4 +187,148 @@ export async function GET() {
     profiles,
     profileSources,
   });
+}
+
+function resolveSourceTemplatePath(cwd: string, sourceRelPath?: string, sourceProfileId?: string): string {
+  if (sourceRelPath && typeof sourceRelPath === 'string' && !sourceRelPath.includes('..')) {
+    const candidate = path.resolve(/*turbopackIgnore: true*/ cwd, sourceRelPath);
+    if (candidate.startsWith(path.resolve(cwd) + path.sep) && fs.existsSync(/*turbopackIgnore: true*/ candidate)) {
+      return candidate;
+    }
+  }
+  if (sourceProfileId) {
+    const entry = Object.entries(CANONICAL_PROFILES).find(([, meta]) => meta.id === sourceProfileId);
+    if (entry) {
+      const candidate = path.resolve(/*turbopackIgnore: true*/ cwd, entry[0]);
+      if (fs.existsSync(/*turbopackIgnore: true*/ candidate)) return candidate;
+    }
+  }
+  for (const fallback of ['stable/2.3.0-extreme/fancontrol-b4-matx.json', 'main.json']) {
+    const candidate = path.resolve(/*turbopackIgnore: true*/ cwd, fallback);
+    if (fs.existsSync(/*turbopackIgnore: true*/ candidate)) return candidate;
+  }
+  throw new Error('No base Fan Control JSON template found in workspace.');
+}
+
+export async function POST(request: NextRequest) {
+  let payload: {
+    channel?: unknown;
+    slug?: unknown;
+    label?: unknown;
+    profile?: unknown;
+    sourceProfileId?: unknown;
+    sourceRelPath?: unknown;
+    inheritEnvironment?: unknown;
+    overwrite?: unknown;
+  };
+  try {
+    payload = (await request.json()) as typeof payload;
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+  }
+
+  const channel = payload.channel;
+  if (channel !== 'testing' && channel !== 'stable' && channel !== 'beta' && channel !== 'alpha') {
+    return NextResponse.json({ error: 'Invalid save channel.' }, { status: 400 });
+  }
+  const slug = typeof payload.slug === 'string' ? payload.slug.trim() : '';
+  const slugError = validateSaveSlug(channel as SaveChannel, slug);
+  if (slugError) {
+    return NextResponse.json({ error: slugError }, { status: 400 });
+  }
+  const label = typeof payload.label === 'string' ? payload.label.trim() : '';
+  if (!label) {
+    return NextResponse.json({ error: 'Display label is required.' }, { status: 400 });
+  }
+  const profile = payload.profile as Partial<ProfileDefinition> | undefined;
+  if (!profile || typeof profile !== 'object' || !profile.controls || !Array.isArray(profile.curves)) {
+    return NextResponse.json({ error: 'Invalid profile definition.' }, { status: 400 });
+  }
+
+  const cwd = process.cwd();
+  const channelMeta = SAVE_CHANNEL_META[channel as SaveChannel];
+  const channelRoot = path.resolve(/*turbopackIgnore: true*/ cwd, channelMeta.dir);
+  const targetDir = path.resolve(/*turbopackIgnore: true*/ channelRoot, slug);
+  if (!targetDir.startsWith(channelRoot + path.sep)) {
+    return NextResponse.json({ error: 'Invalid target folder path.' }, { status: 400 });
+  }
+
+  const targetJsonPath = path.join(targetDir, 'fancontrol-b4-matx.json');
+  const targetSidecarPath = path.join(targetDir, 'fancontrol-b4-matx.hardware.json');
+  const overwrite = Boolean(payload.overwrite);
+  if (fs.existsSync(/*turbopackIgnore: true*/ targetJsonPath) && !overwrite) {
+    return NextResponse.json(
+      { error: 'Profile folder already exists. Enable overwrite to replace it.', exists: true },
+      { status: 409 },
+    );
+  }
+
+  const sourceProfileId = typeof payload.sourceProfileId === 'string' ? payload.sourceProfileId : profile.baseProfileId;
+  const sourceRelPath = typeof payload.sourceRelPath === 'string' ? payload.sourceRelPath : undefined;
+  let templatePath: string;
+  try {
+    templatePath = resolveSourceTemplatePath(cwd, sourceRelPath, sourceProfileId);
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Base template missing.' }, { status: 500 });
+  }
+
+  const templateDoc = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ templatePath, 'utf8')) as Record<string, unknown>;
+  const fullProfile = profile as ProfileDefinition;
+  const patchedDoc = applyProfileEditsToNativeConfig(templateDoc, fullProfile);
+  const sidecar = buildHardwareSidecar(fullProfile, {
+    label,
+    category: channelMeta.category,
+    baseProfileId: sourceProfileId,
+  });
+
+  const relPath = `${channelMeta.dir}/${slug}/fancontrol-b4-matx.json`;
+  const id = CANONICAL_PROFILES[relPath]?.id ?? `custom:${relPath}`;
+
+  let validatedProfile: ProfileDefinition;
+  try {
+    const fanHardware = sidecar.fans !== undefined ? readFanHardware(sidecar.fans) : undefined;
+    validatedProfile = loadProfile(id, label, (patchedDoc as { FanControl: NativeFanControlConfig }).FanControl, {
+      baseProfileId: typeof sidecar.baseProfileId === 'string' ? sidecar.baseProfileId : undefined,
+      ...(fanHardware ? { fanHardware } : {}),
+      ...(fullProfile.caseLayout ? { caseLayout: fullProfile.caseLayout } : {}),
+      ...(fullProfile.radiatorDirection ? { radiatorDirection: fullProfile.radiatorDirection } : {}),
+      ...(fullProfile.topDirection ? { topDirection: fullProfile.topDirection } : {}),
+      ...(fullProfile.bottomMod ? { bottomMod: fullProfile.bottomMod } : {}),
+      ...(fullProfile.bottomSpacers ? { bottomSpacers: fullProfile.bottomSpacers } : {}),
+      category: channelMeta.category,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Profile validation failed.' },
+      { status: 400 },
+    );
+  }
+
+  fs.mkdirSync(/*turbopackIgnore: true*/ targetDir, { recursive: true });
+  fs.writeFileSync(/*turbopackIgnore: true*/ targetJsonPath, JSON.stringify(patchedDoc, null, 2), 'utf8');
+  fs.writeFileSync(/*turbopackIgnore: true*/ targetSidecarPath, JSON.stringify(sidecar, null, 2), 'utf8');
+
+  if (payload.inheritEnvironment !== false) {
+    const sourceEnvPath = path.join(path.dirname(templatePath), 'environment.mjs');
+    const targetEnvPath = path.join(targetDir, 'environment.mjs');
+    if (fs.existsSync(/*turbopackIgnore: true*/ sourceEnvPath) && (!fs.existsSync(/*turbopackIgnore: true*/ targetEnvPath) || overwrite)) {
+      fs.copyFileSync(/*turbopackIgnore: true*/ sourceEnvPath, /*turbopackIgnore: true*/ targetEnvPath);
+    }
+  }
+
+  return NextResponse.json(
+    {
+      ok: true,
+      id,
+      relPath,
+      profile: validatedProfile,
+      profileSource: {
+        id,
+        label,
+        relPath,
+        curveCount: validatedProfile.curves.length,
+      },
+    },
+    { status: 201 },
+  );
 }

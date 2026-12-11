@@ -1,0 +1,11 @@
+{
+  "label": "2.2.5-gen2-opt",
+  "baseProfileId": "stable110",
+  "layout": "verticalAerodeck",
+  "category": "Test profiles",
+  "fans": {
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

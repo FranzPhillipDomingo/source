@@ -1,7 +1,7 @@
 # `2.0.2-gen2-opt` — Consolidated Dust-First & Efficiency AeroDeck Design
 
-**Date:** 2026-12-08  
-**Status:** Ready for user approval (builder-checked & reviewer-updated)  
+**Date:** 2026-12-09  
+**Status:** Implemented & promoted to `2.2.0-gen2-opt` (`Latest (v2.2.0)`, keeping `2.0.2-gen2-opt` as historical baseline)  
 **Scope:** `stable/2.0.2-gen2-opt/`, `testing/gen2-opt/`, `src/app/api/profiles/route.ts`, `src/lib/fanProfiles.ts`, `src/app/api/profiles/route.test.ts`, `src/lib/physics/stable-release.test.ts`, and `CHANGELOG.md`.
 
 ---
@@ -122,9 +122,10 @@ Construct `FanControl` cleanly from `stable/2.0.0-aerodeck/fancontrol-b4-matx.js
      - `Nautilus pump` (`Mix Max`, `IsHidden: false`).
 
 ### 5.2 Environmental Compensation, BIOS & Files
-- **`stable/2.0.2-gen2-opt/environment.mjs`:** Export `gen2OptCurveShift(curveName, environment)` with tuned `{ room, dust }` shifts that:
+- **`stable/2.0.2-gen2-opt/environment.mjs`:** Export `gen2OptCurveShift(curveName, environment)` with clean, monotonic non-negative `{ room, dust }` shifts (`warmingC * factors.room + dust * factors.dust`) that:
   - Do **not** push idle temperatures past flat idle plateaus (`25..57 °C` CPU / `25..50 °C` SSD / `25..54 °C` GPU/DIMM) at `30 °C` (zero idle wattage creep).
   - Never lift `B4 top exhaust` above `26%` total at `30 °C` or invert `AeroDeck > Bottom` RPM (verified by a pairwise unit test across `25..105 °C` and `{ ambientC, dustBuildup }` combinations).
+  - Avoid negative/inverted `room`/`dust` hacks so Stage 7 (`gpu` after `cpu`), Stage 12 (`cooldown`), and Stage 37 (`stallRadiatorFans`) stay free of `fan-hunting` reversals and `negPa > 0` pressure inversions.
 - **Sidecar & Docs:**
   - `stable/2.0.2-gen2-opt/fancontrol-b4-matx.hardware.json` (`label: "2.0.2-gen2-opt"`, `baseProfileId: "stable110"`, `layout: "verticalAerodeck"`, `fans: { top: "lianLiB4StockSlim", bottom: "arcticP12ProReverse", aerodeck: "arcticP12ProPstCo" }`).
   - `stable/2.0.2-gen2-opt/README.md` & `bios-smart-fan-6.md`: in `bios-smart-fan-6.md`, mirror Gen 2 CPU/pump curves for `control/0`, `control/1`, and `control/4`, and provide safe standalone CPU-proxy gaming ramps on `control/2` (`Bottom`, e.g. `~20–24%` by `68–75 °C` CPU) and `control/3` (`AeroDeck`, e.g. `~28–34%` by `68–75 °C` CPU) so the GPU stays cooled even if Fan Control closes or fails to launch.

@@ -2,13 +2,13 @@ import { memo } from 'react';
 import { formatPreciseMetric } from '@/lib/benchmarkHistory';
 import type { CFDMetrics, SimulationInputs } from '@/lib/physics/cfdSolver';
 import { COOLING_BANKS, COOLING_TARGETS, coolingPerformance } from '@/lib/physics/coolingComparison';
-import { benchmarkStageEnvironment, stageLabel, type BenchmarkStage } from '@/lib/physics/benchmark';
+import { benchmarkStageEnvironment, partitionBenchmarkScenarios, stageLabel, type BenchmarkProgress, type BenchmarkScenarioGroup, type BenchmarkStage } from '@/lib/physics/benchmark';
 import type { BenchmarkProfileTelemetry } from '@/lib/physics/benchmarkQueue';
 import { getProfile, type BuiltinProfileId, type ProfileId } from '@/lib/fanProfiles';
 import { AlertTriangleIcon, ShieldCheckIcon } from './Icons';
 
 export const BENCHMARK_PROFILE_LABELS: Record<BuiltinProfileId, string> = {
-  stable: 'Stable', stableLite: 'Stable Lite',
+  stable: 'Stable', stableLite: 'Stable Lite', stable202Gen2Opt: '2.0.2-gen2-opt', stable220Gen2Opt: '2.2.0-gen2-opt', stable230Extreme: '2.3.0 - extreme',
   beta3: 'Beta.3', beta2: 'Beta.2', profileAlpha: 'Beta.1 · alpha', alpha4: 'Alpha 4', alpha3: 'Alpha 3', main: 'Baseline',
   average: 'Intermediate', basic: 'Basic', amateur: 'Amateur',
 };
@@ -23,7 +23,16 @@ export function profileShortLabel(profileId: ProfileId): string {
 
 type NumericRow = [label: string, precision: number, unit: string, read: (metrics: CFDMetrics) => number, lowerIsBetter?: boolean];
 type DisplayRow = { label: string; values: string[]; lowest?: number[] };
-type TelemetryColumn = BenchmarkProfileTelemetry & { metrics: CFDMetrics | undefined };
+type TelemetryColumn = {
+  key: string;
+  profileId: ProfileId;
+  status: BenchmarkProfileTelemetry['status'];
+  snapshot: BenchmarkProgress | undefined;
+  nodeLabel: string | null;
+  metrics: CFDMetrics | undefined;
+  stage: BenchmarkStage | undefined;
+  current: LiveCooling | null;
+};
 type LiveCooling = ReturnType<typeof coolingPerformance>;
 
 const temperatureRows: NumericRow[] = [
@@ -104,14 +113,17 @@ function LiveTable({ title, columns, rows }: { title: string; columns: Telemetry
   return (
     <div className="wb-benchmark-table-wrap" role="region" aria-label={title} tabIndex={0}>
       <table className="wb-benchmark-table wb-benchmark-live-table">
-        <thead><tr><th scope="col">Reading</th>{columns.map(({ profileId }) => (
-          <th scope="col" data-profile={profileId} key={profileId}>{profileShortLabel(profileId)}</th>
+        <thead><tr><th scope="col">Reading</th>{columns.map(({ key, profileId, nodeLabel }) => (
+          <th scope="col" data-profile={profileId} key={key}>
+            {profileShortLabel(profileId)}
+            {nodeLabel && <span className="wb-node-label">{nodeLabel}</span>}
+          </th>
         ))}</tr></thead>
         <tbody>{rows.map(({ label, values, lowest }) => (
           <tr key={label}>
             <th scope="row">{label}</th>
             {values.map((value, index) => (
-              <td key={columns[index].profileId} className={lowest?.includes(index) ? 'wb-benchmark-coolest' : undefined}>
+              <td key={columns[index].key} className={lowest?.includes(index) ? 'wb-benchmark-coolest' : undefined}>
                 {value}{lowest?.includes(index) && <span className="wb-benchmark-lowest">Best</span>}
               </td>
             ))}
@@ -123,8 +135,8 @@ function LiveTable({ title, columns, rows }: { title: string; columns: Telemetry
 }
 
 const ProfileTelemetryCard = memo(function ProfileTelemetryCard({
-  profileId, status, snapshot, metrics, stage, current, peerScores,
-}: TelemetryColumn & { stage: BenchmarkStage | undefined; current: LiveCooling | null; peerScores: number[] }) {
+  profileId, status, snapshot, metrics, stage, current, peerScores, nodeLabel,
+}: Omit<TelemetryColumn, 'key'> & { peerScores: number[] }) {
   const stageStatus = snapshot && stage
     ? `${stageLabel(stage)} · ${snapshot.stageElapsedSec.toFixed(0)}/${stage.seconds} s`
     : null;
@@ -137,7 +149,10 @@ const ProfileTelemetryCard = memo(function ProfileTelemetryCard({
   return (
     <div className="wb-benchmark-rank">
       <div className="wb-rank-head">
-        <strong data-profile={profileId}>{profileShortLabel(profileId)}</strong>
+        <strong data-profile={profileId}>
+          {profileShortLabel(profileId)}
+          {nodeLabel && <span className="wb-node-label">{nodeLabel}</span>}
+        </strong>
         {current && <span className="wb-grade-badge" data-grade={current.grade} aria-label={`Grade ${current.grade}`}>{current.grade}</span>}
       </div>
       <div className="wb-live-profile-status">{statusLabel}</div>
@@ -171,18 +186,50 @@ const ProfileTelemetryCard = memo(function ProfileTelemetryCard({
   );
 });
 
-export const BenchmarkLiveStats = memo(function BenchmarkLiveStats({ profiles, stages, inputs }: {
+export const BenchmarkLiveStats = memo(function BenchmarkLiveStats({ profiles, stages, inputs, activeNodes }: {
   profiles: BenchmarkProfileTelemetry[];
   stages: readonly BenchmarkStage[];
   inputs: SimulationInputs;
+  activeNodes: readonly BenchmarkProgress[];
 }) {
-  const columns = profiles.map((profile) => {
-    const stage = profile.snapshot ? stages[profile.snapshot.stage] : undefined;
-    const metrics = profile.snapshot?.samples[0]?.metrics;
+  const scenarios = partitionBenchmarkScenarios(stages);
+  const nodesByProfile = new Map<ProfileId, BenchmarkProgress[]>();
+  for (const node of activeNodes) {
+    const list = nodesByProfile.get(node.profileId);
+    if (list) list.push(node);
+    else nodesByProfile.set(node.profileId, [node]);
+  }
+  const columnFor = (
+    profileId: ProfileId,
+    status: BenchmarkProfileTelemetry['status'],
+    snapshot: BenchmarkProgress | undefined,
+    scenario?: BenchmarkScenarioGroup,
+  ): TelemetryColumn => {
+    const stage = snapshot ? stages[snapshot.stage] : undefined;
+    const metrics = snapshot?.samples[0]?.metrics;
     const current = metrics && stage
       ? coolingPerformance(metrics, benchmarkStageEnvironment(inputs, stage).ambientC, { ...inputs.faults, ...stage.faults })
       : null;
-    return { ...profile, metrics, stage, current };
+    return {
+      key: `${profileId}:${scenario?.id ?? 'direct'}`,
+      profileId,
+      status,
+      snapshot,
+      nodeLabel: scenario?.label ?? null,
+      metrics,
+      stage,
+      current,
+    };
+  };
+  // Full-suite scenarios of one profile run as separate workers, so each active node gets its own live column.
+  const columns = profiles.flatMap((profile) => {
+    const nodes = nodesByProfile.get(profile.profileId);
+    if (!nodes?.length) return [columnFor(profile.profileId, profile.status, profile.snapshot)];
+    return [...nodes]
+      .sort((a, b) => a.stage - b.stage)
+      .map((node) => columnFor(profile.profileId, 'running', node, scenarios.length > 1
+        ? scenarios.find((scenario) => scenario.indices.includes(node.stage))
+        : undefined));
   });
   const reference = columns[0]?.snapshot;
   // Each worker can reach a different workload. Comparisons require the same workload and sample time.
@@ -218,9 +265,9 @@ export const BenchmarkLiveStats = memo(function BenchmarkLiveStats({ profiles, s
     <section className="wb-benchmark-live" aria-labelledby="wb-benchmark-live-heading">
       <h3 id="wb-benchmark-live-heading">Live telemetry</h3>
       <div className="wb-benchmark-ranks">
-        {columns.map((column) => (
+        {columns.map(({ key, ...column }) => (
           <ProfileTelemetryCard
-            key={column.profileId}
+            key={key}
             {...column}
             peerScores={liveScores}
           />
@@ -243,6 +290,7 @@ export const BenchmarkLiveStats = memo(function BenchmarkLiveStats({ profiles, s
   );
 }, (previous, next) =>
   previous.inputs === next.inputs && previous.stages === next.stages &&
+  previous.activeNodes === next.activeNodes &&
   previous.profiles.length === next.profiles.length &&
   previous.profiles.every((profile, index) => {
     const nextProfile = next.profiles[index];

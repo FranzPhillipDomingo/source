@@ -1,8 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   buildBenchmarkReport,
+  extractHardwareConfigFromProfile,
+  extractProfileStatsFromResult,
   formatPreciseMetric,
   type BenchmarkHistoryReport,
   type BenchmarkHistorySummary,
@@ -11,7 +13,7 @@ import {
   buildBenchmarkProfileGroups,
   getAllProfiles,
   getBenchmarkProfileCategory,
-  hasEnvironmentCompensation,
+  getProfile,
   type ProfileDefinition,
   type ProfileId,
 } from '@/lib/fanProfiles';
@@ -25,6 +27,7 @@ import {
 } from '@/lib/physics/coolingComparison';
 import { BenchmarkLiveStats, profileShortLabel } from './BenchmarkLiveStats';
 import { BenchmarkConditions } from './BenchmarkConditions';
+import { FdsLeaderboard } from './FdsLeaderboard';
 import {
   AIRFLOW_CONTROLS,
   DEFAULT_BENCHMARK_CONDITIONS,
@@ -43,6 +46,7 @@ import {
   totalBenchmarkSeconds,
   TRANSITION_SECONDS,
   type BenchmarkReading,
+  type BenchmarkProgress,
   type BenchmarkResult,
   type BenchmarkSpeed,
   type BenchmarkStage,
@@ -73,8 +77,19 @@ import {
   WindIcon,
 } from './Icons';
 
-type ResultTabId = 'overview' | 'badmetrics' | 'stress' | 'stages';
+type ResultTabId = 'overview' | 'leaderboard' | 'badmetrics' | 'stress' | 'stages';
 type ModalViewMode = 'benchmark' | 'history';
+
+function groupActiveNodes(nodes: readonly BenchmarkProgress[]): [ProfileId, BenchmarkProgress[]][] {
+  const groups = new Map<ProfileId, BenchmarkProgress[]>();
+  for (const node of nodes) {
+    const list = groups.get(node.profileId);
+    if (list) list.push(node);
+    else groups.set(node.profileId, [node]);
+  }
+  for (const list of groups.values()) list.sort((a, b) => a.stage - b.stage);
+  return [...groups];
+}
 
 function stageEnvironmentLabel(inputs: SimulationInputs, stage: BenchmarkStage) {
   const { ambientC, dustBuildup } = benchmarkStageEnvironment(inputs, stage);
@@ -182,7 +197,9 @@ function BenchmarkResults({
   fromCache,
   profiles,
   savedHistoryId,
+  historyEntries,
   onSaveToHistory,
+  stagesOverride,
 }: {
   results: BenchmarkResult[];
   suiteId: BenchmarkSuiteId;
@@ -192,7 +209,9 @@ function BenchmarkResults({
   fromCache: boolean;
   profiles: readonly ProfileDefinition[];
   savedHistoryId: string | null;
+  historyEntries: BenchmarkHistorySummary[];
   onSaveToHistory: () => Promise<void>;
+  stagesOverride?: readonly BenchmarkStage[];
 }) {
   const [activeTab, setActiveTab] = useState<ResultTabId>('overview');
   const [copyStatus, setCopyStatus] = useState('');
@@ -201,12 +220,54 @@ function BenchmarkResults({
   const [scenarioFilter, setScenarioFilter] = useState<string>('all');
   const [issuesOnly, setIssuesOnly] = useState(false);
 
-  const { label: suiteLabel, stages } = BENCHMARK_SUITES[suiteId];
+  const { label: suiteLabel, stages: suiteStages } = BENCHMARK_SUITES[suiteId];
+  // History entries can predate the current stage list; render them with their stored conditions.
+  const stages = stagesOverride ?? suiteStages;
   const ranked = useMemo(() => rankBenchmark(results), [results]);
   const allScores = useMemo(() => ranked.map((r) => r.averageScore), [ranked]);
   const winning = ranked.filter((result) => result.rank === 1);
   const bestLabels = winning.map(({ profileId }) => profileShortLabel(profileId)).join(' + ');
   const scenarios = useMemo(() => partitionBenchmarkScenarios(stages), [stages]);
+  const currentProfileIds = useMemo(() => new Set(ranked.map((result) => result.profileId)), [ranked]);
+  const runInLeaderboard = suiteId === 'full' && inputs.ambientC === 30
+    && Math.round((inputs.uncertainties.dustBuildup ?? 0) * 100) === 5;
+  // The just-finished run is not saved yet, so fold it into the leaderboard from memory.
+  const leaderboardEntries = useMemo(
+    () => (savedHistoryId ? historyEntries : [
+      ...historyEntries,
+      {
+        savedAt: new Date().toISOString(),
+        suiteId,
+        suiteLabel,
+        speed,
+        wallTimeMs: wallMs,
+        simulatedSeconds: totalBenchmarkSeconds(stages),
+        gpuZeroRpm: inputs.gpuZeroRpm,
+        reusedMatchingBenchmark: fromCache,
+        ambientC: inputs.ambientC,
+        dustPct: Math.round((inputs.uncertainties.dustBuildup ?? 0) * 100),
+        profiles: ranked.map((result) => {
+          let def = profiles.find((p) => p.id === result.profileId);
+          if (!def) {
+            try {
+              def = getProfile(result.profileId);
+            } catch {
+              def = undefined;
+            }
+          }
+          return {
+            profileId: result.profileId,
+            profile: profileShortLabel(result.profileId),
+            score: result.averageScore,
+            grade: result.grade,
+            stats: extractProfileStatsFromResult(result, stages),
+            ...(def ? { hardware: extractHardwareConfigFromProfile(def) } : {}),
+          };
+        }),
+      },
+    ]),
+    [historyEntries, ranked, savedHistoryId, suiteId, inputs],
+  );
 
   useEffect(() => {
     setScenarioFilter('all');
@@ -273,6 +334,7 @@ function BenchmarkResults({
       fromCache,
       profileName: profileShortLabel,
       profiles,
+      stages,
     });
     void copyText(JSON.stringify(report, null, 2), 'Full JSON report copied.', event.currentTarget);
   }
@@ -309,6 +371,7 @@ function BenchmarkResults({
 
   const tabs: Array<{ id: ResultTabId; label: string }> = [
     { id: 'overview', label: 'Overview & Scorecard' },
+    { id: 'leaderboard', label: 'History Leaderboard' },
     { id: 'badmetrics', label: 'Diagnostic Matrix' },
     { id: 'stress', label: `Stress Tests (${stressStages.length})` },
     { id: 'stages', label: `Switches & Stages (${stages.length})` },
@@ -618,6 +681,25 @@ function BenchmarkResults({
         </section>
       )}
 
+      {activeTab === 'leaderboard' && (
+        <section id="wb-bench-panel-leaderboard" role="tabpanel" aria-labelledby="wb-bench-tab-leaderboard">
+          <h3>History Score Leaderboard</h3>
+          <p>
+            Best overall score per profile across saved Full diagnostic suite reports at 30 °C room / 5% dust, newest score breaking ties.{' '}
+            {runInLeaderboard
+              ? savedHistoryId
+                ? 'This report is saved and counted once.'
+                : 'This run is included from memory — save it to keep it in the leaderboard.'
+              : 'This run does not match the leaderboard conditions.'}
+          </p>
+          <FdsLeaderboard
+            variant="embedded"
+            entries={leaderboardEntries}
+            currentProfileIds={currentProfileIds}
+          />
+        </section>
+      )}
+
       {activeTab === 'badmetrics' && (
         <section id="wb-bench-panel-badmetrics" role="tabpanel" aria-labelledby="wb-bench-tab-badmetrics">
           <h3>Diagnostic Pathology &amp; Telemetry Matrix</h3>
@@ -917,14 +999,31 @@ const getHardwareThreads = () =>
     : 1;
 const getServerHardwareThreads = () => 9;
 
+export interface BenchmarkDialogHandle {
+  openBenchmark: (options?: { suiteId?: BenchmarkSuiteId }) => void;
+  openSavedReport: (id: string) => void;
+}
+
 export function BenchmarkDialog({
+  ref,
   inputs: workbenchInputs,
   profiles,
   onOpenChange,
+  historyEntries: externalHistoryEntries,
+  historyLoading: externalHistoryLoading,
+  historyError: externalHistoryError,
+  onRefreshHistory,
+  onOpenLeaderboard,
 }: {
+  ref?: React.Ref<BenchmarkDialogHandle>;
   inputs: SimulationInputs;
   profiles?: ProfileDefinition[];
   onOpenChange: (open: boolean) => void;
+  historyEntries?: BenchmarkHistorySummary[];
+  historyLoading?: boolean;
+  historyError?: string;
+  onRefreshHistory?: () => Promise<void>;
+  onOpenLeaderboard?: () => void;
 }) {
   const [conditions, setConditions] = useState(DEFAULT_BENCHMARK_CONDITIONS);
   const inputs: SimulationInputs = useMemo(
@@ -978,26 +1077,35 @@ export function BenchmarkDialog({
   const [fromCache, setFromCache] = useState(false);
   const [message, setMessage] = useState('');
 
-  const [historyEntries, setHistoryEntries] = useState<BenchmarkHistorySummary[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyError, setHistoryError] = useState('');
+  const [internalHistoryEntries, setInternalHistoryEntries] = useState<BenchmarkHistorySummary[]>([]);
+  const [internalHistoryLoading, setInternalHistoryLoading] = useState(false);
+  const [internalHistoryError, setInternalHistoryError] = useState('');
   const [historyNotice, setHistoryNotice] = useState('');
   const [savedHistoryId, setSavedHistoryId] = useState<string | null>(null);
+  const [historyStages, setHistoryStages] = useState<readonly BenchmarkStage[] | null>(null);
+
+  const historyEntries = externalHistoryEntries ?? internalHistoryEntries;
+  const historyLoading = externalHistoryLoading ?? internalHistoryLoading;
+  const historyError = externalHistoryError ?? internalHistoryError;
 
   const fetchHistory = useCallback(async () => {
-    setHistoryLoading(true);
-    setHistoryError('');
+    if (onRefreshHistory) {
+      await onRefreshHistory();
+      return;
+    }
+    setInternalHistoryLoading(true);
+    setInternalHistoryError('');
     try {
       const res = await fetch('/api/benchmark-history');
       if (!res.ok) throw new Error('Failed to load saved reports.');
       const data = (await res.json()) as { entries?: BenchmarkHistorySummary[] };
-      if (Array.isArray(data.entries)) setHistoryEntries(data.entries);
+      if (Array.isArray(data.entries)) setInternalHistoryEntries(data.entries);
     } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : 'Could not load benchmark history.');
+      setInternalHistoryError(err instanceof Error ? err.message : 'Could not load benchmark history.');
     } finally {
-      setHistoryLoading(false);
+      setInternalHistoryLoading(false);
     }
-  }, []);
+  }, [onRefreshHistory]);
 
   function stopRun() {
     runRef.current?.cancel();
@@ -1019,7 +1127,7 @@ export function BenchmarkDialog({
   function start() {
     if (runRef.current) return;
     const runProfiles = available.filter(({ id }) => selected.includes(id));
-    if (runProfiles.length < 2) return;
+    if (runProfiles.length < 1) return;
 
     const { ambientC, gpuZeroRpm, uncertainties, faults } = inputs;
     const cacheKey = JSON.stringify([suiteId, ambientC, gpuZeroRpm, uncertainties, faults, runProfiles]);
@@ -1037,6 +1145,7 @@ export function BenchmarkDialog({
     setRunSpeed(speed);
     setFromCache(useCached);
     setWallMs(null);
+    setHistoryStages(null);
     if (useCached) {
       setResults(cached.results);
       setMessage('Benchmark complete (cached). Results are ready.');
@@ -1103,7 +1212,7 @@ export function BenchmarkDialog({
 
   async function loadHistoryReport(id: string) {
     if (results && !savedHistoryId && !window.confirm('Opening this report will replace the current unsaved benchmark results. Continue?')) return;
-    setHistoryError('');
+    setInternalHistoryError('');
     setHistoryNotice('');
     try {
       const res = await fetch(`/api/benchmark-history?id=${encodeURIComponent(id)}`);
@@ -1116,18 +1225,19 @@ export function BenchmarkDialog({
       setWallMs(entry.wallTimeMs);
       setFromCache(entry.reusedMatchingBenchmark);
       setResults(entry.results);
+      setHistoryStages(entry.profiles[0]?.stages.map((s) => s.conditions) ?? null);
       setSavedHistoryId(payload.id);
       setSetupExpanded(false);
       setViewMode('benchmark');
       setMessage('');
     } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : 'Failed to load saved report.');
+      setInternalHistoryError(err instanceof Error ? err.message : 'Failed to load saved report.');
     }
   }
 
   async function deleteHistoryReport(id: string) {
     if (!window.confirm('Delete this saved benchmark report? This cannot be undone.')) return;
-    setHistoryError('');
+    setInternalHistoryError('');
     setHistoryNotice('');
     try {
       const res = await fetch(`/api/benchmark-history?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -1137,15 +1247,36 @@ export function BenchmarkDialog({
       setHistoryNotice('Saved report deleted.');
       historyRef.current?.focus();
     } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : 'Failed to delete saved report.');
+      setInternalHistoryError(err instanceof Error ? err.message : 'Failed to delete saved report.');
     }
   }
+
+  useImperativeHandle(ref, () => ({
+    openBenchmark: (options) => {
+      if (options?.suiteId) setSuiteId(options.suiteId);
+      setViewMode('benchmark');
+      setSetupExpanded(true);
+      if (!dialogRef.current?.open) {
+        dialogRef.current?.showModal();
+        onOpenChange(true);
+      }
+      void fetchHistory();
+    },
+    openSavedReport: (id) => {
+      if (!dialogRef.current?.open) {
+        dialogRef.current?.showModal();
+        onOpenChange(true);
+      }
+      void fetchHistory();
+      void loadHistoryReport(id);
+    },
+  }));
 
   const suiteMeta = BENCHMARK_SUITES[suiteId];
   const suiteTotalSec = totalBenchmarkSeconds(suiteMeta.stages);
   const suiteScenarioCount = useMemo(() => partitionBenchmarkScenarios(suiteMeta.stages).length, [suiteMeta.stages]);
   const maxConcurrentWorkers = Math.min(effectiveThreadLimit, Math.max(1, selected.length) * suiteScenarioCount);
-  const activeStages = BENCHMARK_SUITES[progress ? runSuiteId : results ? runSuiteId : suiteId].stages;
+  const activeStages = historyStages ?? BENCHMARK_SUITES[progress ? runSuiteId : results ? runSuiteId : suiteId].stages;
   const activeScenarios = useMemo(() => partitionBenchmarkScenarios(activeStages), [activeStages]);
   const percent = progress ? Math.min(100, Math.floor((progress.elapsedSec / Math.max(1, progress.totalSec)) * 100)) : 0;
   const running = progress !== null;
@@ -1232,9 +1363,23 @@ export function BenchmarkDialog({
                     <strong>Saved Benchmark Reports</strong>
                     <span>Stored in workspace benchmark-history/</span>
                   </div>
-                  <button type="button" className="wb-btn" onClick={() => setViewMode('benchmark')}>
-                    Back to benchmark
-                  </button>
+                  <div className="wb-bench-summary-actions">
+                    {onOpenLeaderboard && (
+                      <button
+                        type="button"
+                        className="wb-btn"
+                        onClick={() => {
+                          dialogRef.current?.close();
+                          onOpenLeaderboard();
+                        }}
+                      >
+                        FDS Leaderboard
+                      </button>
+                    )}
+                    <button type="button" className="wb-btn" onClick={() => setViewMode('benchmark')}>
+                      Back to benchmark
+                    </button>
+                  </div>
                 </div>
                 {historyError && <p role="alert" className="wb-benchmark-msg">{historyError}</p>}
                 {historyNotice && <p role="status" className="wb-setup-hint">{historyNotice}</p>}
@@ -1307,7 +1452,7 @@ export function BenchmarkDialog({
                           Cancel run
                         </button>
                       ) : (
-                        <button type="button" className="wb-btn wb-primary" disabled={selected.length < 2} onClick={start}>
+                        <button type="button" className="wb-btn wb-primary" disabled={selected.length === 0} onClick={start}>
                           <GaugeIcon size={14} />
                           <span>Run again</span>
                         </button>
@@ -1507,16 +1652,11 @@ export function BenchmarkDialog({
                       </fieldset>
 
                       <div className="wb-benchmark-actions">
-                        <button type="button" className="wb-btn wb-primary" disabled={selected.length < 2} onClick={start}>
+                        <button type="button" className="wb-btn wb-primary" disabled={selected.length === 0} onClick={start}>
                           <GaugeIcon size={15} />
                           <span>Run benchmark ({BENCHMARK_SPEEDS[speed].shortLabel})</span>
                         </button>
-                        {selected.length < 2 && <span className="wb-warn-text">Select at least two profiles.</span>}
-                        {selected.some((id) => hasEnvironmentCompensation(id)) && (
-                          <p className="wb-setup-hint">
-                            Compensated profiles read simulated room °C and dust buildup alongside paired GPU Adrenalin curves.
-                          </p>
-                        )}
+                        {selected.length === 0 && <span className="wb-warn-text">Select at least one profile.</span>}
                       </div>
                     </div>
 
@@ -1562,22 +1702,32 @@ export function BenchmarkDialog({
                       </span>
                     </label>
                     <progress id="wb-benchmark-progress" value={progress.elapsedSec} max={progress.totalSec} />
-                    {progress.active.map((job) => {
-                      const stage = activeStages[job.stage];
-                      const load = WORKLOAD_PRESETS[stage.workload];
-                      const scenario = activeScenarios.length > 1
-                        ? activeScenarios.find((sc) => sc.indices.includes(job.stage))
-                        : undefined;
-                      return (
-                        <div className="wb-benchmark-stage-status" key={`${job.profileId}-${job.stage}`}>
-                          <strong>{profileShortLabel(job.profileId)}{scenario ? ` (${scenario.label})` : ''} · {stageLabel(stage)}</strong>
-                          {' · '}Stage {job.stage + 1}/{job.stageCount} · {job.stageElapsedSec.toFixed(0)}/{stage.seconds} s
-                          {' · '}CPU {load.cpuWatts + (runInputs?.faults.burstActive ? 42 : 0)} W · GPU {load.gpuWatts} W
-                          {' · '}{stageEnvironmentLabel(runInputs ?? inputs, stage)}
-                          {stage.faults ? ' · Fault injected' : ''}
+                    {groupActiveNodes(progress.active).map(([profileId, nodes]) => (
+                      <div className="wb-benchmark-nodes" key={profileId}>
+                        <div className="wb-benchmark-nodes-head">
+                          <strong>{profileShortLabel(profileId)}</strong>
+                          {nodes.length > 1 && <span className="wb-node-count">{nodes.length} workers</span>}
                         </div>
-                      );
-                    })}
+                        {nodes.map((job) => {
+                          const stage = activeStages[job.stage];
+                          const load = WORKLOAD_PRESETS[stage.workload];
+                          const scenario = activeScenarios.length > 1
+                            ? activeScenarios.find((sc) => sc.indices.includes(job.stage))
+                            : undefined;
+                          const stageNumber = scenario ? job.stage - scenario.indices[0] + 1 : job.stage + 1;
+                          const stageTotal = scenario ? scenario.indices.length : job.stageCount;
+                          return (
+                            <div className="wb-benchmark-stage-status" key={job.stage}>
+                              {scenario ? `${scenario.label} · ` : ''}{stageLabel(stage)}
+                              {' · '}Stage {stageNumber}/{stageTotal} · {job.stageElapsedSec.toFixed(0)}/{stage.seconds} s
+                              {' · '}CPU {load.cpuWatts + (runInputs?.faults.burstActive ? 42 : 0)} W · GPU {load.gpuWatts} W
+                              {' · '}{stageEnvironmentLabel(runInputs ?? inputs, stage)}
+                              {stage.faults ? ' · Fault injected' : ''}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
                   </div>
                 )}
 
@@ -1615,6 +1765,7 @@ export function BenchmarkDialog({
                 {progress && runInputs && (
                   <BenchmarkLiveStats
                     profiles={progress.telemetry}
+                    activeNodes={progress.active}
                     stages={activeStages}
                     inputs={runInputs}
                   />
@@ -1631,7 +1782,9 @@ export function BenchmarkDialog({
                       fromCache={fromCache}
                       profiles={available}
                       savedHistoryId={savedHistoryId}
+                      historyEntries={historyEntries}
                       onSaveToHistory={saveCurrentReport}
+                      stagesOverride={historyStages ?? undefined}
                     />
                   </div>
                 )}

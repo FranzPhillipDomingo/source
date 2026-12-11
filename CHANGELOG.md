@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.0-gen2-opt · 2026-12-09
+
+- Eliminated `fan-hunting` (`4` reversals on Stage 7, `3` on Stage 12) and `25 °C` `fan-backflow`, cut `30 °C / 5%` dust ingress (`39.978 mg -> 34.2 mg`), lowered mean power (`8.98 W -> 7.31 W`, `37.7 J/J`), and removed negative/inverted `environment.mjs` shifts.
+- On the calibrated 41-stage `full` suite (`DIE_TEMP_CALIBRATION_C = -2`), `2.0.2-gen2-opt` now beats `2.0.0-aerodeck` on both unmodified raw score (`76.14 [A]` vs `76.05 [A]`) and Noise-Free PFPS (`82.14` vs `82.00`) at `30 °C / 5%` dust while holding `B4 top <= 26%`.
+
+## 2.0.2-gen2-opt acoustic re-calibration · 2026-12-09
+
+- Re-tuned `2.0.2-gen2-opt` to raise the unmodified benchmark score while keeping the dust-first / noise-free-PFPS gates: SSD heat shifted from the loud AeroDeck/Bottom banks to the filtered `RS120` side intake and `B4` top exhaust, warm/fouling 4K radiator-hotspot overdrive pulled in, and `30 °C` positive pressure held via environment compensation (front SSD room `0.85`, top-GPU room `−1.5`, dust-inverted GPU-hotspot room `1.6/1.2` with dust `−16/−14`) instead of brute-force duty.
+- Current 41-stage results: `25 °C / 0%` raw **`79.80 [A]`** / NF **`84.72`** (vs aerodeck `79.93` / `84.63`), `30 °C / 5%` raw `72.66 [C]` / NF **`78.68`** (vs `73.16` / `78.61`). Beats the benchmark-history high (`79.22`) by `0.58`; the remaining `0.13` head-to-head at 25 °C (`0.50` at 30 °C) is the spec's `B4 top <= 26%` dust ceiling (aerodeck runs `30–34%` top exhaust in the idle/marathon SSD stages). All pressure, 128-fault, burst, and airflow gates green.
+
 ## 2.0.2-gen2-opt · 2026-12-08
 
 - Added consolidated **Layout A** noise-free PFPS release [`stable/2.0.2-gen2-opt`](stable/2.0.2-gen2-opt/README.md) (`50` V287 curves vs `83` in `2.0.0-aerodeck`, `-39.8%` curve count) keeping all 7 thermal sensors active (CPU, GPU edge/hotspot/VRAM across radiator & both front intake banks, SSD, DIMM 1 & DIMM 3) and all `128` telemetry-loss fault masks safe via shared fallback buses.

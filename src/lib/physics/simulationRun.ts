@@ -12,7 +12,7 @@ export interface SimulationFrame {
 
 export type SimulationRequest =
   | { kind: 'reset'; runId: number; inputs: SimulationInputs; profileB: ProfileId | null; customProfiles?: ProfileDefinition[] }
-  | { kind: 'advance'; runId: number; inputs: SimulationInputs; ticks: number; fast: boolean };
+  | { kind: 'advance'; runId: number; inputs: SimulationInputs; ticks: number; fast: boolean; customProfiles?: ProfileDefinition[] };
 
 export type SimulationResponse =
   | { kind: 'frame'; runId: number; inputs: SimulationInputs; a: SimulationFrame; b: SimulationFrame | null; fastTicks: number }

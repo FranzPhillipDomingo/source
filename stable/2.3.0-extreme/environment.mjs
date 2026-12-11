@@ -1,0 +1,46 @@
+const REFERENCE_ROOM_C = 25;
+const MAX_WARMING_C = 12;
+
+/**
+ * Environmental temperature-shift factors (°C effective curve advance) for 2.3.0 - extreme.
+ * Keeps 30 °C clean idle inside flat plateaus while scaling all 5 controllable banks
+ * (including 7-sensor B4 top exhaust, Bottom intake, and Vertical AeroDeck) up to 100% RPM
+ * within real hardware ceilings (CPU <= 95 °C TjMax, GPU junction <= 110 °C, SSD <= 70 °C, DIMM <= 85 °C).
+ */
+const extreme230Compensation = new Map([
+  ['RS120 radiator intake · CPU', { room: 0.44, dust: 6.5 }],
+  ['RS120 radiator intake · high-temp guard', { room: 0.40, dust: 5.5 }],
+  ['RS120 radiator intake · GPU hotspot assist', { room: 0.15, dust: 4.0 }],
+  ['RS120 radiator intake · SSD assist', { room: 0.15, dust: 3.0 }],
+  ['B4 top exhaust · CPU', { room: 0, dust: 0 }],
+  ['B4 top exhaust · GPU edge', { room: 0, dust: 0 }],
+  ['B4 top exhaust · GPU hotspot', { room: 0, dust: 0 }],
+  ['B4 top exhaust · GPU VRAM', { room: 0, dust: 0 }],
+  ['B4 top exhaust · SSD', { room: 0.15, dust: 3.0 }],
+  ['B4 top exhaust · DIMM 1', { room: 0.20, dust: 3.0 }],
+  ['B4 top exhaust · DIMM 3', { room: 0.20, dust: 3.0 }],
+  ['Vertical AeroDeck intake · GPU edge', { room: 0.25, dust: 11.5 }],
+  ['Vertical AeroDeck intake · GPU hotspot', { room: 0.25, dust: 13.0 }],
+  ['Vertical AeroDeck intake · GPU VRAM', { room: 0.20, dust: 8.0 }],
+  ['Vertical AeroDeck intake · CPU assist', { room: 0, dust: 0 }],
+  ['Vertical AeroDeck intake · SSD assist', { room: 0.25, dust: 4.0 }],
+  ['P12 Pro Reverse bottom intake · GPU edge', { room: 0.20, dust: 8.5 }],
+  ['P12 Pro Reverse bottom intake · GPU hotspot', { room: 0.20, dust: 9.5 }],
+  ['P12 Pro Reverse bottom intake · GPU VRAM', { room: 0.15, dust: 6.0 }],
+  ['P12 Pro Reverse bottom intake · CPU assist', { room: 0, dust: 0 }],
+  ['P12 Pro Reverse bottom intake · SSD assist', { room: 0.20, dust: 3.5 }],
+  ['Nautilus pump · CPU boost', { room: 0.25, dust: 14.0 }],
+]);
+
+export function extreme230CurveShift(curveName, environment = {}) {
+  const factors = extreme230Compensation.get(curveName);
+  if (!factors) return 0;
+  const { ambientC, dustBuildup = 0 } = environment;
+  const warmingC = Number.isFinite(ambientC)
+    ? Math.max(0, Math.min(MAX_WARMING_C, ambientC - REFERENCE_ROOM_C))
+    : 0;
+  const dust = Number.isFinite(dustBuildup) ? Math.max(0, Math.min(1, dustBuildup)) : 0;
+  return warmingC * factors.room + dust * factors.dust;
+}
+
+export default extreme230CurveShift;

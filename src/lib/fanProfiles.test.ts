@@ -9,11 +9,13 @@ import {
   buildBenchmarkProfileGroups,
   getBenchmarkProfileCategory,
   gpuCurveDuty,
+  hasEnvironmentCompensation,
   interpolateCurve,
   loadProfile,
 } from './fanProfiles';
 import { isBottomFanMod, ratedFanRpm, readFanHardware } from './fanHardware';
 import { FanControl as stable200Config } from '../../stable/2.0.0-aerodeck/fancontrol-b4-matx.json';
+import { GENERATED_PROFILES } from './profileRegistry.generated';
 
 const SENSORS: SensorKey[] = ['cpu', 'edge', 'hotspot', 'vram', 'ssd', 'dimm1', 'dimm3'];
 
@@ -274,24 +276,47 @@ describe('FanControl curves and runtime logic', () => {
     expect(modded.bottomSpacers).toBe(true);
   });
 
-  it('groups 2.1.0-aerodeck and 2.1.0-lite-aerodeck under Latest (v2.1) and demotes 2.0.x to Version 2.0', () => {
+  it('groups profiles by exact version and flags the newest version as latest', () => {
     const sampleProfiles = [
       { ...PROFILES.stable, id: 'stable210Aerodeck', label: '2.1.0-aerodeck' },
       { ...PROFILES.stableLite, id: 'stable210LiteAerodeck', label: '2.1.0-lite-aerodeck' },
+      { ...PROFILES.stable, id: 'stable202Gen2Opt', label: '2.0.2-gen2-opt' },
       { ...PROFILES.stable, id: 'stable200Aerodeck', label: '2.0.0-aerodeck' },
-      { ...PROFILES.stableLite, id: 'stable200LiteAerodeck', label: '2.0.0-lite-aerodeck' },
+      { ...PROFILES.stable, id: 'stable1002', label: '1.0.0.2' },
       { ...PROFILES.stable, id: 'stable', label: '1.0.0' },
       { ...PROFILES.main, id: 'main', label: 'main.json (baseline)' },
     ];
     const groups = buildBenchmarkProfileGroups(sampleProfiles);
-    expect(groups.latestVersion).toEqual([2, 1]);
+    expect(groups.latestVersion).toEqual([2, 1, 0]);
     expect(groups.latestIds).toEqual(['stable210Aerodeck', 'stable210LiteAerodeck']);
-    expect(groups.profileCategories[0]).toBe('Latest (v2.1)');
-    expect(groups.profileCategories[1]).toBe('Version 2.0');
-    expect(getBenchmarkProfileCategory(sampleProfiles[0], groups.latestVersion)).toBe('Latest (v2.1)');
-    expect(getBenchmarkProfileCategory(sampleProfiles[1], groups.latestVersion)).toBe('Latest (v2.1)');
-    expect(getBenchmarkProfileCategory(sampleProfiles[2], groups.latestVersion)).toBe('Version 2.0');
-    expect(getBenchmarkProfileCategory(sampleProfiles[4], groups.latestVersion)).toBe('Version 1.0');
-    expect(getBenchmarkProfileCategory(sampleProfiles[5], groups.latestVersion)).toBe('Baseline');
+    expect(groups.profileCategories.slice(0, 5)).toEqual([
+      'Latest (v2.1.0)',
+      'Version 2.0.2',
+      'Version 2.0.0',
+      'Version 1.0.0.2',
+      'Version 1.0.0',
+    ]);
+    expect(getBenchmarkProfileCategory(sampleProfiles[0], groups.latestVersion)).toBe('Latest (v2.1.0)');
+    expect(getBenchmarkProfileCategory(sampleProfiles[1], groups.latestVersion)).toBe('Latest (v2.1.0)');
+    expect(getBenchmarkProfileCategory(sampleProfiles[2], groups.latestVersion)).toBe('Version 2.0.2');
+    expect(getBenchmarkProfileCategory(sampleProfiles[3], groups.latestVersion)).toBe('Version 2.0.0');
+    expect(getBenchmarkProfileCategory(sampleProfiles[4], groups.latestVersion)).toBe('Version 1.0.0.2');
+    expect(getBenchmarkProfileCategory(sampleProfiles[5], groups.latestVersion)).toBe('Version 1.0.0');
+    expect(getBenchmarkProfileCategory(sampleProfiles[6], groups.latestVersion)).toBe('Baseline');
+  });
+
+  it('auto-registers every release folder from the generated registry', () => {
+    const ids = GENERATED_PROFILES.map(({ id }) => id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(expect.arrayContaining([
+      'stable', 'stableLite', 'stable1001', 'stable1002', 'stable110', 'stable202Gen2Opt',
+      'stable210Aerodeck', 'stable210LiteAerodeck', 'stable220Gen2Opt', 'stable230Extreme',
+      'beta3', 'beta2', 'profileAlpha', 'alpha4', 'alpha3',
+    ]));
+    for (const id of ids) expect(PROFILES[id]).toBeDefined();
+    expect(hasEnvironmentCompensation('stable210Aerodeck')).toBe(true);
+    expect(hasEnvironmentCompensation('stable220Gen2Opt')).toBe(true);
+    expect(hasEnvironmentCompensation('stable230Extreme')).toBe(true);
+    expect(hasEnvironmentCompensation('beta3')).toBe(true);
   });
 });

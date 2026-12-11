@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { GET as listProfiles } from '@/app/api/profiles/route';
 import { registerProfiles, type ProfileDefinition } from '@/lib/fanProfiles';
@@ -12,7 +13,7 @@ import { noiseFreeReadingScore, noiseFreeSuiteSummary } from './scorer';
 const AMBIENT_C = Number(process.env.TUNE_AMBIENT ?? 25);
 const DUST = Number(process.env.TUNE_DUST ?? 0);
 const SUITE = (process.env.TUNE_SUITE ?? 'full') as BenchmarkSuiteId;
-const PROFILES = (process.env.TUNE_PROFILES ?? 'stable202Gen2Opt,stable200Aerodeck,stable202LiteAerodeck').split(',');
+const PROFILES = (process.env.TUNE_PROFILES ?? 'stable220Gen2Opt,stable202Gen2Opt,stable200Aerodeck').split(',');
 
 async function loadRegisteredProfiles() {
   const { profiles } = (await (await listProfiles()).json()) as { profiles: ProfileDefinition[] };
@@ -48,7 +49,7 @@ describe('tune 2.0.2-gen2-opt noise-free PFPS objective', { timeout: 900000 }, (
         `\n### ${res.profileId} (${AMBIENT_C}C, ${Math.round(DUST * 100)}% dust, ${SUITE}) | NF=${nf.weightedScore.toFixed(2)} (th=${nf.thermal.toFixed(1)}, af=${nf.airflowDust.toFixed(1)}, meanW=${nf.meanPowerW.toFixed(2)}) | Raw=${res.averageScore.toFixed(2)} [${res.grade}] over=${res.overTargetSec.toFixed(1)}s ssdMax=${res.peakTemps.ssd.toFixed(1)}C cpuMax=${res.peakTemps.cpu.toFixed(1)}C negPa=${res.maxNegativePressurePa?.toFixed(2)}`,
       );
       if (res.profileId === 'stable202Gen2Opt' || process.env.TUNE_DETAIL === '1') {
-        console.log('idx | label | nf | raw | th | soak | airfl | stab | meanW | cpuC | hsC | ssdC | negPa | overS');
+        console.log('idx | label | nf | raw | th | soak | airfl | stab | meanW | noise | cpuC | hsC | ssdC | negPa | overS');
         res.readings.forEach((r, i) => {
           const s = stages[i];
           const meanW = r.coolingJ / Math.max(1e-6, s.seconds);
@@ -63,6 +64,7 @@ describe('tune 2.0.2-gen2-opt noise-free PFPS objective', { timeout: 900000 }, (
               r.subScores.airflowDust.toFixed(1),
               r.subScores.stability.toFixed(1),
               meanW.toFixed(2),
+              r.noiseMeanDba.toFixed(1),
               r.cpuPeakC.toFixed(1),
               r.hotspotPeakC.toFixed(1),
               r.ssdPeakC.toFixed(1),
@@ -74,6 +76,7 @@ describe('tune 2.0.2-gen2-opt noise-free PFPS objective', { timeout: 900000 }, (
       }
     }
 
+    if (process.env.TUNE_DUMP) writeFileSync(process.env.TUNE_DUMP, JSON.stringify(results));
     expect(results.length).toBe(PROFILES.length);
   });
 });

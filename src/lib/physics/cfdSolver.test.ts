@@ -129,7 +129,7 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     expect(snapshots.find((progress) => progress.stage === 1 && progress.stageElapsedSec === 0)?.elapsedSec).toBe(1);
     for (const result of results) {
       const [light, gaming] = result.readings;
-      expect(light.cpuStartC).toBe(60);
+      expect(light.cpuStartC).toBe(58);
       const lightEnd = snapshots.find(({ stage, stageElapsedSec, profileId }) =>
         stage === 0 && stageElapsedSec === 1 && profileId === result.profileId);
       expect(gaming.cpuStartC).toBe(lightEnd?.samples[0].metrics.physicalTemps.cpu);
@@ -184,7 +184,7 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
 
     expect(stages.map(({ workload }) => workload)).toEqual(['idle', 'valorant', 'dota2', 'tarkov', 'idle']);
     expect(results[0].readings).toHaveLength(stages.length);
-    expect(results[0].readings[0].cpuStartC).toBe(54);
+    expect(results[0].readings[0].cpuStartC).toBe(52);
     const [idle, valorant, dota2, tarkov, cooldown] = inputWatts;
     expect(valorant).toBeGreaterThan(idle);
     expect(dota2).toBeGreaterThan(valorant);
@@ -428,7 +428,7 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     const cool = coolingPerformance(profile, 25);
     const hot = coolingPerformance({
       ...profile,
-      physicalTemps: { ...profile.physicalTemps, cpu: 92 },
+      physicalTemps: { ...profile.physicalTemps, cpu: 97 },
       rpms: { ...profile.rpms, pump: 1550 },
     }, 25);
     expect(cool.powerW).toBeCloseTo(5);
@@ -439,7 +439,7 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     expect(hot.issues.some((issue) => issue.id === 'over-target')).toBe(true);
   });
 
-  it('scores thermal target crossings continuously without a 90 C step cliff and downgrades grades proportionally', () => {
+  it('scores thermal target crossings continuously without a 95 C step cliff and downgrades grades proportionally', () => {
     const base = new B4CFDSolver().getMetrics();
     const atCpu = (cpu: number, ssd = 40) => coolingPerformance({
       ...base,
@@ -448,23 +448,23 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
       heatBalance: { ...base.heatBalance, inputW: 142, exhaustW: 120, surfaceLossW: 22 },
     }, 25);
 
-    const s8999 = atCpu(89.99);
-    const s9000 = atCpu(90.00);
-    const s9001 = atCpu(90.01);
-    const s9100 = atCpu(91.00);
+    const s9499 = atCpu(94.99);
     const s9500 = atCpu(95.00);
-    expect(Math.abs(s8999.score - s9000.score)).toBeLessThan(0.2);
-    expect(Math.abs(s9000.score - s9001.score)).toBeLessThan(0.5);
-    expect(s9000.score).toBeGreaterThan(55);
-    expect(s9001.score).toBeLessThanOrEqual(s9000.score);
-    expect(s9100.score).toBeLessThan(s9001.score - 2);
-    expect(s9500.score).toBeLessThan(s9100.score - 15);
+    const s9501 = atCpu(95.01);
+    const s9600 = atCpu(96.00);
+    const s10000 = atCpu(100.00);
+    expect(Math.abs(s9499.score - s9500.score)).toBeLessThan(0.2);
+    expect(Math.abs(s9500.score - s9501.score)).toBeLessThan(0.5);
+    expect(s9500.score).toBeGreaterThan(55);
+    expect(s9501.score).toBeLessThanOrEqual(s9500.score);
+    expect(s9600.score).toBeLessThan(s9501.score - 2);
+    expect(s10000.score).toBeLessThan(s9600.score - 15);
 
-    // Exact multi-sensor boundary (cpu=90.0, ssd=65.0) and a second sensor hitting limit while another is already over must not jump
-    expect(Math.abs(atCpu(89.99, 65.0).score - atCpu(90.0, 65.0).score)).toBeLessThan(0.2);
-    const hotSsdBefore = atCpu(89.99, 66.0);
-    const hotSsdAt = atCpu(90.00, 66.0);
-    const hotSsdAfter = atCpu(90.01, 66.0);
+    // Exact multi-sensor boundary (cpu=95.0, ssd=70.0) and a second sensor hitting limit while another is already over must not jump
+    expect(Math.abs(atCpu(94.99, 70.0).score - atCpu(95.0, 70.0).score)).toBeLessThan(0.2);
+    const hotSsdBefore = atCpu(94.99, 71.0);
+    const hotSsdAt = atCpu(95.00, 71.0);
+    const hotSsdAfter = atCpu(95.01, 71.0);
     expect(Math.abs(hotSsdBefore.score - hotSsdAt.score)).toBeLessThan(0.2);
     expect(Math.abs(hotSsdAt.score - hotSsdAfter.score)).toBeLessThan(0.3);
     expect(hotSsdAt.grade).not.toBe('F');
@@ -591,10 +591,10 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
   });
 
   it('estimates fractional time and degree-seconds at a thermal target crossing', () => {
-    const inputs = makeInputs({ ambientC: 64.99 });
+    const inputs = makeInputs({ ambientC: 69.99 });
     const stages = [{ workload: 'gpu' as const, seconds: 0.25 }];
     const [result] = runBenchmark({ inputs, profiles: ['alpha4'] }, () => {}, stages);
-    const overshootC = result.peakTemps.ssd - 65;
+    const overshootC = result.peakTemps.ssd - 70;
     expect(overshootC).toBeGreaterThan(0);
     const duration = 0.25 * overshootC / (result.peakTemps.ssd - inputs.ambientC);
     expect(result.overTargetSec).toBeCloseTo(duration, 10);
@@ -604,12 +604,12 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
 
     // Steady-stage boundary crossing (entire stage just below vs just above limit) must not suffer an 18-point step cliff.
     const [belowStage] = runBenchmark(
-      { inputs: makeInputs({ ambientC: 64.94 }), profiles: ['alpha4'] },
+      { inputs: makeInputs({ ambientC: 69.94 }), profiles: ['alpha4'] },
       () => {},
       [{ workload: 'cpu', seconds: 0.25 }],
     );
     const [aboveStage] = runBenchmark(
-      { inputs: makeInputs({ ambientC: 65.01 }), profiles: ['alpha4'] },
+      { inputs: makeInputs({ ambientC: 70.01 }), profiles: ['alpha4'] },
       () => {},
       [{ workload: 'cpu', seconds: 0.25 }],
     );
@@ -619,7 +619,7 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
 
     // Mild localized overrun across a normal run should not force Grade F, while severe sustained overrun should.
     const [mildRun] = runBenchmark(
-      { inputs: makeInputs({ ambientC: 34 }), profiles: ['amateur'] },
+      { inputs: makeInputs({ ambientC: 41 }), profiles: ['amateur'] },
       () => {},
       [
         { workload: 'idle', seconds: 12 },

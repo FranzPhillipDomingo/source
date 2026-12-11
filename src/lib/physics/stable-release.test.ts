@@ -744,3 +744,162 @@ describe('2.0.2-gen2-opt stable release', { timeout: 60_000 }, () => {
     expect(leakDetected).toBe(false);
   });
 });
+
+describe('2.2.0-gen2-opt stable release', { timeout: 60_000 }, () => {
+  it('consolidates into 50 monotonic V287 curves and stays safe across all 128 sensor-loss masks', async () => {
+    const raw = JSON.parse(
+      readFileSync(join(process.cwd(), 'stable/2.2.0-gen2-opt/fancontrol-b4-matx.json'), 'utf8'),
+    );
+    expect(raw.__VERSION__).toBe('287');
+    expect(raw.FanControl.FanCurves).toHaveLength(50);
+
+    const res = await listProfiles();
+    const { profiles } = (await res.json()) as { profiles: ProfileDefinition[] };
+    registerProfiles(profiles);
+    const profile = profiles.find((p) => p.id === 'stable220Gen2Opt')!;
+    expect(profile).toBeDefined();
+
+    for (const c of profile.curves) {
+      if (c.kind !== 'graph' || c.points.length < 2 || c.name.endsWith('reading present')) continue;
+      for (let t = 25; t < 110; t += 5) {
+        expect(interpolateCurve(c.points, t + 5)).toBeGreaterThanOrEqual(interpolateCurve(c.points, t) - 1e-9);
+      }
+    }
+
+    const base: SensorReadings = { cpu: 40, edge: 32, hotspot: 35, vram: 38, ssd: 32, dimm1: 31, dimm3: 31 };
+    const sensors: SensorKey[] = ['cpu', 'edge', 'hotspot', 'vram', 'ssd', 'dimm1', 'dimm3'];
+    for (let mask = 0; mask < 128; mask++) {
+      const readings: SensorReadings = { ...base };
+      sensors.forEach((key, bit) => {
+        if ((mask >> bit) & 1) readings[key] = null;
+      });
+      const rt = new FanControlRuntime();
+      let d = rt.step(profile, readings, 1, true);
+      for (let s = 1; s <= 15; s++) d = rt.step(profile, readings, 1, false);
+      expect(d.top).toBeLessThanOrEqual(50);
+      if (readings.cpu == null) {
+        expect(d.radiator).toBe(100);
+        expect(d.top).toBe(50);
+        expect(d.pump).toBe(100);
+      }
+    }
+  });
+
+  it('maintains AeroDeck > Bottom lead, zero negative pressure, Top <= 26%, 32 C burst immunity, and combined < 90 C', async () => {
+    const res = await listProfiles();
+    const { profiles } = (await res.json()) as { profiles: ProfileDefinition[] };
+    registerProfiles(profiles);
+
+    for (const w of [
+      { name: 'idle', workload: 'idle' as const, ambientC: 25, dust: 0 },
+      { name: 'gaming4k', workload: 'gaming4k' as const, ambientC: 25, dust: 0 },
+      { name: 'gaming4k dusty', workload: 'gaming4k' as const, ambientC: 30, dust: 0.5 },
+      { name: 'combined dusty', workload: 'combined' as const, ambientC: 30, dust: 0.55 },
+    ]) {
+      const cfg = {
+        profileId: 'stable220Gen2Opt' as const,
+        ambientC: w.ambientC,
+        ...WORKLOAD_PRESETS[w.workload],
+        gpuZeroRpm: true,
+        uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: w.dust },
+        faults: { ...DEFAULT_FAULTS },
+      };
+      const m = new B4CFDSolver(cfg).equilibrate(cfg, 28);
+      expect(m.rpms.aerodeck!, `${w.name} aerodeck lead`).toBeGreaterThan(m.rpms.bottom!);
+      expect(m.pressuresPa.gpuPlenum, `${w.name} gpuPlenum`).toBeGreaterThan(0);
+      expect(m.diagnostics.negativePressurePa, `${w.name} negPa`).toBe(0);
+      expect(m.duties.top, `${w.name} top duty`).toBeLessThanOrEqual(26);
+      const perf = coolingPerformance(m, w.ambientC, cfg.faults);
+      expect(perf.subScores.airflowDust, `${w.name} airflowDust`).toBeGreaterThanOrEqual(w.ambientC >= 30 ? 92 : 96);
+      if (w.workload === 'combined' && w.ambientC === 30) {
+        expect(m.physicalTemps.cpu).toBeLessThan(90);
+      }
+    }
+  });
+});
+
+describe('2.3.0 - extreme stable release', { timeout: 60_000 }, () => {
+  it('consolidates into 52 monotonic V287 curves with 100% ceilings on all 5 banks and passes all 128 sensor-loss masks', async () => {
+    const raw = JSON.parse(
+      readFileSync(join(process.cwd(), 'stable/2.3.0-extreme/fancontrol-b4-matx.json'), 'utf8'),
+    );
+    expect(raw.__VERSION__).toBe('287');
+    expect(raw.FanControl.FanCurves).toHaveLength(52);
+
+    const res = await listProfiles();
+    const { profiles } = (await res.json()) as { profiles: ProfileDefinition[] };
+    registerProfiles(profiles);
+    const profile = profiles.find((p) => p.id === 'stable230Extreme')!;
+    expect(profile).toBeDefined();
+
+    for (const c of profile.curves) {
+      if (c.kind !== 'graph' || c.points.length < 2 || c.name.endsWith('reading present')) continue;
+      for (let t = 25; t < 110; t += 5) {
+        expect(interpolateCurve(c.points, t + 5)).toBeGreaterThanOrEqual(interpolateCurve(c.points, t) - 1e-9);
+      }
+      expect(c.points[c.points.length - 1][1], c.name).toBe(100);
+      const maxTemp = c.points[c.points.length - 1][0];
+      if (c.sensor === 'cpu') expect(maxTemp, c.name).toBeLessThanOrEqual(95);
+      if (c.sensor === 'hotspot') expect(maxTemp, c.name).toBeLessThanOrEqual(110);
+      if (c.sensor === 'edge' || c.sensor === 'vram') expect(maxTemp, c.name).toBeLessThanOrEqual(95);
+      if (c.sensor === 'ssd') expect(maxTemp, c.name).toBeLessThanOrEqual(70);
+      if (c.sensor === 'dimm1' || c.sensor === 'dimm3') expect(maxTemp, c.name).toBeLessThanOrEqual(85);
+    }
+
+    const base: SensorReadings = { cpu: 40, edge: 32, hotspot: 35, vram: 38, ssd: 32, dimm1: 31, dimm3: 31 };
+    const sensors: SensorKey[] = ['cpu', 'edge', 'hotspot', 'vram', 'ssd', 'dimm1', 'dimm3'];
+    for (let mask = 0; mask < 128; mask++) {
+      const readings: SensorReadings = { ...base };
+      sensors.forEach((key, bit) => {
+        if ((mask >> bit) & 1) readings[key] = null;
+      });
+      const rt = new FanControlRuntime();
+      let d = rt.step(profile, readings, 1, true);
+      for (let s = 1; s <= 15; s++) d = rt.step(profile, readings, 1, false);
+      if (readings.cpu == null) {
+        expect(d.radiator).toBe(100);
+        expect(d.top).toBeGreaterThanOrEqual(50);
+        expect(d.pump).toBe(100);
+      }
+    }
+  });
+
+  it('maintains positive pressure, AeroDeck >= Bottom lead, combined 30C < 90 C, and 100% extreme saturation', async () => {
+    const res = await listProfiles();
+    const { profiles } = (await res.json()) as { profiles: ProfileDefinition[] };
+    registerProfiles(profiles);
+
+    for (const w of [
+      { name: 'idle', workload: 'idle' as const, ambientC: 25, dust: 0 },
+      { name: 'gaming4k', workload: 'gaming4k' as const, ambientC: 25, dust: 0 },
+      { name: 'gaming4k dusty', workload: 'gaming4k' as const, ambientC: 30, dust: 0.5 },
+      { name: 'combined dusty', workload: 'combined' as const, ambientC: 30, dust: 0.55 },
+      { name: 'extreme saturation', workload: 'combined' as const, ambientC: 38, dust: 0.7, cpuWatts: 155, gpuWatts: 300 },
+    ]) {
+      const cfg = {
+        profileId: 'stable230Extreme' as const,
+        ambientC: w.ambientC,
+        ...WORKLOAD_PRESETS[w.workload],
+        ...(w.cpuWatts !== undefined ? { cpuWatts: w.cpuWatts } : {}),
+        ...(w.gpuWatts !== undefined ? { gpuWatts: w.gpuWatts } : {}),
+        gpuZeroRpm: true,
+        uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: w.dust },
+        faults: { ...DEFAULT_FAULTS },
+      };
+      const m = new B4CFDSolver(cfg).equilibrate(cfg, 28);
+      expect(m.rpms.aerodeck!, `${w.name} aerodeck lead`).toBeGreaterThanOrEqual(m.rpms.bottom!);
+      expect(m.pressuresPa.gpuPlenum, `${w.name} gpuPlenum`).toBeGreaterThan(0);
+      expect(m.diagnostics.negativePressurePa, `${w.name} negPa`).toBe(0);
+      if (w.workload === 'combined' && w.ambientC === 30) {
+        expect(m.physicalTemps.cpu).toBeLessThan(90);
+      }
+      if (w.ambientC >= 38) {
+        expect(Math.round(m.duties.radiator)).toBe(100);
+        expect(Math.round(m.duties.top)).toBe(100);
+        expect(Math.round(m.duties.bottom!)).toBe(100);
+        expect(Math.round(m.duties.aerodeck!)).toBe(100);
+        expect(Math.round(m.duties.pump)).toBe(100);
+      }
+    }
+  });
+});

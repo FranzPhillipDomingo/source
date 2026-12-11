@@ -1,5 +1,5 @@
 {
-  "__VERSION__": "287",
+  "__VERSION__": "288",
   "FanControl": {
     "Controls": [
       {
@@ -2322,7 +2322,6 @@
   "MainWindow": {
     "Fahrenheit": false,
     "HideCalibration": false,
-    "HideFanSpeedCards": false,
     "HorizontalUIOrientation": false,
     "PrimaryColor": "#FF3A3B3B",
     "SecondaryColor": "#FFF8F8F8",

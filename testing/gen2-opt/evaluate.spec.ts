@@ -186,11 +186,11 @@ describe('evaluate 2.0.2-gen2-opt steady-state, burst/cooldown, and full CFD ben
     { ambientC: 30, dust: 0.05 },
   ])('beats 2.0.0-aerodeck & 2.0.2-lite-aerodeck on noise-free PFPS suite ($ambientC C, dust=$dust)', async ({ ambientC, dust }) => {
     await loadRegisteredProfiles();
-    const profiles = ['stable202Gen2Opt', 'stable200Aerodeck', 'stable202LiteAerodeck'] as const;
+    const profiles = ['stable220Gen2Opt', 'stable200Aerodeck', 'stable202LiteAerodeck'] as const;
     const results = runBenchmark(
       {
         inputs: {
-          profileId: 'stable202Gen2Opt',
+          profileId: 'stable220Gen2Opt',
           ambientC,
           cpuWatts: 76,
           gpuWatts: 235,
@@ -235,8 +235,12 @@ describe('evaluate 2.0.2-gen2-opt steady-state, burst/cooldown, and full CFD ben
     expect(gen2.fanStallSec).toBe(0);
     expect(gen2.maxNegativePressurePa ?? 0).toBe(0);
     expect(gen2.rpmJitterPerMin).toBeLessThan(1.8);
+    expect(gen2.badFindings.some((f) => f.id === 'fan-hunting')).toBe(false);
     expect(nfGen2.weightedScore).toBeGreaterThan(nf200.weightedScore);
     expect(nfGen2.weightedScore).toBeGreaterThan(nf202Lite.weightedScore);
+    if (ambientC === 30) {
+      expect(gen2.averageScore).toBeGreaterThan(r200.averageScore);
+    }
 
     if (ambientC === 25) {
       const nonStage29OverSec = gen2.readings
