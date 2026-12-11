@@ -43,9 +43,8 @@ export function benchmarkWorkerOptions(logicalProcessors: number): ('auto' | num
   return ['auto', ...counts];
 }
 
-export function benchmarkSupportsGpu(suiteId?: BenchmarkSuiteId, speed?: BenchmarkSpeed): boolean {
-  // Sustained stages repeat short ticks, each requiring a GPU readback.
-  return suiteId !== 'sustained' || speed !== 'instant';
+export function benchmarkSupportsGpu(_suiteId?: BenchmarkSuiteId, _speed?: BenchmarkSpeed): boolean {
+  return true;
 }
 
 export interface BenchmarkProfileTelemetry {
@@ -122,11 +121,12 @@ function buildBenchmarkJobs(
     .sort((a, b) => b.workCost - a.workCost || a.profileOrder - b.profileOrder || a.stageStart - b.stageStart);
 }
 
-export function createBenchmarkRun({ request, logicalProcessors, workerLimit, createWorker, onProgress, onComplete, onFallback, onError, onSafetyPause }: {
+export function createBenchmarkRun({ request, logicalProcessors, workerLimit, createWorker, createGpuWorker, onProgress, onComplete, onFallback, onError, onSafetyPause }: {
   request: BenchmarkRequest;
   logicalProcessors: number;
   workerLimit?: number;
   createWorker: () => BenchmarkWorker;
+  createGpuWorker?: () => BenchmarkWorker;
   onProgress: (progress: BenchmarkRunProgress) => void;
   onComplete: (results: BenchmarkResult[]) => void;
   onFallback: () => void;
@@ -157,7 +157,12 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
   let completedWorkSec = 0;
   let limit = benchmarkWorkerLimit(logicalProcessors, workerLimit);
   let gpuRequested = request.useGpu === true && benchmarkSupportsGpu(request.suiteId, request.speed);
-  let gpuWorker: BenchmarkWorker | undefined;
+  let gpuHub: BenchmarkWorker | undefined;
+  let nextSlotId = 0;
+  const freeSlots: number[] = [];
+  const workerSlots = new Map<BenchmarkWorker, number>();
+  const pendingPorts = new Map<BenchmarkWorker, MessagePort>();
+  const workerBackends = new Map<BenchmarkWorker, 'gpu' | 'cpu'>();
   let backend: BenchmarkRunProgress['backend'] = gpuRequested ? 'starting' : 'cpu';
   let launchTimer: ReturnType<typeof setTimeout> | undefined;
   let stopMonitor: (() => void) | undefined;
@@ -202,11 +207,70 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
     });
   }
 
+  function releaseGpuHub() {
+    if (gpuHub) {
+      gpuHub.onmessage = null;
+      gpuHub.onerror = null;
+      gpuHub.onmessageerror = null;
+      try {
+        gpuHub.postMessage({ kind: 'dispose' });
+      } catch {
+        // Ignore postMessage errors on shutdown.
+      }
+      gpuHub.terminate();
+      gpuHub = undefined;
+    }
+    for (const port of pendingPorts.values()) {
+      try {
+        port.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    pendingPorts.clear();
+    workerSlots.clear();
+    freeSlots.length = 0;
+    nextSlotId = 0;
+  }
+
+  function disableGpu() {
+    if (!gpuRequested && backend === 'cpu' && !gpuHub) return;
+    gpuRequested = false;
+    backend = 'cpu';
+    releaseGpuHub();
+    for (const worker of active.keys()) {
+      try {
+        worker.postMessage({ kind: 'gpuDisabled' });
+      } catch {
+        // Ignore closed workers.
+      }
+    }
+    publishProgress(true);
+  }
+
   function removeWorker(worker: BenchmarkWorker) {
     active.delete(worker);
-    if (worker === gpuWorker) {
-      gpuWorker = undefined;
-      backend = 'cpu';
+    workerBackends.delete(worker);
+    const slotId = workerSlots.get(worker);
+    if (slotId !== undefined) {
+      workerSlots.delete(worker);
+      freeSlots.push(slotId);
+      if (gpuHub) {
+        try {
+          gpuHub.postMessage({ kind: 'detach', slotId });
+        } catch {
+          // Ignore postMessage errors on shutdown.
+        }
+      }
+    }
+    const pendingPort = pendingPorts.get(worker);
+    if (pendingPort) {
+      pendingPorts.delete(worker);
+      try {
+        pendingPort.close();
+      } catch {
+        // Ignore close errors.
+      }
     }
     worker.onmessage = null;
     worker.onerror = null;
@@ -219,6 +283,7 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
     clearTimeout(launchTimer);
     stopMonitor?.();
     for (const worker of active.keys()) removeWorker(worker);
+    releaseGpuHub();
   }
 
   function clearJobTelemetry(job: BenchmarkJob) {
@@ -234,6 +299,7 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
     waiting.unshift(...interrupted);
     for (const job of interrupted) clearJobTelemetry(job);
     for (const worker of active.keys()) removeWorker(worker);
+    releaseGpuHub();
     gpuRequested = false;
     backend = 'cpu';
     speed = '1x';
@@ -281,7 +347,8 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
   function workerFailed(worker: BenchmarkWorker, message: string) {
     const entry = active.get(worker);
     if (!entry) return;
-    const retryOnCpu = worker === gpuWorker && backend !== 'cpu';
+    const retryOnCpu = backend !== 'cpu';
+    if (retryOnCpu) disableGpu();
     removeWorker(worker);
     clearJobTelemetry(entry.job);
     waiting.unshift(entry.job);
@@ -314,16 +381,31 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
     });
 
     const definition = definitions.get(job.profileId);
+    const gpuPort = pendingPorts.get(worker);
+    if (gpuPort) pendingPorts.delete(worker);
+    const payload: BenchmarkRequest = {
+      ...request,
+      speed,
+      profiles: [job.profileId],
+      customProfiles: definition ? [definition] : undefined,
+      useGpu: gpuRequested && backend !== 'cpu',
+      ...(gpuPort ? { gpuPort } : {}),
+      ...(job.isSlice ? { stageRange: [job.stageStart, job.stageEnd] as const } : {}),
+    };
     try {
-      worker.postMessage({
-        ...request,
-        speed,
-        profiles: [job.profileId],
-        customProfiles: definition ? [definition] : undefined,
-        useGpu: worker === gpuWorker && backend !== 'cpu',
-        ...(job.isSlice ? { stageRange: [job.stageStart, job.stageEnd] as const } : {}),
-      } satisfies BenchmarkRequest);
+      if (gpuPort) {
+        worker.postMessage(payload, [gpuPort]);
+      } else {
+        worker.postMessage(payload);
+      }
     } catch {
+      if (gpuPort) {
+        try {
+          gpuPort.close();
+        } catch {
+          // Ignore close errors.
+        }
+      }
       workerFailed(worker, 'The benchmark worker could not start a profile.');
     }
   }
@@ -334,9 +416,19 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
     const { job } = entry;
 
     if (data.kind === 'backend') {
-      if (worker === gpuWorker && backend !== data.backend) {
-        backend = data.backend;
-        publishProgress(true);
+      if (!gpuHub) {
+        workerBackends.set(worker, data.backend);
+        const states = [...workerBackends.values()];
+        const nextBackend: BenchmarkRunProgress['backend'] = states.includes('gpu')
+          ? 'gpu'
+          : states.length > 0 && states.every((s) => s === 'cpu')
+            ? 'cpu'
+            : backend;
+        if (nextBackend === 'cpu') gpuRequested = false;
+        if (backend !== nextBackend) {
+          backend = nextBackend;
+          publishProgress(true);
+        }
       }
       return;
     }
@@ -391,8 +483,36 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
     publishProgress(true);
   }
 
+  function ensureGpuHub() {
+    if (!gpuRequested || !createGpuWorker || gpuHub) return;
+    try {
+      const hub = createGpuWorker();
+      gpuHub = hub;
+      hub.onmessage = ({ data }: MessageEvent<{ kind: 'backend'; backend: 'gpu' | 'cpu' }>) => {
+        if (data?.kind !== 'backend') return;
+        if (data.backend === 'gpu') {
+          if (backend !== 'gpu') {
+            backend = 'gpu';
+            publishProgress(true);
+          }
+        } else {
+          disableGpu();
+        }
+      };
+      hub.onerror = (event) => {
+        event.preventDefault();
+        disableGpu();
+      };
+      hub.onmessageerror = () => disableGpu();
+      hub.postMessage({ kind: 'init', maxSlots: limit });
+    } catch {
+      disableGpu();
+    }
+  }
+
   function fillWorkers() {
     if (stopped || paused || checking || waiting.length === 0 || active.size >= limit || launchTimer !== undefined) return;
+    ensureGpuHub();
     let worker: BenchmarkWorker;
     try {
       worker = createWorker();
@@ -402,9 +522,16 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
       return;
     }
 
-    if (gpuRequested) {
-      gpuRequested = false;
-      gpuWorker = worker;
+    if (gpuRequested && gpuHub && typeof MessageChannel !== 'undefined') {
+      const slotId = freeSlots.pop() ?? nextSlotId++;
+      try {
+        const channel = new MessageChannel();
+        workerSlots.set(worker, slotId);
+        pendingPorts.set(worker, channel.port2);
+        gpuHub.postMessage({ kind: 'attach', slotId, port: channel.port1 }, [channel.port1]);
+      } catch {
+        disableGpu();
+      }
     }
     worker.onmessage = ({ data }: MessageEvent<BenchmarkMessage>) => handleMessage(worker, data);
     worker.onerror = (event) => {

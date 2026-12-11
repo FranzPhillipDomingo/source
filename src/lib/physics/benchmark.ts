@@ -21,7 +21,8 @@ import {
   type ScoreSubScores,
 } from './coolingComparison';
 import { TICK_SECONDS } from './simulationRun';
-import type { GpuThermalSolver } from './gpuThermalSolver';
+import type { GpuThermalBackend } from './gpuThermalSolver';
+import { MAX_MULTI_TICKS } from './gpuThermalSolver';
 
 export type BenchmarkStageCategory =
   | 'baseline'
@@ -360,12 +361,13 @@ export interface BenchmarkRequest {
   suiteId?: BenchmarkSuiteId;
   speed?: BenchmarkSpeed;
   useGpu?: boolean;
+  gpuPort?: MessagePort;
   stageRange?: readonly [start: number, end: number];
 }
 
 export interface BenchmarkSolverState {
   solver?: B4CFDSolver;
-  gpu?: GpuThermalSolver;
+  gpu?: GpuThermalBackend;
 }
 
 export interface BenchmarkLiveSample { profileId: ProfileId; metrics: CFDMetrics }
@@ -662,10 +664,22 @@ function newReading(metrics: CFDMetrics): BenchmarkReading {
 
 // Yield between ticks so the worker can pace CPU usage independently of the physics.
 export function* benchmarkSteps(
+  request: BenchmarkRequest,
+  stages: readonly BenchmarkStage[] = request.suiteId ? BENCHMARK_SUITES[request.suiteId].stages : BENCHMARK_SUITES.full.stages,
+  workerState?: BenchmarkSolverState,
+): Generator<BenchmarkProgress | undefined, BenchmarkResult[]> {
+  return yield* runBenchmarkGenerator(request, stages, workerState, false) as Generator<
+    BenchmarkProgress | undefined,
+    BenchmarkResult[]
+  >;
+}
+
+function* runBenchmarkGenerator(
   { inputs, profiles, customProfiles, suiteId, stageRange }: BenchmarkRequest,
   stages: readonly BenchmarkStage[] = suiteId ? BENCHMARK_SUITES[suiteId].stages : BENCHMARK_SUITES.full.stages,
   workerState?: BenchmarkSolverState,
-): Generator<BenchmarkProgress | undefined, BenchmarkResult[]> {
+  yieldTicks = false,
+): Generator<BenchmarkProgress | BenchmarkTickWork | undefined, BenchmarkResult[], CFDMetrics | CFDMetrics[] | undefined> {
   if (customProfiles?.length) registerProfiles(customProfiles);
   if (!profiles.length || !stages.length) return [];
   if (stages.some(({ seconds }) => !Number.isFinite(seconds) || seconds <= 0)) {
@@ -696,8 +710,11 @@ export function* benchmarkSteps(
   };
   const initialSettings = stageResetSettings(profiles[0], activeStages[0]);
   const previousSolver = workerState?.solver;
-  const solver = previousSolver ?? new B4CFDSolver(initialSettings);
-  if (previousSolver) solver.reset(initialSettings.ambientC, initialSettings);
+  const solver = previousSolver ?? new B4CFDSolver(initialSettings, workerState?.gpu);
+  if (previousSolver) {
+    solver.setGpuThermal(workerState?.gpu);
+    solver.reset(initialSettings.ambientC, initialSettings);
+  }
   if (workerState) workerState.solver = solver;
   const totalSec = totalBenchmarkSeconds(activeStages) * profiles.length;
   const results: BenchmarkResult[] = [];
@@ -844,68 +861,157 @@ export function* benchmarkSteps(
         reading.psuPeakC = Math.max(reading.psuPeakC ?? diag.psuC, diag.psuC);
       };
 
-      for (let tick = 0; tick < tickCount; tick++) {
+      for (let tick = 0; tick < tickCount; ) {
         const startSec = tick * TICK_SECONDS;
         const endSec = Math.min(sampleEnd, startSec + TICK_SECONDS);
         const dt = endSec - startSec;
         const stepInputs = isBurstPulseActive(stage, startSec) ? pulseSettings : baseSettings;
-        const sample = solver.step(stepInputs, dt, { fluidSubsteps: 4 });
-        const weight = dt / effectiveDuration;
 
-        recordSampleMetrics(sample, dt, weight);
+        let batchCount = 1;
+        if (yieldTicks) {
+          const batchDts: number[] = [dt];
+          while (batchCount < MAX_MULTI_TICKS && tick + batchCount < tickCount) {
+            const nextStart = (tick + batchCount) * TICK_SECONDS;
+            const nextEnd = Math.min(sampleEnd, nextStart + TICK_SECONDS);
+            const nextDt = nextEnd - nextStart;
+            const nextInputs = isBurstPulseActive(stage, nextStart) ? pulseSettings : baseSettings;
+            if (Math.abs(nextDt - dt) > 1e-9 || nextInputs !== stepInputs) break;
+            // Keep integer-second progress boundaries intact.
+            if (Number.isInteger(endSec) || Math.floor(nextEnd) > Math.floor(endSec)) break;
+            batchDts.push(nextDt);
+            batchCount++;
+          }
+          const yielded = yield {
+            kind: 'tick',
+            tickCount: batchCount,
+            solve: () => solver.step(stepInputs, dt, { fluidSubsteps: 4 }),
+            solveAsync: () => solver.stepAsync(stepInputs, dt, { fluidSubsteps: 4 }),
+            solveBatchAsync: () => solver.stepBatchAsync(stepInputs, batchDts, { fluidSubsteps: 4 }),
+          };
+          const samples = Array.isArray(yielded) ? yielded : [yielded!];
+          batchCount = samples.length;
+          for (let b = 0; b < samples.length; b++) {
+            const bStartSec = (tick + b) * TICK_SECONDS;
+            const bEndSec = Math.min(sampleEnd, bStartSec + TICK_SECONDS);
+            const bDt = bEndSec - bStartSec;
+            const sample = samples[b];
+            const weight = bDt / effectiveDuration;
 
-        for (const bank of TRACKED_JITTER_BANKS) {
-          if (injectedStalls[bank] || (tick === 0 && lastStageStalls[bank])) continue;
-          const delta = (sample.rpms[bank] ?? 0) - (previous.rpms[bank] ?? 0);
-          rpmTravel[bank] += Math.abs(delta);
-          rpmNet[bank] += delta;
-          if (Math.abs(delta) >= 25) {
-            const direction = Math.sign(delta);
-            if (previousDirection[bank] && direction !== previousDirection[bank]) reading.rpmReversals++;
-            previousDirection[bank] = direction;
+            recordSampleMetrics(sample, bDt, weight);
+
+            for (const bank of TRACKED_JITTER_BANKS) {
+              if (injectedStalls[bank] || (tick + b === 0 && lastStageStalls[bank])) continue;
+              const delta = (sample.rpms[bank] ?? 0) - (previous.rpms[bank] ?? 0);
+              rpmTravel[bank] += Math.abs(delta);
+              rpmNet[bank] += delta;
+              if (Math.abs(delta) >= 25) {
+                const direction = Math.sign(delta);
+                if (previousDirection[bank] && direction !== previousDirection[bank]) reading.rpmReversals++;
+                previousDirection[bank] = direction;
+              }
+            }
+
+            if (hasPulses) {
+              const pulseStart = bStartSec < 12 ? 3 : 12;
+              if (bStartSec === pulseStart) {
+                burstBaselineRpm = TRACKED_CHASSIS_BANKS.reduce((sum, bank) => sum + (previous.rpms[bank] ?? 0), 0);
+              }
+              if (bStartSec >= pulseStart && bStartSec < pulseStart + 5) {
+                const chassisRpm = TRACKED_CHASSIS_BANKS.reduce((sum, bank) => sum + (sample.rpms[bank] ?? 0), 0);
+                reading.burstWasteRpm = Math.max(reading.burstWasteRpm, chassisRpm - burstBaselineRpm);
+              }
+            }
+
+            if (bEndSec <= transitionEnd) {
+              reading.cpuSwitchPeakC = Math.max(reading.cpuSwitchPeakC, sample.physicalTemps.cpu);
+              reading.hotspotSwitchPeakC = Math.max(reading.hotspotSwitchPeakC, sample.physicalTemps.hotspot);
+              reading.cpuSwitchEndC = sample.physicalTemps.cpu;
+              reading.hotspotSwitchEndC = sample.physicalTemps.hotspot;
+            }
+            if (!runMacro) {
+              const tailWeight = Math.max(0, bEndSec - Math.max(bStartSec, tailStart)) / Math.max(1e-6, sampleEnd - tailStart);
+              reading.cpuTailC += sample.physicalTemps.cpu * tailWeight;
+              reading.hotspotTailC += sample.physicalTemps.hotspot * tailWeight;
+              reading.coolantTailC += sample.coolantC * tailWeight;
+              reading.caseAirTailC = (reading.caseAirTailC ?? 0) + sample.diagnostics.meanAirTempC * tailWeight;
+              reading.caseShellTailC = (reading.caseShellTailC ?? 0) + sample.diagnostics.caseShellTempC * tailWeight;
+              reading.psuTailC = (reading.psuTailC ?? 0) + sample.diagnostics.psuC * tailWeight;
+            }
+            previous = sample;
+
+            if (bEndSec < sampleEnd && Number.isInteger(bEndSec)) {
+              yield makeProgress(bEndSec, sample);
+            } else if (bEndSec === sampleEnd && !runMacro) {
+              yield makeProgress(stage.seconds, sample);
+            }
+          }
+        } else {
+          const sample = solver.step(stepInputs, dt, { fluidSubsteps: 4 });
+          const weight = dt / effectiveDuration;
+
+          recordSampleMetrics(sample, dt, weight);
+
+          for (const bank of TRACKED_JITTER_BANKS) {
+            if (injectedStalls[bank] || (tick === 0 && lastStageStalls[bank])) continue;
+            const delta = (sample.rpms[bank] ?? 0) - (previous.rpms[bank] ?? 0);
+            rpmTravel[bank] += Math.abs(delta);
+            rpmNet[bank] += delta;
+            if (Math.abs(delta) >= 25) {
+              const direction = Math.sign(delta);
+              if (previousDirection[bank] && direction !== previousDirection[bank]) reading.rpmReversals++;
+              previousDirection[bank] = direction;
+            }
+          }
+
+          if (hasPulses) {
+            const pulseStart = startSec < 12 ? 3 : 12;
+            if (startSec === pulseStart) {
+              burstBaselineRpm = TRACKED_CHASSIS_BANKS.reduce((sum, bank) => sum + (previous.rpms[bank] ?? 0), 0);
+            }
+            if (startSec >= pulseStart && startSec < pulseStart + 5) {
+              const chassisRpm = TRACKED_CHASSIS_BANKS.reduce((sum, bank) => sum + (sample.rpms[bank] ?? 0), 0);
+              reading.burstWasteRpm = Math.max(reading.burstWasteRpm, chassisRpm - burstBaselineRpm);
+            }
+          }
+
+          if (endSec <= transitionEnd) {
+            reading.cpuSwitchPeakC = Math.max(reading.cpuSwitchPeakC, sample.physicalTemps.cpu);
+            reading.hotspotSwitchPeakC = Math.max(reading.hotspotSwitchPeakC, sample.physicalTemps.hotspot);
+            reading.cpuSwitchEndC = sample.physicalTemps.cpu;
+            reading.hotspotSwitchEndC = sample.physicalTemps.hotspot;
+          }
+          if (!runMacro) {
+            const tailWeight = Math.max(0, endSec - Math.max(startSec, tailStart)) / Math.max(1e-6, sampleEnd - tailStart);
+            reading.cpuTailC += sample.physicalTemps.cpu * tailWeight;
+            reading.hotspotTailC += sample.physicalTemps.hotspot * tailWeight;
+            reading.coolantTailC += sample.coolantC * tailWeight;
+            reading.caseAirTailC = (reading.caseAirTailC ?? 0) + sample.diagnostics.meanAirTempC * tailWeight;
+            reading.caseShellTailC = (reading.caseShellTailC ?? 0) + sample.diagnostics.caseShellTempC * tailWeight;
+            reading.psuTailC = (reading.psuTailC ?? 0) + sample.diagnostics.psuC * tailWeight;
+          }
+          previous = sample;
+
+          if (endSec < sampleEnd && Number.isInteger(endSec)) {
+            yield makeProgress(endSec, sample);
+          } else if (endSec === sampleEnd && !runMacro) {
+            yield makeProgress(stage.seconds, sample);
           }
         }
-
-        if (hasPulses) {
-          const pulseStart = startSec < 12 ? 3 : 12;
-          if (startSec === pulseStart) {
-            burstBaselineRpm = TRACKED_CHASSIS_BANKS.reduce((sum, bank) => sum + (previous.rpms[bank] ?? 0), 0);
-          }
-          if (startSec >= pulseStart && startSec < pulseStart + 5) {
-            const chassisRpm = TRACKED_CHASSIS_BANKS.reduce((sum, bank) => sum + (sample.rpms[bank] ?? 0), 0);
-            reading.burstWasteRpm = Math.max(reading.burstWasteRpm, chassisRpm - burstBaselineRpm);
-          }
-        }
-
-        if (endSec <= transitionEnd) {
-          reading.cpuSwitchPeakC = Math.max(reading.cpuSwitchPeakC, sample.physicalTemps.cpu);
-          reading.hotspotSwitchPeakC = Math.max(reading.hotspotSwitchPeakC, sample.physicalTemps.hotspot);
-          reading.cpuSwitchEndC = sample.physicalTemps.cpu;
-          reading.hotspotSwitchEndC = sample.physicalTemps.hotspot;
-        }
-        if (!runMacro) {
-          const tailWeight = Math.max(0, endSec - Math.max(startSec, tailStart)) / Math.max(1e-6, sampleEnd - tailStart);
-          reading.cpuTailC += sample.physicalTemps.cpu * tailWeight;
-          reading.hotspotTailC += sample.physicalTemps.hotspot * tailWeight;
-          reading.coolantTailC += sample.coolantC * tailWeight;
-          reading.caseAirTailC = (reading.caseAirTailC ?? 0) + sample.diagnostics.meanAirTempC * tailWeight;
-          reading.caseShellTailC = (reading.caseShellTailC ?? 0) + sample.diagnostics.caseShellTempC * tailWeight;
-          reading.psuTailC = (reading.psuTailC ?? 0) + sample.diagnostics.psuC * tailWeight;
-        }
-        previous = sample;
-
-        if (endSec < sampleEnd && Number.isInteger(endSec)) {
-          yield makeProgress(endSec, sample);
-        } else if (endSec === sampleEnd && !runMacro) {
-          yield makeProgress(stage.seconds, sample);
-        }
+        tick += batchCount;
       }
 
       if (runMacro) {
         const chunkCount = Math.max(8, Math.min(240, Math.ceil(macroRemaining / 120)));
         const chunkDt = macroRemaining / chunkCount;
         for (let c = 0; c < chunkCount; c++) {
-          const sample = solver.stepThermalMacro(baseSettings, chunkDt, 2);
+          const macroYielded = yieldTicks
+            ? yield {
+                kind: 'tick',
+                solve: () => solver.stepThermalMacro(baseSettings, chunkDt, 2),
+                solveAsync: () => solver.stepThermalMacroAsync(baseSettings, chunkDt, 2),
+              }
+            : solver.stepThermalMacro(baseSettings, chunkDt, 2);
+          const sample = (Array.isArray(macroYielded) ? macroYielded[0] : macroYielded)!;
           recordSampleMetrics(sample, chunkDt, chunkDt / effectiveDuration);
           previous = sample;
         }
@@ -1020,15 +1126,18 @@ export function runBenchmark(
 
 export interface BenchmarkTickWork {
   kind: 'tick';
+  tickCount?: number;
   solve: () => CFDMetrics;
+  solveAsync: () => Promise<CFDMetrics>;
+  solveBatchAsync?: () => Promise<CFDMetrics[]>;
 }
 
 export function* benchmarkWork(
   request: BenchmarkRequest,
   stages?: readonly BenchmarkStage[],
   workerState?: BenchmarkSolverState,
-): Generator<BenchmarkProgress | BenchmarkTickWork | undefined, BenchmarkResult[], CFDMetrics | undefined> {
-  return yield* benchmarkSteps(request, stages, workerState);
+): Generator<BenchmarkProgress | BenchmarkTickWork | undefined, BenchmarkResult[], CFDMetrics | CFDMetrics[] | undefined> {
+  return yield* runBenchmarkGenerator(request, stages, workerState, true);
 }
 
 export function computeBenchmarkScoreWeights(stages: readonly BenchmarkStage[]): number[] {
@@ -1120,6 +1229,10 @@ export function summarizeScenarioScore(
   };
 }
 
-export function solveBenchmarkTick(work: BenchmarkTickWork, _useGpu?: boolean): CFDMetrics {
-  return work.solve();
+export function solveBenchmarkTick(work: BenchmarkTickWork, useGpu: true): Promise<CFDMetrics | CFDMetrics[]>;
+export function solveBenchmarkTick(work: BenchmarkTickWork, useGpu?: false): CFDMetrics;
+export function solveBenchmarkTick(work: BenchmarkTickWork, useGpu?: boolean): CFDMetrics | Promise<CFDMetrics | CFDMetrics[]>;
+export function solveBenchmarkTick(work: BenchmarkTickWork, useGpu?: boolean): CFDMetrics | Promise<CFDMetrics | CFDMetrics[]> {
+  if (!useGpu) return work.solve();
+  return work.solveBatchAsync ? work.solveBatchAsync() : work.solveAsync();
 }

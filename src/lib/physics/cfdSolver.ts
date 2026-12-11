@@ -27,7 +27,7 @@ import {
 import { estimateCoolingPower } from './coolingComparison';
 import { PressureProjector } from './pressureProjector';
 import { AUXILIARY_DC_W, EMPTY_HEAT_BALANCE, IDLE_CPU_W, LIGHT_CPU_W, HeatBalance, ThermalModel } from './thermalModel';
-import type { GpuThermalSolver } from './gpuThermalSolver';
+import type { GpuAirSummary, GpuThermalBackend } from './gpuThermalSolver';
 
 export {
   CELL_AIR, CELL_AMBIENT, CELL_POROUS_GPU_FINS, CELL_POROUS_MESH, CELL_POROUS_RAD, CELL_SOLID,
@@ -689,10 +689,32 @@ export class B4CFDSolver {
   private heatBalance = EMPTY_HEAT_BALANCE;
   private field!: AirflowSnapshot;
   private lastMetrics!: CFDMetrics;
+  private flowVersion = 0;
+  private flowCache?: {
+    version: number;
+    caseMean: number;
+    gpuPlenumP: number;
+    topPlenumP: number;
+    hosePocketP: number;
+    maxDiv: number;
+    flowsCfm: CFDMetrics['flowsCfm'];
+    rotorFlowsCfm: Record<string, number>;
+    filteredIntakeCfm: number;
+    unfilteredIntakeCfm: number;
+    dustIngressMgHr: number;
+    filterLoadMgHr: number;
+    backflowCfm: number;
+    bypassPct: number;
+    activeCoolingCfm: number;
+  };
 
-  constructor(inputs?: SimulationInputs, private readonly gpuThermal?: GpuThermalSolver) {
+  constructor(inputs?: SimulationInputs, private gpuThermal?: GpuThermalBackend) {
     this.configureBounds('horizontal');
     this.reset(inputs?.ambientC ?? 25, inputs);
+  }
+
+  setGpuThermal(gpuThermal?: GpuThermalBackend) {
+    this.gpuThermal = gpuThermal;
   }
 
   get gridBounds(): GridBounds {
@@ -1210,7 +1232,7 @@ export class B4CFDSolver {
       nx,
       ny,
     );
-    this.thermal.rebuild(this.field, this.cells);
+    this.thermal.rebuild(this.field, this.cells, this.gpuPlenumCells, this.hosePocketCells);
   }
 
   private compileActiveFaces(nx: number, ny: number, nz: number, slab: number, uStrideY: number, uStrideZ: number, vStrideZ: number) {
@@ -1644,7 +1666,7 @@ export class B4CFDSolver {
     return 10 * Math.log10(energy);
   }
 
-  private computeMetricsSnapshot(inputs: SimulationInputs): CFDMetrics {
+  private computeMetricsSnapshot(inputs: SimulationInputs, airSummary?: GpuAirSummary, thermalH = 0): CFDMetrics {
     const ambientC = inputs.ambientC;
     const rawReported = this.getReportedReadings(inputs.faults);
     const reported = {
@@ -1655,13 +1677,100 @@ export class B4CFDSolver {
       vram: calibrateDieTemp(rawReported.vram, ambientC),
     };
     const { duties, rpms } = this;
-    const faceArea = FACE_AREA;
     const dust = clamp(inputs.uncertainties.dustBuildup ?? 0, 0, 1);
+    const { layout } = this.bounds;
+    const isVertical = layout === 'verticalAerodeck';
+    const radDir: RadiatorDirection = this.profile?.radiatorDirection ?? 'intake';
+    const topDir: FanDirection = this.profile?.topDirection ?? 'exhaust';
+    const bottomMod = this.profile?.bottomMod;
+    const bottomSpacers = Boolean(this.profile?.bottomSpacers);
+    const fanHardware = this.profile.fanHardware;
+    const powerW = estimateCoolingPower(rpms, fanHardware, this.rotorRpms);
+    const hasBottom = this.duties.bottom !== undefined;
+    const hasAerodeck = this.duties.aerodeck !== undefined || isVertical;
+    const fansStoppedByPwm = fanHardware && CHASSIS_FAN_BANKS.filter((bank) =>
+      fanHardware[bank] && this.commands[bank] !== undefined && (this.commands[bank] === 0 || (this.commands[bank] ?? 0) < fanHardware[bank].rpmByPwm[0][0]));
+    const physicalTemps = calibrateDieTemps(this.thermal.temperatures(), ambientC);
+    const cellCount = this.cells.length;
+    const pGpuCnt = this.gpuPlenumCells.length;
+    const pHoseCnt = this.hosePocketCells.length;
+
+    if (airSummary && this.flowCache && this.flowCache.version === this.flowVersion) {
+      const fc = this.flowCache;
+      const meanAirTempC = cellCount > 0 ? ambientC + airSummary.airSum / cellCount : ambientC;
+      const maxAirTempC = cellCount > 0 ? ambientC + airSummary.airMax : ambientC;
+      const gpuIntakeTempC = pGpuCnt > 0 ? ambientC + airSummary.gpuPlenumSum / pGpuCnt : ambientC;
+      const hosePocketTempC = pHoseCnt > 0 ? ambientC + airSummary.hosePocketSum / pHoseCnt : ambientC;
+      const stagnantHotPct = cellCount > 0 ? (airSummary.stagnantHotCount / cellCount) * 100 : 0;
+      this.lastMaxDiv = fc.maxDiv;
+      this.lastMeanAirC = meanAirTempC;
+      const caseShellTempC = this.thermal.chassisC;
+      const airAdded = this.thermal.airWarmingFromSummary(airSummary, thermalH);
+      return {
+        simTimeSec: this.simTime,
+        ...(isVertical ? { caseLayout: layout } : {}),
+        ...(radDir === 'exhaust' ? { radiatorDirection: radDir } : {}),
+        ...(topDir === 'intake' ? { topDirection: topDir } : {}),
+        ...(bottomMod ? { bottomMod } : {}),
+        ...(bottomSpacers ? { bottomSpacers: true } : {}),
+        ...(fanHardware ? { fanHardware } : {}),
+        ...(fansStoppedByPwm?.length ? { fansStoppedByPwm } : {}),
+        physicalTemps,
+        reportedReadings: reported,
+        coolantC: this.thermal.coolantC,
+        duties,
+        rpms,
+        rotorDuties: { ...this.rotorDuties },
+        rotorRpms: { ...this.rotorRpms },
+        flowsCfm: fc.flowsCfm,
+        rotorFlowsCfm: fc.rotorFlowsCfm,
+        pressuresPa: {
+          caseMean: fc.caseMean,
+          gpuPlenum: fc.gpuPlenumP,
+          topPlenum: fc.topPlenumP,
+          hosePocket: fc.hosePocketP,
+        },
+        maxDivergence: fc.maxDiv,
+        heatBalance: this.heatBalance,
+        diagnostics: {
+          noiseDba: this.computeNoiseDba(rpms, inputs.uncertainties.filterDrag, dust),
+          dustBuildup: dust,
+          unfilteredIntakeCfm: fc.unfilteredIntakeCfm,
+          filteredIntakeCfm: fc.filteredIntakeCfm,
+          dustIngressMgHr: fc.dustIngressMgHr,
+          filterLoadMgHr: fc.filterLoadMgHr,
+          backflowCfm: fc.backflowCfm,
+          bypassPct: fc.bypassPct,
+          stagnantHotPct,
+          meanAirTempC,
+          maxAirTempC,
+          hosePocketTempC,
+          gpuIntakeTempC,
+          cpuCoolantDeltaC: physicalTemps.cpu - this.thermal.coolantC,
+          gpuHotspotDeltaC: physicalTemps.hotspot - physicalTemps.edge,
+          negativePressurePa: Math.max(0, -fc.caseMean),
+          cfmPerWatt: powerW > 0 ? fc.activeCoolingCfm / powerW : 0,
+          psuC: this.thermal.psuC,
+          gpuHeatsinkC: this.thermal.gpuHeatsinkC,
+          caseShellTempC,
+          caseAirRiseC: meanAirTempC - ambientC,
+          caseShellRiseC: caseShellTempC - ambientC,
+          coolantRiseC: this.thermal.coolantC - ambientC,
+          psuRiseC: this.thermal.psuC - ambientC,
+          soakRateCPerMin: this.soakRateCPerMin,
+          radAirAddedC: airAdded.loop,
+          gpuAirAddedC: airAdded.gpu,
+          ssdAirAddedC: airAdded.ssd,
+          dimmAirAddedC: airAdded.dimm,
+        },
+      };
+    }
+
+    const faceArea = FACE_AREA;
     let radRear = 0;
     let radMid = 0;
     let radFront = 0;
-    const { nx, slab, layout } = this.bounds;
-    const isVertical = layout === 'verticalAerodeck';
+    const { nx, slab } = this.bounds;
     let botTotal = 0;
     let botBypass = 0;
     let aerodeckTotal = 0;
@@ -1680,7 +1789,6 @@ export class B4CFDSolver {
 
     let pSum = 0;
     const cells = this.cells;
-    const cellCount = cells.length;
     const cellFaceX = this.cellFaceX;
     const cellFaceY = this.cellFaceY;
     const u = this.u, v = this.v, w = this.w, p = this.p, div = this.div, temp = this.temp;
@@ -1732,10 +1840,6 @@ export class B4CFDSolver {
       tHoseSum += temp[c];
     }
 
-    const radDir: RadiatorDirection = this.profile?.radiatorDirection ?? 'intake';
-    const topDir: FanDirection = this.profile?.topDirection ?? 'exhaust';
-    const bottomMod = this.profile?.bottomMod;
-    const bottomSpacers = Boolean(this.profile?.bottomSpacers);
     const radSign = radDir === 'exhaust' ? 1 : -1;
     const topSign = topDir === 'intake' ? -1 : 1;
     const radRearFaces = this.radRearFaces;
@@ -1826,7 +1930,6 @@ export class B4CFDSolver {
 
     const radTotal = radRear + radMid + radFront;
     const topTotal = topRear + topCenter;
-    const physicalTemps = calibrateDieTemps(this.thermal.temperatures(), ambientC);
     const caseMean = cellCount > 0 ? pSum / cellCount : 0;
     const filteredIntakeCfm = filteredIn * M3S_TO_CFM;
     const unfilteredIntakeCfm = unfilteredIn * M3S_TO_CFM;
@@ -1834,8 +1937,6 @@ export class B4CFDSolver {
     const mgPerHrPerCfm = 0.0595;
     const filterLoadMgHr = filteredIntakeCfm * mgPerHrPerCfm * 0.78;
     const dustIngressMgHr = unfilteredIntakeCfm * mgPerHrPerCfm + filteredIntakeCfm * mgPerHrPerCfm * 0.22;
-    const fanHardware = this.profile.fanHardware;
-    const powerW = estimateCoolingPower(rpms, fanHardware, this.rotorRpms);
     const rotorFlowsCfm: Record<string, number> = {};
     for (const { bank, rotorId, faces } of this.fanDisks) {
       if (!faces.length) continue;
@@ -1853,10 +1954,6 @@ export class B4CFDSolver {
       for (const f of faces) q += sign * velocity[f];
       rotorFlowsCfm[rotorId] = Math.max(0, q * faceArea * M3S_TO_CFM);
     }
-    const hasBottom = this.duties.bottom !== undefined;
-    const hasAerodeck = this.duties.aerodeck !== undefined || isVertical;
-    const fansStoppedByPwm = fanHardware && CHASSIS_FAN_BANKS.filter((bank) =>
-      fanHardware[bank] && this.commands[bank] !== undefined && (this.commands[bank] === 0 || (this.commands[bank] ?? 0) < fanHardware[bank].rpmByPwm[0][0]));
     const bottomCfm = botTotal * M3S_TO_CFM;
     const bypassCfm = botBypass * M3S_TO_CFM;
     const aerodeckCfm = aerodeckTotal * M3S_TO_CFM;
@@ -1867,9 +1964,48 @@ export class B4CFDSolver {
     this.lastMeanAirC = meanAirTempC;
     const caseShellTempC = this.thermal.chassisC;
     const airAdded = this.thermal.airWarmingAddedC(this.field, this.cells);
-    const pGpuCnt = gpuPlenum.length;
     const pTopCnt = topPlenum.length;
-    const pHoseCnt = hosePocket.length;
+    const flowsCfm: CFDMetrics['flowsCfm'] = {
+      radiator: radTotal * M3S_TO_CFM,
+      radiatorRear: radRear * M3S_TO_CFM,
+      radiatorMid: radMid * M3S_TO_CFM,
+      radiatorFront: radFront * M3S_TO_CFM,
+      ...(hasBottom ? { bottom: bottomCfm } : {}),
+      bottomBypass: bypassCfm,
+      ...(hasAerodeck ? { aerodeck: aerodeckCfm } : {}),
+      top: topTotal * M3S_TO_CFM,
+      topRear: topRear * M3S_TO_CFM,
+      topCenter: topCenter * M3S_TO_CFM,
+      gpuScreenCooling: gpuScreen * M3S_TO_CFM,
+      gpuSideFins: gpuSide * M3S_TO_CFM,
+      rearPassiveBleed: rearBleed * M3S_TO_CFM,
+      frontPassiveBleed: frontBleed * M3S_TO_CFM,
+      netIntake: netIn * M3S_TO_CFM,
+      netExhaust: netOut * M3S_TO_CFM,
+      balanceErrorCfm: Math.abs(netIn - netOut) * M3S_TO_CFM,
+    };
+    const gpuPlenumP = pGpuCnt > 0 ? pGpuSum / pGpuCnt : 0;
+    const topPlenumP = pTopCnt > 0 ? pTopSum / pTopCnt : 0;
+    const hosePocketP = pHoseCnt > 0 ? pHoseSum / pHoseCnt : 0;
+    const backflowCfm = backflowM3s * M3S_TO_CFM;
+    const bypassPct = frontIntakeCfm > 0.5 ? clamp((Math.max(0, bypassCfm) / frontIntakeCfm) * 100, 0, 100) : 0;
+    this.flowCache = {
+      version: this.flowVersion,
+      caseMean,
+      gpuPlenumP,
+      topPlenumP,
+      hosePocketP,
+      maxDiv,
+      flowsCfm,
+      rotorFlowsCfm,
+      filteredIntakeCfm,
+      unfilteredIntakeCfm,
+      dustIngressMgHr,
+      filterLoadMgHr,
+      backflowCfm,
+      bypassPct,
+      activeCoolingCfm,
+    };
 
     return {
       simTimeSec: this.simTime,
@@ -2095,7 +2231,7 @@ export class B4CFDSolver {
     inputs: SimulationInputs,
     dtSeconds: number,
     options?: { steadyFan?: boolean; fluidSubsteps?: number; skipFlow?: boolean },
-    gpu?: GpuThermalSolver,
+    gpu?: GpuThermalBackend,
   ): Generator<Promise<HeatBalance>, CFDMetrics, HeatBalance> {
     if (!(dtSeconds > 0) || !Number.isFinite(dtSeconds)) return this.lastMetrics;
     this.field.ambientC = inputs.ambientC;
@@ -2178,8 +2314,12 @@ export class B4CFDSolver {
 
         if (stateChanged || rpmChanged) this.flowSettleTicks = 2;
         if (stateChanged || rpmChanged || tempChanged || this.flowSettleTicks > 0 || this.lastMaxDiv >= 1.5) {
+          if (gpu && this.thermal.isAirGpuResident) {
+            yield this.thermal.syncAirFromGpu(gpu, this.field) as unknown as Promise<HeatBalance>;
+          }
           const passes = stateChanged || rpmChanged ? substeps : Math.min(substeps, 2);
           this.relaxAirflow(density, passes);
+          this.flowVersion++;
           this.thermal.markTransportDirty();
           this.flowSolvedGeometryKey = this.lastGeometryKey;
           this.flowSolvedAmbientC = inputs.ambientC;
@@ -2210,8 +2350,88 @@ export class B4CFDSolver {
       this.simTime += dt;
       remaining -= dt;
     }
-    this.lastMetrics = this.computeMetricsSnapshot(inputs);
+    this.lastMetrics = this.computeMetricsSnapshot(
+      inputs,
+      this.thermal.lastThermalSummary,
+      this.thermal.lastSubstepStepH,
+    );
     return this.lastMetrics;
+  }
+
+  async stepBatchAsync(
+    inputs: SimulationInputs,
+    tickDts: readonly number[],
+    options?: { steadyFan?: boolean; fluidSubsteps?: number; skipFlow?: boolean },
+  ): Promise<CFDMetrics[]> {
+    const gpu = this.gpuThermal;
+    if (tickDts.length <= 1 || !gpu?.available || !gpu.advanceMulti) {
+      return [await this.stepAsync(inputs, tickDts[0] ?? 0.25, options)];
+    }
+    const dt = tickDts[0];
+    if (!tickDts.every((d) => Math.abs(d - dt) < 1e-9)) {
+      const out: CFDMetrics[] = [];
+      for (const d of tickDts) out.push(await this.stepAsync(inputs, d, options));
+      return out;
+    }
+
+    const first = await this.stepAsync(inputs, dt, options);
+    const restCount = tickDts.length - 1;
+    if (restCount <= 0) return [first];
+
+    // Check if the remaining ticks in this 1 s controller window are steady enough for a multi-tick GPU batch.
+    const gpuThreshold = this.gpuSpinning ? 47 : 53;
+    const nearGpuThreshold = inputs.gpuZeroRpm && Math.abs(this.thermal.hotspotC - gpuThreshold) <= 6;
+    const canBatch =
+      gpu.available &&
+      this.flowSettleTicks === 0 &&
+      this.lastMaxDiv < 1.5 &&
+      Math.abs(this.lastMeanAirC - this.flowSolvedMeanAirC) < 0.18 &&
+      !nearGpuThreshold &&
+      this.controllerElapsed + restCount * dt <= CONTROLLER_INTERVAL + 1e-9;
+
+    if (!canBatch) {
+      const out: CFDMetrics[] = [first];
+      for (let i = 1; i < tickDts.length; i++) {
+        out.push(await this.stepAsync(inputs, tickDts[i], options));
+      }
+      return out;
+    }
+
+    const density = 101325 / (287.05 * (273.15 + inputs.ambientC));
+    const dust = clamp(inputs.uncertainties.dustBuildup ?? 0, 0, 1);
+    const thermalArgs = [
+      dt, this.field, this.cells, [this.ambX, this.ambY, this.ambZ], density,
+      this.effectiveCpuWatts(inputs), inputs.gpuWatts, this.rpms.pump, this.rpms.psu, dust,
+    ] satisfies Parameters<ThermalModel['advance']>;
+
+    const batchResults = await this.thermal.advanceMultiAsync(gpu, restCount, { readbackAir: false }, ...thermalArgs);
+    const out: CFDMetrics[] = [first];
+    if (batchResults.length === restCount) {
+      for (let i = 0; i < batchResults.length; i++) {
+        const res = batchResults[i];
+        this.heatBalance = res.heatBalance;
+        const soakAlpha = 1 - Math.exp(-dt / 6);
+        this.soakRateCPerMin += soakAlpha * (this.thermal.lastSlowClimbCPerMin - this.soakRateCPerMin);
+        this.controllerElapsed += dt;
+        this.simTime += dt;
+        this.lastMetrics = this.computeMetricsSnapshot(inputs, res.airSummary, res.h);
+        out.push(this.lastMetrics);
+      }
+    } else {
+      // Spillover ran tick 1 on CPU; run any remaining ticks normally.
+      const res0 = batchResults[0];
+      this.heatBalance = res0.heatBalance;
+      const soakAlpha = 1 - Math.exp(-dt / 6);
+      this.soakRateCPerMin += soakAlpha * (this.thermal.lastSlowClimbCPerMin - this.soakRateCPerMin);
+      this.controllerElapsed += dt;
+      this.simTime += dt;
+      this.lastMetrics = this.computeMetricsSnapshot(inputs, res0.airSummary, res0.h);
+      out.push(this.lastMetrics);
+      for (let i = 2; i < tickDts.length; i++) {
+        out.push(await this.stepAsync(inputs, tickDts[i], options));
+      }
+    }
+    return out;
   }
 
   /** Advances multi-second thermal soak efficiently by pairing exact 0.5 s boundary solves with slow-mass extrapolation. */
@@ -2224,7 +2444,7 @@ export class B4CFDSolver {
   }
 
   private *macroSteps(
-    inputs: SimulationInputs, dtMacro: number, fluidSubsteps: number, gpu?: GpuThermalSolver,
+    inputs: SimulationInputs, dtMacro: number, fluidSubsteps: number, gpu?: GpuThermalBackend,
   ): Generator<Promise<HeatBalance>, CFDMetrics, HeatBalance> {
     if (dtMacro <= 1.5 || !Number.isFinite(dtMacro)) return yield* this.stepSteps(inputs, dtMacro, { fluidSubsteps }, gpu);
     const preDt = 0.5;
@@ -2232,6 +2452,9 @@ export class B4CFDSolver {
     const jump = dtMacro - preDt - postDt;
     const before = this.thermal.snapshotNodes();
     yield* this.stepSteps(inputs, preDt, { fluidSubsteps }, gpu);
+    if (gpu && this.thermal.isAirGpuResident) {
+      yield this.thermal.syncAirFromGpu(gpu, this.field) as unknown as Promise<HeatBalance>;
+    }
     this.thermal.extrapolateSlowSoak(before, preDt, jump, this.field, this.cells);
     this.simTime += jump;
     this.controllerElapsed += jump;
@@ -2273,6 +2496,8 @@ export class B4CFDSolver {
     this.soakRateCPerMin = 0;
     this.lastMaxDiv = Infinity;
     this.lastMeanAirC = ambientC;
+    this.flowVersion++;
+    this.flowCache = undefined;
     this.flowSolvedGeometryKey = '';
     this.flowSolvedAmbientC = NaN;
     this.flowSolvedWorkloadKey = '';

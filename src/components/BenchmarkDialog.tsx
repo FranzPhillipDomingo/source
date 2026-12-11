@@ -1165,6 +1165,7 @@ export function BenchmarkDialog({
       logicalProcessors,
       workerLimit: threadLimit === 'auto' ? undefined : threadLimit,
       createWorker: () => new Worker(new URL('../lib/physics/benchmark.worker.ts', import.meta.url)),
+      createGpuWorker: () => new Worker(new URL('../lib/physics/benchmarkGpu.worker.ts', import.meta.url)),
       onProgress: setProgress,
       onComplete: (completedResults) => {
         lastReportRef.current = { key: cacheKey, results: completedResults };
@@ -1508,7 +1509,7 @@ export function BenchmarkDialog({
                         {benchmarkSupportsGpu(suiteId, speed) && (
                           <label className="wb-check-label" style={{ marginTop: 8 }}>
                             <input type="checkbox" checked={useGpu} onChange={(e) => setUseGpu(e.target.checked)} />
-                            WebGPU thermal offload (auto-fallback to CPU)
+                            WebGPU thermal assist across all workers (auto-fallback to CPU)
                           </label>
                         )}
                       </div>
@@ -1694,7 +1695,13 @@ export function BenchmarkDialog({
                       <span>
                         <WindIcon size={14} /> <strong>{progress.completedCount}/{progress.profileCount} profiles complete</strong>
                         <span className="wb-run-time-pill">
-                          {progress.checking ? 'Preflight check' : progress.backend.toUpperCase()}
+                          {progress.checking
+                            ? 'Preflight check'
+                            : progress.backend === 'starting'
+                              ? 'GPU INIT'
+                              : progress.backend === 'gpu'
+                                ? 'GPU + CPU'
+                                : 'CPU'}
                         </span>
                       </span>
                       <span>

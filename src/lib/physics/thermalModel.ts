@@ -3,7 +3,13 @@ import {
   AirflowSnapshot, CELL_POROUS_GPU_FINS, CELL_POROUS_RAD, GRID_DX, GRID_NX, GRID_NY,
   MAX_GRID_SLAB, MAX_GRID_TOTAL, getFieldBounds, isFluid, uIndex, vIndex,
 } from './airflowField';
-import type { GpuThermalCoefficients, GpuThermalResult, GpuThermalSolver } from './gpuThermalSolver';
+import type {
+  GpuAirSummary,
+  GpuThermalBackend,
+  GpuThermalCoefficients,
+  GpuThermalResult,
+  GpuThermalTickResult,
+} from './gpuThermalSolver';
 
 const AIR_CP = 1006; // J/(kg K)
 const FACE_AREA = GRID_DX ** 2;
@@ -105,6 +111,9 @@ export class ThermalModel {
   private readonly sExchH = new Float32Array(MAX_GRID_TOTAL);
   private readonly sExchCap = new Float64Array(MAX_GRID_TOTAL);
   private readonly airCondCapSum = new Float64Array(CAPACITIES.length);
+  private readonly cellRegionFlags = new Uint8Array(MAX_GRID_TOTAL);
+  private readonly cellFlags = new Uint8Array(MAX_GRID_TOTAL);
+  private readonly warmWeightBucket = new Float64Array(6);
 
   // Packed 16-byte-per-boundary buffer: [u32 s, f32 wall, f32 ext, f32 sWallH]
   private readonly boundBuf = new ArrayBuffer(MAX_GRID_TOTAL * 16);
@@ -132,6 +141,15 @@ export class ThermalModel {
   private lastAirCapacity = -1;
   private slowClimbCPerMin = 0;
   private gpuCoefficients?: GpuThermalCoefficients;
+  private airGpuResident = false;
+  private lastAirSum = 0;
+  private lastGpuSummary?: GpuAirSummary;
+  private lastGpuH = 0;
+  private emaCpuTickMs = 0;
+
+  get isAirGpuResident() { return this.airGpuResident; }
+  get lastThermalSummary() { return this.lastGpuSummary; }
+  get lastSubstepStepH() { return this.lastGpuH; }
 
   markTransportDirty() {
     this.transportDirty = true;
@@ -152,9 +170,12 @@ export class ThermalModel {
     }
     this.transportDirty = true;
     this.lastSubstepH = -1;
+    this.airGpuResident = false;
+    this.lastAirSum = 0;
+    this.lastGpuSummary = undefined;
   }
 
-  rebuild(field: AirflowSnapshot, cells: Uint32Array) {
+  rebuild(field: AirflowSnapshot, cells: Uint32Array, gpuPlenumCells?: Uint32Array, hosePocketCells?: Uint32Array) {
     const b = getFieldBounds(field);
     const nx = b.nx;
     const ny = b.ny;
@@ -166,10 +187,20 @@ export class ThermalModel {
     this.topologyDirty = true;
     this.transportDirty = true;
     this.lastSubstepH = -1;
+    this.airGpuResident = false;
+    this.lastAirSum = 0;
+    this.lastGpuSummary = undefined;
     this.air.fill(0);
     this.nextAir.fill(0);
     this.areas.fill(-1);
     this.areaCounts.fill(0);
+    this.cellRegionFlags.fill(0);
+    if (gpuPlenumCells) {
+      for (let i = 0; i < gpuPlenumCells.length; i++) this.cellRegionFlags[gpuPlenumCells[i]] |= 2;
+    }
+    if (hosePocketCells) {
+      for (let i = 0; i < hosePocketCells.length; i++) this.cellRegionFlags[hosePocketCells[i]] |= 4;
+    }
 
     const isVertical = b.layout === 'verticalAerodeck';
     const cellCount = cells.length;
@@ -212,6 +243,13 @@ export class ThermalModel {
       this.fluidY[dst] = vIndex(i, j, k, nx, ny);
       this.fluidNode[dst] = node;
       if (node >= 0) this.coupledNode[dst - pureCount] = node;
+      let reg = this.cellRegionFlags[c];
+      if (node === LOOP) reg |= 1 << 3;
+      else if (node === GPU) reg |= 2 << 3;
+      else if (node === SSD) reg |= 3 << 3;
+      else if (node === DIMM1 || node === DIMM3) reg |= 4 << 3;
+      else if (node === PSU) reg |= 5 << 3;
+      this.cellFlags[dst] = reg;
       let mask = 0;
       if (i > 0 && this.isTransportCell(field, c - 1)) mask |= 1;
       if (i < nx - 1 && this.isTransportCell(field, c + 1)) mask |= 2;
@@ -289,6 +327,36 @@ export class ThermalModel {
         field.temp[c] = Math.max(amb, Math.min(115, field.temp[c] + airShift));
       }
     }
+    this.airGpuResident = false;
+  }
+
+  async syncAirFromGpu(gpu: GpuThermalBackend, field: AirflowSnapshot): Promise<void> {
+    if (!this.airGpuResident || !gpu.syncAir) return;
+    const ok = await gpu.syncAir(this.air, this.gridTotal + 2 * this.slab);
+    if (ok) {
+      const amb = field.ambientC;
+      field.temp.fill(amb);
+      const fluidCount = this.fluidCount;
+      for (let idx = 0; idx < fluidCount; idx++) {
+        field.temp[this.fluidC[idx]] = amb + this.air[this.fluidS[idx]];
+      }
+    }
+    this.airGpuResident = false;
+  }
+
+  airWarmingFromSummary(summary: GpuAirSummary, h: number) {
+    const safeH = Math.max(1e-12, h);
+    const read = (bucket: number) => {
+      const w = this.warmWeightBucket[bucket];
+      return w > 0 ? summary.warmRise[bucket - 1] / (safeH * w) : 0;
+    };
+    return {
+      loop: read(1),
+      gpu: read(2),
+      ssd: read(3),
+      dimm: read(4),
+      psu: read(5),
+    };
   }
 
   /** Conductance-weighted air temperature rise above ambient seen by each air-coupled node. */
@@ -325,15 +393,110 @@ export class ThermalModel {
     return this.advanceSteps(args).next().value as HeatBalance;
   }
 
-  async advanceAsync(gpu: GpuThermalSolver, ...args: ThermalAdvanceArgs): Promise<HeatBalance> {
+  async advanceAsync(gpu: GpuThermalBackend, ...args: ThermalAdvanceArgs): Promise<HeatBalance> {
     const steps = this.advanceSteps(args, gpu);
     const step = steps.next();
     return step.done ? step.value : steps.next(await step.value).value as HeatBalance;
   }
 
+  async advanceMultiAsync(
+    gpu: GpuThermalBackend,
+    tickCount: number,
+    options: { readbackAir: boolean },
+    ...args: ThermalAdvanceArgs
+  ): Promise<{ heatBalance: HeatBalance; airSummary?: GpuAirSummary; h: number }[]> {
+    const advanceMulti = gpu.advanceMulti;
+    if (!advanceMulti || !gpu.available || tickCount <= 1) {
+      const hb = await this.advanceAsync(gpu, ...args);
+      return [{ heatBalance: hb, airSummary: this.lastGpuSummary, h: this.lastGpuH }];
+    }
+    // Prepare transport & substep coefficients once via advanceSteps without running GPU yet.
+    const [dt, field, _cells, boundaries, rho, cpuW, gpuW, pumpRpm, psuRpm, dustBuildup = 0] = args;
+    const savedGpu = gpu;
+    // Run a lightweight prepare by calling advanceSteps with a one-shot probe that captures the request.
+    let capturedReq: Parameters<GpuThermalBackend['advance']>[0] | undefined;
+    const probeGpu: GpuThermalBackend = {
+      available: true,
+      async advance(req) {
+        capturedReq = req;
+        return undefined;
+      },
+      dispose() {},
+    };
+    const steps = this.advanceSteps(args, probeGpu);
+    const first = steps.next();
+    if (first.done || !capturedReq) {
+      const hb = first.done ? first.value : (await this.advanceAsync(savedGpu, ...args));
+      return [{ heatBalance: hb, airSummary: this.lastGpuSummary, h: this.lastGpuH }];
+    }
+    const req = capturedReq;
+    const ticks = await advanceMulti.call(savedGpu, {
+      ...req,
+      tickCount,
+      uploadAir: !this.airGpuResident,
+      readbackAir: options.readbackAir,
+      cpuEstimateMs: this.emaCpuTickMs * tickCount,
+    });
+    if (!ticks || ticks.length !== tickCount) {
+      this.airGpuResident = false;
+      const hb = steps.next(undefined).value as HeatBalance;
+      return [{ heatBalance: hb, airSummary: undefined, h: req.h }];
+    }
+
+    const amb = field.ambientC;
+    const airCapacity = rho * AIR_CP * GRID_DX ** 3;
+    let inputW = BOARD_W;
+    for (let n = 0; n < this.power.length; n++) inputW += this.power[n];
+    this.airGpuResident = !options.readbackAir;
+    this.lastGpuH = req.h;
+    const results: { heatBalance: HeatBalance; airSummary?: GpuAirSummary; h: number }[] = [];
+    let prevAirSum = req.uploadAir !== false ? this.lastAirSum : this.lastAirSum;
+    const prevNodes = Float64Array.from(this.beforeNodes);
+
+    for (let t = 0; t < ticks.length; t++) {
+      const tr = ticks[t];
+      const nextNodes = tr.nodes!;
+      let storedJ = ((tr.airSummary?.airSum ?? prevAirSum) - prevAirSum) * airCapacity;
+      let slowDeltaJ = 0;
+      for (let n = 0; n < CAPACITIES.length; n++) {
+        const cur = amb + nextNodes[n];
+        storedJ += CAPACITIES[n] * (cur - prevNodes[n]);
+        prevNodes[n] = cur;
+      }
+      for (let i = 0; i < SLOW_SOAK_NODES.length; i++) {
+        const n = SLOW_SOAK_NODES[i];
+        slowDeltaJ += CAPACITIES[n] * ((amb + nextNodes[n]) - (t === 0 ? this.beforeNodes[n] : amb + ticks[t - 1].nodes![n]));
+      }
+      this.slowClimbCPerMin = (slowDeltaJ / (SLOW_SOAK_CAPACITY_JK * dt)) * 60;
+      prevAirSum = tr.airSummary?.airSum ?? prevAirSum;
+      this.lastAirSum = prevAirSum;
+      this.lastGpuSummary = tr.airSummary;
+      const storedW = storedJ / dt;
+      results.push({
+        heatBalance: {
+          inputW,
+          exhaustW: tr.exhaustW,
+          surfaceLossW: tr.surfaceLossW,
+          storedW,
+          residualW: inputW - tr.exhaustW - tr.surfaceLossW - storedW,
+        },
+        airSummary: tr.airSummary,
+        h: req.h,
+      });
+    }
+    if (options.readbackAir) {
+      const temp = field.temp;
+      temp.fill(amb);
+      for (let idx = 0; idx < this.fluidCount; idx++) {
+        temp[this.fluidC[idx]] = amb + this.air[this.fluidS[idx]];
+      }
+    }
+    return results;
+  }
+
   private *advanceSteps(
     [dt, field, _cells, boundaries, rho, cpuW, gpuW, pumpRpm, psuRpm, dustBuildup = 0]: ThermalAdvanceArgs,
-    gpu?: GpuThermalSolver,
+    gpu?: GpuThermalBackend,
   ): Generator<Promise<GpuThermalResult | undefined>, HeatBalance, GpuThermalResult | undefined> {
     if (this.topologyDirty) this.rebuildBoundaries(boundaries);
 
@@ -433,6 +596,12 @@ export class ThermalModel {
           wallConductanceSum += wVal * airCapacity;
         }
 
+        const sx = ux - px;
+        const sy = uy - py;
+        const sz = uz - pz;
+        const lowSpeed = sx * sx + sy * sy + sz * sz < 0.09 ? 1 : 0;
+        this.cellFlags[idx] = (this.cellFlags[idx] & ~1) | lowSpeed;
+
         const node = this.fluidNode[idx];
         let exVal = 0;
         if (node >= 0) {
@@ -466,11 +635,15 @@ export class ThermalModel {
     } else {
       maxRate = this.cachedMaxAirRate;
       wallConductanceSum = this.cachedWallConductance;
-      const airArr = this.air;
-      for (let idx = 0; idx < fluidCount; idx++) {
-        const offset = temp[fluidC[idx]] - amb;
-        airArr[fluidS[idx]] = offset;
-        initialAirC += offset;
+      if (!this.airGpuResident) {
+        const airArr = this.air;
+        for (let idx = 0; idx < fluidCount; idx++) {
+          const offset = temp[fluidC[idx]] - amb;
+          airArr[fluidS[idx]] = offset;
+          initialAirC += offset;
+        }
+      } else {
+        initialAirC = this.lastAirSum;
       }
     }
 
@@ -525,12 +698,16 @@ export class ThermalModel {
         stepF32[o + 7] = h * tIn5[idx];
       }
       airCondCapSum.fill(0);
+      this.warmWeightBucket.fill(0);
       for (let k = 0; k < coupledCount; k++) {
         const ex = tExch[pureCount + k];
         const cap = ex * airCapacity;
         sExchH[k] = h * ex;
         sExchCap[k] = cap;
-        airCondCapSum[this.coupledNode[k]] += cap;
+        const node = this.coupledNode[k];
+        airCondCapSum[node] += cap;
+        const bucket = (this.cellFlags[pureCount + k] >> 3) & 7;
+        if (bucket > 0) this.warmWeightBucket[bucket] += ex;
       }
       for (let b = 0, bo = 0; b < boundaryCount; b++, bo += 4) {
         boundF32[bo + 3] = h * boundF32[bo + 1];
@@ -546,29 +723,62 @@ export class ThermalModel {
         fluidCount, pureCount, coupledCount, boundaryCount, nx: this.nx, slab: this.slab,
         airLength: this.gridTotal + 2 * this.slab, step: stepU32,
         coupledNodes: this.coupledNode, exchangeH: sExchH, exchangeCapacity: sExchCap,
-        boundary: boundU32, airCapacity,
+        boundary: boundU32, cellFlags: this.cellFlags, airCapacity,
       };
-      // GPU writes to the model only after validating a complete readback.
       const loss = airCondCapSum.slice();
       loss[CHASSIS] += wallConductanceSum;
+      const uploadAir = !this.airGpuResident;
       accelerated = yield gpu.advance({
         coefficients: this.gpuCoefficients, count, h, hBoard, air: this.air,
         nodes, ambientC: amb, power, nodeCapacity: CAPACITIES, airConductance: loss,
         solidLinks: [[CPU, LOOP, cpuConductance], [HOTSPOT, GPU, HOTSPOT_TO_GPU], [EDGE, GPU, EDGE_TO_GPU], [VRAM, GPU, VRAM_TO_GPU]],
         roomLinks: [[PSU, psuToRoom], [CHASSIS, chassisToRoom]], chassisNode: CHASSIS,
+        uploadAir, readbackAir: false, cpuEstimateMs: this.emaCpuTickMs,
       });
     }
 
     let finalAirC = 0;
-    const { exhaustW, surfaceLossW } = accelerated ?? this.integrateSubsteps(
-      count, h, amb, hBoard, cpuConductance, psuToRoom, chassisToRoom, airCapacity, wallConductanceSum,
-    );
-    temp.fill(amb);
-    const finalAir = this.air;
-    for (let idx = 0; idx < fluidCount; idx++) {
-      const offset = finalAir[fluidS[idx]];
-      temp[fluidC[idx]] = amb + offset;
-      finalAirC += offset;
+    let exhaustW = 0;
+    let surfaceLossW = 0;
+    if (accelerated) {
+      exhaustW = accelerated.exhaustW;
+      surfaceLossW = accelerated.surfaceLossW;
+      this.lastGpuSummary = accelerated.airSummary;
+      this.lastGpuH = h;
+      this.airGpuResident = !accelerated.airSynced;
+      if (accelerated.airSummary) {
+        finalAirC = accelerated.airSummary.airSum;
+        this.lastAirSum = finalAirC;
+      }
+      if (accelerated.airSynced) {
+        temp.fill(amb);
+        const finalAir = this.air;
+        for (let idx = 0; idx < fluidCount; idx++) {
+          const offset = finalAir[fluidS[idx]];
+          temp[fluidC[idx]] = amb + offset;
+          if (!accelerated.airSummary) finalAirC += offset;
+        }
+        this.lastAirSum = finalAirC;
+      }
+    } else {
+      this.airGpuResident = false;
+      this.lastGpuSummary = undefined;
+      const tCpu0 = performance.now();
+      const cpuRes = this.integrateSubsteps(
+        count, h, amb, hBoard, cpuConductance, psuToRoom, chassisToRoom, airCapacity, wallConductanceSum,
+      );
+      const cpuMs = performance.now() - tCpu0;
+      this.emaCpuTickMs = this.emaCpuTickMs === 0 ? cpuMs : this.emaCpuTickMs * 0.75 + cpuMs * 0.25;
+      exhaustW = cpuRes.exhaustW;
+      surfaceLossW = cpuRes.surfaceLossW;
+      temp.fill(amb);
+      const finalAir = this.air;
+      for (let idx = 0; idx < fluidCount; idx++) {
+        const offset = finalAir[fluidS[idx]];
+        temp[fluidC[idx]] = amb + offset;
+        finalAirC += offset;
+      }
+      this.lastAirSum = finalAirC;
     }
     let storedJ = (finalAirC - initialAirC) * airCapacity;
     for (let n = 0; n < CAPACITIES.length; n++) storedJ += CAPACITIES[n] * (nodes[n] - before[n]);

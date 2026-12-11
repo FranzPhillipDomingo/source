@@ -11,6 +11,7 @@ import {
   type BenchmarkSolverState,
 } from './benchmark';
 import type { CFDMetrics } from './cfdSolver';
+import { RemoteGpuThermalClient } from './gpuThermalHub';
 import { createGpuThermalSolver } from './gpuThermalSolver';
 
 const SLICE_MS = 14;
@@ -20,37 +21,58 @@ const worker = self as unknown as DedicatedWorkerGlobalScope;
 const workerState: BenchmarkSolverState = {};
 let running = false;
 let gpuAttempted = false;
+let usingSharedHub = false;
 let reportedBackend: 'gpu' | 'cpu' | undefined;
+
+type WorkerInboundMessage = BenchmarkRequest | { kind: 'gpuDisabled' };
 
 function send(message: BenchmarkMessage) {
   worker.postMessage(message);
 }
 
 function reportBackend() {
+  if (usingSharedHub) return;
   const backend = workerState.gpu?.available ? 'gpu' : 'cpu';
   if (reportedBackend === backend) return;
   reportedBackend = backend;
   send({ kind: 'backend', backend });
 }
 
-worker.onmessage = async ({ data }: MessageEvent<BenchmarkRequest>) => {
+worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
+  if ('kind' in data && data.kind === 'gpuDisabled') {
+    workerState.gpu?.dispose();
+    workerState.gpu = undefined;
+    workerState.solver?.setGpuThermal(undefined);
+    return;
+  }
   if (running) return;
   running = true;
   try {
-    if (data.useGpu && !gpuAttempted) {
+    const request = data as BenchmarkRequest;
+    if (request.gpuPort) {
+      workerState.gpu?.dispose();
+      workerState.gpu = new RemoteGpuThermalClient(request.gpuPort);
+      usingSharedHub = true;
+      gpuAttempted = true;
+    } else if (request.useGpu && !gpuAttempted && !usingSharedHub) {
       gpuAttempted = true;
       workerState.gpu = await createGpuThermalSolver();
       reportBackend();
+    } else if (!request.useGpu && !usingSharedHub && workerState.gpu) {
+      workerState.gpu.dispose();
+      workerState.gpu = undefined;
     }
-    const steps = benchmarkWork(data, undefined, workerState);
-    const speed = data.speed ?? '4x';
+
+    const steps = benchmarkWork(request, undefined, workerState);
+    const speed = request.speed ?? '4x';
     const duty = BENCHMARK_SPEEDS[speed].workerDuty;
     let pending: BenchmarkProgress | undefined;
-    let sample: CFDMetrics | undefined;
+    let sample: CFDMetrics | CFDMetrics[] | undefined;
     let lastReport = -Infinity;
 
     while (true) {
       const started = performance.now();
+      const gpuWaitStart = workerState.gpu?.waitMs ?? 0;
       do {
         const step = steps.next(sample);
         sample = undefined;
@@ -77,9 +99,19 @@ worker.onmessage = async ({ data }: MessageEvent<BenchmarkRequest>) => {
         pending = undefined;
         lastReport = performance.now();
       }
-      const activeMs = performance.now() - started;
-      const pause = Math.max(MIN_PAUSE_MS, Math.ceil(activeMs * (1 / duty - 1)));
-      await new Promise<void>((resume) => setTimeout(resume, pause));
+      const wallMs = performance.now() - started;
+      const gpuWaitMs = Math.max(0, (workerState.gpu?.waitMs ?? 0) - gpuWaitStart);
+      const cpuMs = Math.max(0, wallMs - gpuWaitMs);
+      const targetPauseMs = cpuMs * (1 / duty - 1);
+      if (gpuWaitMs > 0) {
+        const remainingPause = Math.ceil(targetPauseMs - gpuWaitMs);
+        if (remainingPause > 0) {
+          await new Promise<void>((resume) => setTimeout(resume, remainingPause));
+        }
+      } else {
+        const pause = Math.max(MIN_PAUSE_MS, Math.ceil(targetPauseMs));
+        await new Promise<void>((resume) => setTimeout(resume, pause));
+      }
     }
   } catch (error) {
     send({ kind: 'error', message: error instanceof Error ? error.message : 'Benchmark stopped.' });

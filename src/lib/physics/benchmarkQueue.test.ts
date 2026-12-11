@@ -29,8 +29,9 @@ function fakeWorker() {
 
 const standardSeconds = totalBenchmarkSeconds(STANDARD_BENCHMARK_STAGES);
 
-function setup({ createWorker, logicalProcessors = 4, profiles = request.profiles, suiteId = 'standard', speed = request.speed, workerLimit, useGpu, onSafetyPause }: {
+function setup({ createWorker, createGpuWorker, logicalProcessors = 4, profiles = request.profiles, suiteId = 'standard', speed = request.speed, workerLimit, useGpu, onSafetyPause }: {
   createWorker?: () => ReturnType<typeof fakeWorker>;
+  createGpuWorker?: () => ReturnType<typeof fakeWorker>;
   logicalProcessors?: number;
   profiles?: string[];
   suiteId?: BenchmarkRequest['suiteId'];
@@ -53,6 +54,7 @@ function setup({ createWorker, logicalProcessors = 4, profiles = request.profile
       workers.push(worker);
       return worker;
     },
+    createGpuWorker,
     onProgress,
     onComplete,
     onFallback,
@@ -247,7 +249,7 @@ describe('benchmark workers', () => {
     expect(workers).toHaveLength(1);
   });
 
-  it('starts Instant Sustained profiles on the same CPU backend even with GPU enabled', () => {
+  it('enables GPU assist across all workers even for Instant Sustained profiles', () => {
     const { run, workers, assigned, onProgress } = setup({
       suiteId: 'sustained',
       speed: 'instant',
@@ -258,20 +260,70 @@ describe('benchmark workers', () => {
     vi.advanceTimersByTime(180);
     expect(assigned(0)).toEqual(['alpha4']);
     expect(assigned(1)).toEqual(['main']);
-    expect(workers.map((worker) => worker.postMessage.mock.lastCall?.[0].useGpu)).toEqual([false, false]);
+    expect(workers.map((worker) => worker.postMessage.mock.lastCall?.[0].useGpu)).toEqual([true, true]);
+    expect(onProgress.mock.lastCall?.[0].backend).toBe('starting');
+    run.cancel();
+  });
+
+  it('offloads all workers and reports when the GPU backend falls back across active workers', () => {
+    const { run, workers, onProgress, send } = setup({ useGpu: true });
+    run.start();
+    vi.advanceTimersByTime(200);
+    expect(workers.map((worker) => worker.postMessage.mock.lastCall?.[0].useGpu)).toEqual([true, true]);
+    send(0, { kind: 'backend', backend: 'gpu' });
+    send(1, { kind: 'backend', backend: 'gpu' });
+    expect(onProgress.mock.lastCall?.[0].backend).toBe('gpu');
+    send(0, { kind: 'backend', backend: 'cpu' });
+    expect(onProgress.mock.lastCall?.[0].backend).toBe('gpu');
+    send(1, { kind: 'backend', backend: 'cpu' });
     expect(onProgress.mock.lastCall?.[0].backend).toBe('cpu');
     run.cancel();
   });
 
-  it('offloads at most one worker and reports when the GPU backend falls back', () => {
-    const { run, workers, onProgress, send } = setup({ useGpu: true });
+  it('spawns one shared GPU hub, attaches unique slots to every worker, and notifies workers on hub failure', () => {
+    const gpuHubs: ReturnType<typeof fakeWorker>[] = [];
+    const { run, workers, onProgress, finish } = setup({
+      logicalProcessors: 8,
+      workerLimit: 3,
+      useGpu: true,
+      createGpuWorker: () => {
+        const hub = fakeWorker();
+        gpuHubs.push(hub);
+        return hub;
+      },
+    });
     run.start();
-    vi.advanceTimersByTime(200);
-    expect(workers.map((worker) => worker.postMessage.mock.lastCall?.[0].useGpu)).toEqual([true, false]);
-    send(0, { kind: 'backend', backend: 'gpu' });
+    vi.advanceTimersByTime(500);
+
+    expect(gpuHubs).toHaveLength(1);
+    expect(workers).toHaveLength(3);
+    const hub = gpuHubs[0];
+    const hubCalls = hub.postMessage.mock.calls.map(([msg]) => msg as unknown as { kind: string; maxSlots?: number; slotId?: number; port?: MessagePort });
+    expect(hubCalls[0]).toEqual({ kind: 'init', maxSlots: 3 });
+    const attachCalls = hubCalls.filter((c) => c.kind === 'attach');
+    expect(attachCalls).toHaveLength(3);
+    expect(new Set(attachCalls.map((c) => c.slotId)).size).toBe(3);
+
+    // Every worker receives a gpuPort on its first job.
+    for (const w of workers) {
+      expect(w.postMessage.mock.calls[0][0].gpuPort).toBeDefined();
+    }
+
+    // Hub reports GPU active.
+    hub.onmessage?.call(hub as unknown as Worker, { data: { kind: 'backend', backend: 'gpu' } } as MessageEvent);
     expect(onProgress.mock.lastCall?.[0].backend).toBe('gpu');
-    send(0, { kind: 'backend', backend: 'cpu' });
+
+    // Reusing a worker for a second job does not re-attach a new gpuPort.
+    finish(0);
+    expect(workers[0].postMessage.mock.calls[1][0].gpuPort).toBeUndefined();
+
+    // Hub failure notifies all active workers and falls back to CPU.
+    hub.onerror?.call(hub as unknown as Worker, { preventDefault() {} } as ErrorEvent);
     expect(onProgress.mock.lastCall?.[0].backend).toBe('cpu');
+    expect(hub.terminate).toHaveBeenCalledOnce();
+    for (const w of workers) {
+      expect(w.postMessage.mock.lastCall?.[0]).toEqual({ kind: 'gpuDisabled' });
+    }
     run.cancel();
   });
 

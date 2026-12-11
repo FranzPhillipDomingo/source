@@ -419,7 +419,7 @@
       {
         "NickName": "GPU Fans - RX 9070 GRE",
         "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/control",
-        "IsHidden": true,
+        "IsHidden": false,
         "Enable": false,
         "SelectedFanCurve": null,
         "SelectedOffset": 0,
