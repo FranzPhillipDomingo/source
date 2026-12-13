@@ -1,8 +1,7 @@
 {
-  "label": "2.6.0 - extreme (Tuned)",
-  "baseProfileId": "stable260Extreme",
+  "label": "2.6.5 - extreme RSC",
+  "baseProfileId": "stable110",
   "layout": "verticalAerodeck",
-  "category": "Test profiles",
   "fans": {
     "top": "lianLiB4StockSlim",
     "bottom": "arcticP12ProReverse",

@@ -2,7 +2,7 @@ const REFERENCE_ROOM_C = 25;
 const MAX_WARMING_C = 12;
 
 /**
- * Environmental temperature-shift factors (°C effective curve advance) for 2.6.0 - extreme.
+ * Environmental temperature-shift factors (°C effective curve advance) for 2.6.5 - extreme RSC.
  * Keeps 30 °C clean idle inside flat plateaus while pairing with even 50/50 RPM-linear curves
  * across all 5 controllable banks within real hardware ceilings (CPU <= 95 °C, GPU hotspot <= 110 °C,
  * GPU edge/VRAM <= 95 °C, SSD <= 70 °C, DIMM <= 85 °C).
