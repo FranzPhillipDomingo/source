@@ -385,6 +385,15 @@ function resolveEnvironmentCurveShift(
     : shift;
 }
 
+export function getEnvironmentCurveShift(
+  profile: Pick<ProfileDefinition, 'id' | 'baseProfileId' | 'radiatorDirection' | 'topDirection'> & Partial<Pick<ProfileDefinition, 'controls'>>,
+  curveName: string,
+  environment: CoolingEnvironment,
+): number {
+  const shiftCurve = resolveEnvironmentCurveShift(profile);
+  return shiftCurve ? shiftCurve(curveName, environment) : 0;
+}
+
 export function hasEnvironmentCompensation(profileId: ProfileId): boolean {
   const profile = runtimeProfiles.get(profileId);
   return Boolean(resolveEnvironmentCurveShift(profile ?? { id: profileId }));
@@ -686,8 +695,21 @@ export class FanControlRuntime {
 }
 
 export function getAdrenalinGpuCurve(profileId: ProfileId, baseProfileId?: ProfileId): CurvePoint[] {
-  const curveId = baseProfileId ?? runtimeProfiles.get(profileId)?.baseProfileId ?? profileId;
-  return (ADRENALIN_GPU_CURVE as Record<string, CurvePoint[] | undefined>)[curveId] ?? installedGpuCurve;
+  const visited = new Set<string>();
+  let currentId: ProfileId | undefined = baseProfileId ?? profileId;
+  for (let hop = 0; hop < 5 && currentId && !visited.has(currentId); hop++) {
+    visited.add(currentId);
+    const direct = (ADRENALIN_GPU_CURVE as Record<string, CurvePoint[] | undefined>)[currentId];
+    if (direct) return direct;
+    const def: ProfileDefinition | undefined =
+      runtimeProfiles.get(currentId) ?? (PROFILES as Record<string, ProfileDefinition | undefined>)[currentId];
+    currentId = def?.baseProfileId;
+  }
+  if (baseProfileId !== undefined) {
+    const directProfile = (ADRENALIN_GPU_CURVE as Record<string, CurvePoint[] | undefined>)[profileId];
+    if (directProfile) return directProfile;
+  }
+  return installedGpuCurve;
 }
 
 export function gpuCurveDuty(profileId: ProfileId, hotspotC: number, zeroRpm: boolean): number {

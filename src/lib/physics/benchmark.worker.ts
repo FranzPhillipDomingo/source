@@ -1,6 +1,12 @@
 /// <reference lib="webworker" />
 
 import {
+  runRpmSweepPoint,
+  type RpmSweepPoint,
+  type RpmSweepRequest,
+  type RpmSweepWorkerMessage,
+} from './autoTuneSweep';
+import {
   BENCHMARK_PROGRESS_MS,
   BENCHMARK_SPEEDS,
   benchmarkWork,
@@ -10,7 +16,7 @@ import {
   type BenchmarkRequest,
   type BenchmarkSolverState,
 } from './benchmark';
-import type { CFDMetrics } from './cfdSolver';
+import { B4CFDSolver, type CFDMetrics } from './cfdSolver';
 import { RemoteGpuThermalClient } from './gpuThermalHub';
 import { createGpuThermalSolver } from './gpuThermalSolver';
 
@@ -24,9 +30,9 @@ let gpuAttempted = false;
 let usingSharedHub = false;
 let reportedBackend: 'gpu' | 'cpu' | undefined;
 
-type WorkerInboundMessage = BenchmarkRequest | { kind: 'gpuDisabled' };
+type WorkerInboundMessage = BenchmarkRequest | RpmSweepRequest | { kind: 'gpuDisabled' };
 
-function send(message: BenchmarkMessage) {
+function send(message: BenchmarkMessage | RpmSweepWorkerMessage) {
   worker.postMessage(message);
 }
 
@@ -48,7 +54,7 @@ worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
   if (running) return;
   running = true;
   try {
-    const request = data as BenchmarkRequest;
+    const request = data as BenchmarkRequest | RpmSweepRequest;
     if (request.gpuPort) {
       workerState.gpu?.dispose();
       workerState.gpu = new RemoteGpuThermalClient(request.gpuPort);
@@ -63,8 +69,53 @@ worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
       workerState.gpu = undefined;
     }
 
-    const steps = benchmarkWork(request, undefined, workerState);
-    const speed = request.speed ?? '4x';
+    if ('kind' in request && request.kind === 'rpmSweep') {
+      const sweepReq = request;
+      const solver = workerState.solver ?? new B4CFDSolver(sweepReq.inputs, workerState.gpu);
+      if (workerState.solver) solver.setGpuThermal(workerState.gpu);
+      workerState.solver = solver;
+      const duty = BENCHMARK_SPEEDS[sweepReq.speed ?? '4x'].workerDuty;
+      const duties = sweepReq.bank === null ? [0] : sweepReq.duties;
+      const points: RpmSweepPoint[] = [];
+      for (let i = 0; i < duties.length; i++) {
+        const started = performance.now();
+        const gpuWaitStart = workerState.gpu?.waitMs ?? 0;
+        const point = await runRpmSweepPoint(
+          solver,
+          sweepReq.profile,
+          sweepReq.inputs,
+          sweepReq.workload,
+          sweepReq.bank,
+          duties[i],
+          sweepReq.baseDuties,
+          Boolean(workerState.gpu?.available),
+        );
+        if (gpuAttempted) reportBackend();
+        points.push(point);
+        send({
+          kind: 'rpmSweepProgress',
+          jobId: sweepReq.jobId,
+          completed: i + 1,
+          total: duties.length,
+          point,
+          nextDuty: duties[i + 1],
+        });
+        const wallMs = performance.now() - started;
+        const gpuWaitMs = Math.max(0, (workerState.gpu?.waitMs ?? 0) - gpuWaitStart);
+        const cpuMs = Math.max(0, wallMs - gpuWaitMs);
+        const targetPauseMs = cpuMs * (1 / duty - 1);
+        const pause = gpuWaitMs > 0 ? Math.ceil(targetPauseMs - gpuWaitMs) : Math.max(MIN_PAUSE_MS, Math.ceil(targetPauseMs));
+        if (pause > 0 && i < duties.length - 1) {
+          await new Promise<void>((resume) => setTimeout(resume, pause));
+        }
+      }
+      send({ kind: 'rpmSweepResult', jobId: sweepReq.jobId, bank: sweepReq.bank, workload: sweepReq.workload, points });
+      return;
+    }
+
+    const benchReq = request as BenchmarkRequest;
+    const steps = benchmarkWork(benchReq, undefined, workerState);
+    const speed = benchReq.speed ?? '4x';
     const duty = BENCHMARK_SPEEDS[speed].workerDuty;
     let pending: BenchmarkProgress | undefined;
     let sample: CFDMetrics | CFDMetrics[] | undefined;

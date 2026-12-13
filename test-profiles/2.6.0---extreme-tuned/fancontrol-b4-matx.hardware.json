@@ -1,0 +1,11 @@
+{
+  "label": "2.6.0 - extreme (Tuned)",
+  "baseProfileId": "stable260Extreme",
+  "layout": "verticalAerodeck",
+  "category": "Test profiles",
+  "fans": {
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

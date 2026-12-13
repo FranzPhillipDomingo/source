@@ -96,7 +96,7 @@ export function cloneProfileAsDraft(source: ProfileDefinition): ProfileDefinitio
   return {
     ...structuredClone(source),
     id: DRAFT_PROFILE_ID,
-    baseProfileId: source.baseProfileId ?? source.id,
+    baseProfileId: source.id !== DRAFT_PROFILE_ID ? source.id : source.baseProfileId,
   };
 }
 

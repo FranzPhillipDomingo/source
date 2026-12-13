@@ -1,4 +1,4 @@
-import type { ProfileId } from '@/lib/fanProfiles';
+import type { ProfileDefinition, ProfileId } from '@/lib/fanProfiles';
 import {
   BENCHMARK_PROGRESS_MS,
   BENCHMARK_SUITES,
@@ -135,7 +135,7 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
 }) {
   const profiles = [...new Set(request.profiles)];
   const definitions = new Map(request.customProfiles?.map((profile) => [profile.id, profile]));
-  const stages = BENCHMARK_SUITES[request.suiteId ?? 'full'].stages;
+  const stages = request.stagesOverride ?? BENCHMARK_SUITES[request.suiteId ?? 'full'].stages;
   const stageDurations = stages.map(simulatedStageSeconds);
   const stageOffsets = [0];
   for (const duration of stageDurations) stageOffsets.push(stageOffsets.at(-1)! + duration);
@@ -381,13 +381,23 @@ export function createBenchmarkRun({ request, logicalProcessors, workerLimit, cr
     });
 
     const definition = definitions.get(job.profileId);
+    const jobProfiles: ProfileDefinition[] = [];
+    if (definition) {
+      const seenIds = new Set<string>();
+      let curr: ProfileDefinition | undefined = definition;
+      for (let hop = 0; hop < 5 && curr && !seenIds.has(curr.id); hop++) {
+        seenIds.add(curr.id);
+        jobProfiles.push(curr);
+        curr = curr.baseProfileId ? definitions.get(curr.baseProfileId) : undefined;
+      }
+    }
     const gpuPort = pendingPorts.get(worker);
     if (gpuPort) pendingPorts.delete(worker);
     const payload: BenchmarkRequest = {
       ...request,
       speed,
       profiles: [job.profileId],
-      customProfiles: definition ? [definition] : undefined,
+      customProfiles: jobProfiles.length > 0 ? jobProfiles : undefined,
       useGpu: gpuRequested && backend !== 'cpu',
       ...(gpuPort ? { gpuPort } : {}),
       ...(job.isSlice ? { stageRange: [job.stageStart, job.stageEnd] as const } : {}),

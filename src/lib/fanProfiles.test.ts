@@ -311,12 +311,13 @@ describe('FanControl curves and runtime logic', () => {
     expect(ids).toEqual(expect.arrayContaining([
       'stable', 'stableLite', 'stable1001', 'stable1002', 'stable110', 'stable202Gen2Opt',
       'stable210Aerodeck', 'stable210LiteAerodeck', 'stable220Gen2Opt', 'stable230Extreme',
-      'beta3', 'beta2', 'profileAlpha', 'alpha4', 'alpha3',
+      'stable260Extreme', 'beta3', 'beta2', 'profileAlpha', 'alpha4', 'alpha3',
     ]));
     for (const id of ids) expect(PROFILES[id]).toBeDefined();
     expect(hasEnvironmentCompensation('stable210Aerodeck')).toBe(true);
     expect(hasEnvironmentCompensation('stable220Gen2Opt')).toBe(true);
     expect(hasEnvironmentCompensation('stable230Extreme')).toBe(true);
+    expect(hasEnvironmentCompensation('stable260Extreme')).toBe(true);
     expect(hasEnvironmentCompensation('beta3')).toBe(true);
   });
 });

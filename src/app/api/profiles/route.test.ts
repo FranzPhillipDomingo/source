@@ -779,6 +779,39 @@ describe('GET /api/profiles', () => {
     expect(new FanControlRuntime().step(profile, { ...idle, dimm1: 81 }, 1, true).top).toBe(100);
   });
 
+  it('loads 2.6.0 - extreme as stable260Extreme under Latest (v2.6.0) with extreme260CurveShift compensation', async () => {
+    const { profiles, profileSources } = (await (await GET()).json()) as {
+      profiles: ProfileDefinition[];
+      profileSources: Array<{ id: string; relPath: string }>;
+    };
+    expect(profileSources.find((source) => source.id === 'stable260Extreme')?.relPath)
+      .toBe('stable/2.6.0-extreme/fancontrol-b4-matx.json');
+    expect(profiles.some((candidate) => candidate.id === 'custom:test-profiles/2.6.0---extreme/fancontrol-b4-matx.json'))
+      .toBe(false);
+    expect(profiles.some((candidate) => candidate.id === 'custom:test-profiles/2.6.0-extreme/fancontrol-b4-matx.json'))
+      .toBe(false);
+
+    const profile = profiles.find((candidate) => candidate.id === 'stable260Extreme')!;
+    expect(profile).toBeDefined();
+    expect(profile.label).toBe('2.6.0 - extreme');
+    expect(profileCategory(profile)).toBe('Stable releases');
+    expect(getBenchmarkProfileCategory(profile, [2, 6, 0])).toBe('Latest (v2.6.0)');
+    expect(profile.baseProfileId).toBe('stable110');
+    expect(profile.caseLayout).toBe('verticalAerodeck');
+    expect(profile.curves).toHaveLength(52);
+    expect(hasEnvironmentCompensation(profile.id)).toBe(true);
+
+    const idle = { cpu: 55, edge: 35, hotspot: 40, vram: 40, ssd: 35, dimm1: 35, dimm3: 35 };
+    expect(new FanControlRuntime().step(profile, idle, 1, true, { ambientC: 30, dustBuildup: 0 }))
+      .toEqual({ radiator: 20, top: 10, bottom: 5, aerodeck: 8, pump: 0 });
+
+    const load = { ...idle, cpu: 76, hotspot: 89 };
+    const clean = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 25, dustBuildup: 0 });
+    const warmDusty = new FanControlRuntime().step(profile, load, 1, true, { ambientC: 30, dustBuildup: 0.5 });
+    expect(warmDusty.radiator).toBeGreaterThan(clean.radiator);
+    expect(warmDusty.aerodeck).toBeGreaterThan(clean.aerodeck!);
+  });
+
   it('loads 2.5.0 - extreme under Test profiles with 50/50 RPM-split 100% curves and extreme250CurveShift compensation', async () => {
     const { profiles, profileSources } = (await (await GET()).json()) as {
       profiles: ProfileDefinition[];

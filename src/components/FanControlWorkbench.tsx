@@ -11,6 +11,7 @@ import { ManualFanControlCard, ViewportFanQuickControl } from '@/components/Manu
 import { ProfileTunerPanel } from '@/components/ProfileTunerPanel';
 import { ProfileComparison } from '@/components/ProfileComparison';
 import { BenchmarkDialog, type BenchmarkDialogHandle } from '@/components/BenchmarkDialog';
+import { AutoTuneDialog, type AutoTuneDialogHandle } from '@/components/AutoTuneDialog';
 import { FdsLeaderboard, FdsStandingStrip } from '@/components/FdsLeaderboard';
 import { getProbeLocations, ComponentHeatLegend, TemperatureLegend, TemperatureProbe } from '@/components/TemperatureProbe';
 import { ThermalHistoryChart, type ThermalSample } from '@/components/ThermalHistoryChart';
@@ -33,7 +34,7 @@ import {
 } from '@/lib/caseGeometry';
 import type { BottomFanMod, FanDirection, FanHardwareOverrides, RadiatorDirection } from '@/lib/fanHardware';
 import { getAllProfiles, getProfile, registerProfiles, type ControlKey, ProfileDefinition, ProfileId } from '@/lib/fanProfiles';
-import { DRAFT_PROFILE_ID } from '@/lib/profileEditor';
+import { cloneProfileAsDraft, DRAFT_PROFILE_ID } from '@/lib/profileEditor';
 import { extractAirSlice, gridBoundsForLayout, slicePositionMm, SliceAxis, SliceMetric, SliceTextureData } from '@/lib/physics/airflowField';
 import { coolingPerformance } from '@/lib/physics/coolingComparison';
 import { FIELD_SCALES, scaleCss } from '@/lib/physics/fieldColors';
@@ -172,12 +173,15 @@ export function FanControlWorkbench() {
 
   const [paused, setPaused] = useState(false);
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
+  const [autoTuneOpen, setAutoTuneOpen] = useState(false);
+  const [tunerSaveTrigger, setTunerSaveTrigger] = useState(0);
   const [mainView, setMainView] = useState<'workbench' | 'leaderboard'>('workbench');
   const [expandedLeaderboardProfileId, setExpandedLeaderboardProfileId] = useState<ProfileId | null>(null);
   const [historyEntries, setHistoryEntries] = useState<BenchmarkHistorySummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
   const benchmarkDialogRef = useRef<BenchmarkDialogHandle>(null);
+  const autoTuneDialogRef = useRef<AutoTuneDialogHandle>(null);
   const [sidebarTab, setSidebarTab] = useState<'live' | 'profile' | 'tuning' | 'inspect'>('live');
   const [manualFans, setManualFans] = useState<ManualFanOverrides>({});
   const [selectedRotorId, setSelectedRotorId] = useState<string | null>(null);
@@ -249,7 +253,7 @@ export function FanControlWorkbench() {
     [effectiveProfileId, ambientC, cpuWatts, gpuWatts, gpuZeroRpm, uncertainties, faults],
   );
 
-  const simulationSuspended = benchmarkOpen || mainView === 'leaderboard';
+  const simulationSuspended = benchmarkOpen || autoTuneOpen || mainView === 'leaderboard';
   const { frame, error, remainingSec, reset, singleStep, toggleFastForward } = useCaseSimulation(
     inputs, vsMode ? profileIdB : null, paused, activeProfiles, profileVersion, simulationSuspended, profileId,
   );
@@ -588,6 +592,31 @@ export function FanControlWorkbench() {
             historyError={historyError}
             onRefreshHistory={fetchHistory}
             onOpenLeaderboard={() => setView('leaderboard')}
+          />
+          <AutoTuneDialog
+            ref={autoTuneDialogRef}
+            inputs={benchmarkInputs}
+            profiles={activeProfiles}
+            activeProfileId={effectiveProfileId}
+            onOpenChange={setAutoTuneOpen}
+            onApplyDraft={(tuned, options) => {
+              const sourceId =
+                options?.sourceProfileId &&
+                options.sourceProfileId !== DRAFT_PROFILE_ID &&
+                detectedProfiles.some((p) => p.id === options.sourceProfileId)
+                  ? options.sourceProfileId
+                  : undefined;
+              if (sourceId && sourceId !== profileId) {
+                setProfileId(sourceId);
+              }
+              const draft = cloneProfileAsDraft(tuned);
+              draft.baseProfileId = sourceId ?? (tuned.baseProfileId ?? profileId);
+              handleChangeDraft(draft);
+              if (!options?.silent) {
+                setSidebarTab('profile');
+                if (options?.openSave) setTunerSaveTrigger((n) => n + 1);
+              }
+            }}
           />
           {mainView === 'workbench' && (
             <>
@@ -1204,6 +1233,8 @@ export function FanControlWorkbench() {
             metrics={metrics}
             sourceRelPath={profileSources.find((s) => s.id === profileId)?.relPath}
             focusControl={tunerFocusControl}
+            onOpenAutoTune={() => autoTuneDialogRef.current?.openAutoTune(effectiveProfileId)}
+            openSaveTrigger={tunerSaveTrigger}
             onSaved={async ({ profile }) => {
               registerProfiles([profile]);
               await refreshProfiles();

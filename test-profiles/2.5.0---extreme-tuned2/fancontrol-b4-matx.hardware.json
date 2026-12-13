@@ -1,0 +1,11 @@
+{
+  "label": "2.5.0 - extreme (Tuned2)",
+  "baseProfileId": "custom:test-profiles/2.5.0---extreme-tuned1/fancontrol-b4-matx.json",
+  "layout": "verticalAerodeck",
+  "category": "Test profiles",
+  "fans": {
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

@@ -1,6 +1,6 @@
 import { clamp } from '@/lib/caseGeometry';
 import { ratedFanRpm } from '@/lib/fanHardware';
-import { getProfile, registerProfiles, type ProfileDefinition, type ProfileId } from '@/lib/fanProfiles';
+import { CONTROL_KEYS, getProfile, registerProfiles, type ControlKey, type ProfileDefinition, type ProfileId } from '@/lib/fanProfiles';
 import {
   B4CFDSolver,
   WORKLOAD_PRESETS,
@@ -260,6 +260,7 @@ export interface BenchmarkReading {
   cpuTailC: number;
   hotspotTailC: number;
   coolantTailC: number;
+  bankDutyMean?: Partial<Record<ControlKey, number>>;
   issues: CoolingIssue[];
 }
 
@@ -363,6 +364,7 @@ export interface BenchmarkRequest {
   useGpu?: boolean;
   gpuPort?: MessagePort;
   stageRange?: readonly [start: number, end: number];
+  stagesOverride?: readonly BenchmarkStage[];
 }
 
 export interface BenchmarkSolverState {
@@ -658,6 +660,7 @@ function newReading(metrics: CFDMetrics): BenchmarkReading {
     cpuTailC: 0,
     hotspotTailC: 0,
     coolantTailC: 0,
+    bankDutyMean: {},
     issues: [],
   };
 }
@@ -665,7 +668,7 @@ function newReading(metrics: CFDMetrics): BenchmarkReading {
 // Yield between ticks so the worker can pace CPU usage independently of the physics.
 export function* benchmarkSteps(
   request: BenchmarkRequest,
-  stages: readonly BenchmarkStage[] = request.suiteId ? BENCHMARK_SUITES[request.suiteId].stages : BENCHMARK_SUITES.full.stages,
+  stages: readonly BenchmarkStage[] = request.stagesOverride ?? (request.suiteId ? BENCHMARK_SUITES[request.suiteId].stages : BENCHMARK_SUITES.full.stages),
   workerState?: BenchmarkSolverState,
 ): Generator<BenchmarkProgress | undefined, BenchmarkResult[]> {
   return yield* runBenchmarkGenerator(request, stages, workerState, false) as Generator<
@@ -675,8 +678,8 @@ export function* benchmarkSteps(
 }
 
 function* runBenchmarkGenerator(
-  { inputs, profiles, customProfiles, suiteId, stageRange }: BenchmarkRequest,
-  stages: readonly BenchmarkStage[] = suiteId ? BENCHMARK_SUITES[suiteId].stages : BENCHMARK_SUITES.full.stages,
+  { inputs, profiles, customProfiles, suiteId, stageRange, stagesOverride }: BenchmarkRequest,
+  stages: readonly BenchmarkStage[] = stagesOverride ?? (suiteId ? BENCHMARK_SUITES[suiteId].stages : BENCHMARK_SUITES.full.stages),
   workerState?: BenchmarkSolverState,
   yieldTicks = false,
 ): Generator<BenchmarkProgress | BenchmarkTickWork | undefined, BenchmarkResult[], CFDMetrics | CFDMetrics[] | undefined> {
@@ -859,6 +862,11 @@ function* runBenchmarkGenerator(
         reading.caseShellPeakC = Math.max(reading.caseShellPeakC ?? diag.caseShellTempC, diag.caseShellTempC);
         reading.caseAirPeakC = Math.max(reading.caseAirPeakC ?? diag.meanAirTempC, diag.meanAirTempC);
         reading.psuPeakC = Math.max(reading.psuPeakC ?? diag.psuC, diag.psuC);
+        if (!reading.bankDutyMean) reading.bankDutyMean = {};
+        for (const bank of CONTROL_KEYS) {
+          const duty = sample.duties[bank];
+          if (duty !== undefined) reading.bankDutyMean[bank] = (reading.bankDutyMean[bank] ?? 0) + duty * weight;
+        }
       };
 
       for (let tick = 0; tick < tickCount; ) {
@@ -1134,7 +1142,7 @@ export interface BenchmarkTickWork {
 
 export function* benchmarkWork(
   request: BenchmarkRequest,
-  stages?: readonly BenchmarkStage[],
+  stages: readonly BenchmarkStage[] = request.stagesOverride ?? (request.suiteId ? BENCHMARK_SUITES[request.suiteId].stages : BENCHMARK_SUITES.full.stages),
   workerState?: BenchmarkSolverState,
 ): Generator<BenchmarkProgress | BenchmarkTickWork | undefined, BenchmarkResult[], CFDMetrics | CFDMetrics[] | undefined> {
   return yield* runBenchmarkGenerator(request, stages, workerState, true);

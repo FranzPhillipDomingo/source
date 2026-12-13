@@ -147,6 +147,8 @@ export function ProfileTunerPanel({
   sourceRelPath,
   focusControl,
   onSaved,
+  onOpenAutoTune,
+  openSaveTrigger,
 }: {
   baseProfile: ProfileDefinition;
   draftProfile: ProfileDefinition | null;
@@ -156,6 +158,8 @@ export function ProfileTunerPanel({
   sourceRelPath?: string;
   focusControl?: ControlKey | null;
   onSaved: (saved: { profile: ProfileDefinition; relPath: string }) => void;
+  onOpenAutoTune?: () => void;
+  openSaveTrigger?: number;
 }) {
   const active = draftProfile ?? baseProfile;
   const isDirty = Boolean(draftProfile);
@@ -176,6 +180,10 @@ export function ProfileTunerPanel({
   const [overwrite, setOverwrite] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (openSaveTrigger && openSaveTrigger > 0) setSaveOpen(true);
+  }, [openSaveTrigger]);
 
   useEffect(() => {
     if (focusControl && active.controls[focusControl]) {
@@ -275,6 +283,11 @@ export function ProfileTunerPanel({
           {isDirty && <span className="wb-unsaved-badge">Unsaved edits</span>}
         </div>
         <div className="wb-tuner-actions">
+          {onOpenAutoTune && (
+            <button type="button" className="wb-btn" onClick={onOpenAutoTune}>
+              Auto-Tune…
+            </button>
+          )}
           <button
             type="button"
             className="wb-btn wb-primary"
