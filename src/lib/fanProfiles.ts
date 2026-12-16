@@ -6,6 +6,7 @@ import { aerodeck200LiteCurveShift } from '../../stable/2.0.0-lite-aerodeck/envi
 import { aerodeck202LiteCurveShift } from '../../stable/2.0.2-lite-aerodeck/environment.mjs';
 import { gen225OptCurveShift } from '../../test-profiles/2.2.5-gen2-opt/environment.mjs';
 import { extreme250CurveShift } from '../../test-profiles/2.5.0-extreme/environment.mjs';
+import { extreme275CurveShift } from '../../test-profiles/2.7.5-extreme/environment.mjs';
 import { FanControl as basicConfig } from '../../profile-basic.json';
 import { FanControl as averageConfig } from '../../profile-average.json';
 import { FanControl as amateurConfig } from '../../profile-amateur.json';
@@ -293,6 +294,7 @@ const ENVIRONMENT_CURVE_SHIFTS = new Map<ProfileId, EnvironmentCurveShift>([
   ['custom:test-profiles/2.2.5-gen2-opt/fancontrol-b4-matx.json', gen225OptCurveShift],
   ['custom:test-profiles/2.5.0-extreme/fancontrol-b4-matx.json', extreme250CurveShift],
   ['custom:test-profiles/2.5.0-extreme/fancontrol-b4-matx-cooling.json', extreme250CurveShift],
+  ['custom:test-profiles/2.7.5-extreme/fancontrol-b4-matx-max-cooling.json', extreme275CurveShift],
   ['custom:test-profiles/2.0.2-lite-aerodeck-rad-exhaust/fancontrol-b4-matx.json', makeDirectionalShift(aerodeck202LiteCurveShift, 'exhaust')],
   ['custom:test-profiles/2.0.2-aerodeck-rad-exhaust-top-intake/fancontrol-b4-matx.json', makeDirectionalShift(aerodeck202LiteCurveShift, 'exhaust', 'intake')],
   ['custom:test-profiles/2.0.2-lite-aerodeck-rad-exhaust-top-intake/fancontrol-b4-matx.json', makeDirectionalShift(aerodeck202LiteCurveShift, 'exhaust', 'intake')],

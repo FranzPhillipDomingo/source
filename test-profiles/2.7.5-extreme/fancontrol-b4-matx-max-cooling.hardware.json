@@ -1,0 +1,11 @@
+{
+  "label": "2.7.5 - extreme max cooling",
+  "baseProfileId": "stable270Extreme",
+  "layout": "verticalAerodeck",
+  "category": "Test profiles",
+  "fans": {
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

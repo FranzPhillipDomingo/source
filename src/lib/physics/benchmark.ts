@@ -23,6 +23,12 @@ import {
 import { TICK_SECONDS } from './simulationRun';
 import type { GpuThermalBackend } from './gpuThermalSolver';
 import { MAX_MULTI_TICKS } from './gpuThermalSolver';
+import {
+  appendSeriesSample,
+  createSeriesCollector,
+  finalizeSeries,
+  type BenchmarkStageSeries,
+} from './benchmarkSeries';
 
 export type BenchmarkStageCategory =
   | 'baseline'
@@ -261,6 +267,8 @@ export interface BenchmarkReading {
   hotspotTailC: number;
   coolantTailC: number;
   bankDutyMean?: Partial<Record<ControlKey, number>>;
+  /** Downsampled stage telemetry time series; absent in reports saved before this field existed. */
+  series?: BenchmarkStageSeries;
   issues: CoolingIssue[];
 }
 
@@ -782,6 +790,7 @@ function* runBenchmarkGenerator(
 
       let previous = solver.getMetrics();
       const reading = newReading(previous);
+      const rawSeries = createSeriesCollector();
       const issueMap = new Map<string, CoolingIssue>();
       const previousDirection = { radiator: 0, top: 0, bottom: 0, aerodeck: 0, gpu: 0 };
       const rpmTravel = { ...previousDirection };
@@ -812,10 +821,12 @@ function* runBenchmarkGenerator(
       });
       yield makeProgress(0);
 
-      const recordSampleMetrics = (sample: CFDMetrics, dt: number, weight: number) => {
+      const recordSampleMetrics = (sample: CFDMetrics, dt: number, weight: number, t: number) => {
         const performance = coolingPerformance(sample, stageAmbientC, baseSettings.faults);
         const diag = sample.diagnostics;
         const { cpu, hotspot, edge, vram, ssd, dimm1, dimm3 } = sample.physicalTemps;
+
+        appendSeriesSample(rawSeries, sample, performance, t);
 
         reading.subScores.thermal += performance.subScores.thermal * weight;
         reading.subScores.heatSoak += performance.subScores.heatSoak * weight;
@@ -905,7 +916,7 @@ function* runBenchmarkGenerator(
             const sample = samples[b];
             const weight = bDt / effectiveDuration;
 
-            recordSampleMetrics(sample, bDt, weight);
+            recordSampleMetrics(sample, bDt, weight, bEndSec);
 
             for (const bank of TRACKED_JITTER_BANKS) {
               if (injectedStalls[bank] || (tick + b === 0 && lastStageStalls[bank])) continue;
@@ -957,7 +968,7 @@ function* runBenchmarkGenerator(
           const sample = solver.step(stepInputs, dt, { fluidSubsteps: 4 });
           const weight = dt / effectiveDuration;
 
-          recordSampleMetrics(sample, dt, weight);
+          recordSampleMetrics(sample, dt, weight, endSec);
 
           for (const bank of TRACKED_JITTER_BANKS) {
             if (injectedStalls[bank] || (tick === 0 && lastStageStalls[bank])) continue;
@@ -1020,7 +1031,7 @@ function* runBenchmarkGenerator(
               }
             : solver.stepThermalMacro(baseSettings, chunkDt, 2);
           const sample = (Array.isArray(macroYielded) ? macroYielded[0] : macroYielded)!;
-          recordSampleMetrics(sample, chunkDt, chunkDt / effectiveDuration);
+          recordSampleMetrics(sample, chunkDt, chunkDt / effectiveDuration, sampleEnd + (c + 1) * chunkDt);
           previous = sample;
         }
         reading.cpuTailC = previous.physicalTemps.cpu;
@@ -1097,6 +1108,8 @@ function* runBenchmarkGenerator(
           detail: 'Chassis fans ramped during or shortly after a 3 s CPU burst.',
         });
       }
+      const series = finalizeSeries(rawSeries);
+      if (series) reading.series = series;
       reading.issues = [...issueMap.values()];
       readings.push(reading);
       elapsedBeforeStage += stage.seconds;

@@ -120,7 +120,7 @@ export interface BenchmarkHistoryReport {
         subScores: BenchmarkResult['readings'][number]['subScores'];
       };
       detectedFlawsAndRisks: BenchmarkHistoryFlaw[];
-      telemetry: Omit<BenchmarkResult['readings'][number], 'score' | 'subScores'>;
+      telemetry: Omit<BenchmarkResult['readings'][number], 'score' | 'subScores' | 'series'>;
     }>;
   }>;
   profileDefinitions: Record<ProfileId, BenchmarkHistoryProfileConfig>;
@@ -1050,7 +1050,7 @@ export function buildBenchmarkReport({
       },
       detectedFlawsAndRisks: formatFlaws(metrics.badFindings),
       diagnosticMetrics: metrics,
-      stages: readings.map(({ score, subScores: stageSubScores, ...telemetry }, index) => {
+      stages: readings.map(({ score, subScores: stageSubScores, series: _series, ...telemetry }, index) => {
         const stage = stages[index];
         return {
           stageNumber: index + 1,

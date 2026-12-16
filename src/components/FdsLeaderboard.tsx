@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   buildHistoryLeaderboard,
   buildLeaderboardCategoryChampions,
@@ -10,9 +10,11 @@ import {
   isHistoryLeaderboardEntry,
   type BenchmarkHistoryLeaderboardRow,
   type BenchmarkHistoryProfileStats,
+  type BenchmarkHistoryReport,
   type BenchmarkHistorySummary,
   type LeaderboardAchievement,
 } from '@/lib/benchmarkHistory';
+import { BenchmarkReportView } from './BenchmarkReportView';
 import type { CurvePoint, ProfileId } from '@/lib/fanProfiles';
 import { COOLING_COOLANT_LIMIT_C, COOLING_TARGETS, type ScoreGrade } from '@/lib/physics/coolingComparison';
 import {
@@ -751,6 +753,13 @@ function ThermalMetricRow({
   );
 }
 
+type InlineReportState =
+  | { status: 'loading' }
+  | { status: 'ready'; report: BenchmarkHistoryReport }
+  | { status: 'error'; message: string };
+
+const INLINE_REPORT_CACHE_LIMIT = 6;
+
 export function FdsLeaderboard({
   entries,
   variant = 'page',
@@ -762,7 +771,6 @@ export function FdsLeaderboard({
   initialExpandedProfileId = null,
   onSelectProfile,
   onCompareProfile,
-  onOpenReport,
   onRunFdsBenchmark,
   onRefresh,
 }: {
@@ -778,7 +786,6 @@ export function FdsLeaderboard({
   initialExpandedProfileId?: ProfileId | null;
   onSelectProfile?: (profileId: ProfileId) => void;
   onCompareProfile?: (profileId: ProfileId) => void;
-  onOpenReport?: (reportId: string) => void;
   onRunFdsBenchmark?: () => void;
   onRefresh?: () => void;
 }) {
@@ -797,6 +804,61 @@ export function FdsLeaderboard({
   const [expandedIds, setExpandedIds] = useState<Set<ProfileId>>(() =>
     initialExpandedProfileId ? new Set([initialExpandedProfileId]) : new Set(),
   );
+  const [inlineReports, setInlineReports] = useState<Record<string, InlineReportState>>({});
+  const [rowReportId, setRowReportId] = useState<Partial<Record<ProfileId, string>>>({});
+  const inlineReportCacheRef = useRef<Map<string, InlineReportState>>(new Map());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const syncInlineReports = useCallback(() => {
+    if (mountedRef.current) setInlineReports(Object.fromEntries(inlineReportCacheRef.current));
+  }, []);
+
+  const loadInlineReport = useCallback((reportId: string, force = false) => {
+    if (!reportId) return;
+    if (!force && inlineReportCacheRef.current.has(reportId)) return;
+    inlineReportCacheRef.current.set(reportId, { status: 'loading' });
+    syncInlineReports();
+    fetch(`/api/benchmark-history?id=${encodeURIComponent(reportId)}`)
+      .then(async (res) => {
+        if (!res.ok) {
+          let message = 'Could not load saved benchmark report.';
+          try {
+            const payload = (await res.json()) as { error?: string };
+            if (payload?.error) message = payload.error;
+          } catch {
+            // Keep the default message when the error body is not JSON.
+          }
+          throw new Error(message);
+        }
+        const payload = (await res.json()) as { entry?: BenchmarkHistoryReport };
+        if (!payload?.entry) throw new Error('Saved benchmark report is invalid.');
+        return payload.entry;
+      })
+      .then((report) => {
+        inlineReportCacheRef.current.delete(reportId);
+        inlineReportCacheRef.current.set(reportId, { status: 'ready', report });
+        while (inlineReportCacheRef.current.size > INLINE_REPORT_CACHE_LIMIT) {
+          const oldest = inlineReportCacheRef.current.keys().next().value as string | undefined;
+          if (oldest === undefined || oldest === reportId) break;
+          inlineReportCacheRef.current.delete(oldest);
+        }
+        syncInlineReports();
+      })
+      .catch((err) => {
+        inlineReportCacheRef.current.set(reportId, {
+          status: 'error',
+          message: err instanceof Error ? err.message : 'Could not load saved benchmark report.',
+        });
+        syncInlineReports();
+      });
+  }, [syncInlineReports]);
 
   useEffect(() => {
     const valid = new Set(rows.map((r) => r.profileId));
@@ -830,6 +892,21 @@ export function FdsLeaderboard({
       el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }, [initialExpandedProfileId, variant]);
+
+  useEffect(() => {
+    if (!initialExpandedProfileId) return;
+    const row = rows.find((r) => r.profileId === initialExpandedProfileId);
+    if (row?.bestReportId) loadInlineReport(row.bestReportId);
+  }, [initialExpandedProfileId, rows, loadInlineReport]);
+
+  // Loads inline reports for any expanded row whose report was not loaded yet (including after cache eviction).
+  useEffect(() => {
+    for (const profileId of expandedIds) {
+      const row = rows.find((r) => r.profileId === profileId);
+      const reportId = rowReportId[profileId] ?? row?.bestReportId;
+      if (reportId && !inlineReportCacheRef.current.has(reportId)) loadInlineReport(reportId);
+    }
+  }, [expandedIds, rowReportId, rows, loadInlineReport]);
 
   const hasGamingTemps = useMemo(
     () => rows.some((r) => Boolean(r.bestStats?.gamingTemps)),
@@ -897,11 +974,34 @@ export function FdsLeaderboard({
   }, [rows, searchQuery, filterMode, sortBy]);
 
   const toggleExpand = (profileId: ProfileId) => {
+    const willExpand = !expandedIds.has(profileId);
     setExpandedIds((prev) => {
       const next = new Set(prev);
       if (next.has(profileId)) next.delete(profileId);
       else next.add(profileId);
       return next;
+    });
+    if (willExpand) {
+      const row = rows.find((r) => r.profileId === profileId);
+      const reportId = rowReportId[profileId] ?? row?.bestReportId;
+      if (reportId) loadInlineReport(reportId);
+    }
+  };
+
+  const openInlineReport = (profileId: ProfileId, reportId: string | undefined) => {
+    setFilterMode('all');
+    setSearchQuery('');
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      next.add(profileId);
+      return next;
+    });
+    if (reportId) {
+      setRowReportId((prev) => ({ ...prev, [profileId]: reportId }));
+      loadInlineReport(reportId);
+    }
+    requestAnimationFrame(() => {
+      rowRefs.current.get(profileId)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
   };
 
@@ -1028,11 +1128,11 @@ export function FdsLeaderboard({
                       Load in 3D
                     </button>
                   )}
-                  {onOpenReport && champions.overall.bestReportId && (
+                  {champions.overall.bestReportId && (
                     <button
                       type="button"
                       className="wb-btn"
-                      onClick={() => onOpenReport(champions.overall!.bestReportId!)}
+                      onClick={() => openInlineReport(champions.overall!.profileId, champions.overall!.bestReportId)}
                     >
                       <HistoryIcon size={13} />
                       <span>Inspect Report</span>
@@ -1276,6 +1376,8 @@ export function FdsLeaderboard({
                 const fourthVal = showGaming ? stats!.gamingTemps!.vramPeakC : stats?.peakTemps.coolant;
                 const fourthTarget = showGaming ? TARGET_BY_SENSOR.vram : TARGET_BY_SENSOR.coolant;
 
+                const activeReportId = rowReportId[row.profileId] ?? row.bestReportId;
+                const inlineReportState = activeReportId ? inlineReports[activeReportId] : undefined;
                 const isCompared = comparedIds.includes(row.profileId);
                 const hw = row.bestHardware;
                 const bestSuite = row.bestOverallSuite;
@@ -1647,10 +1749,10 @@ export function FdsLeaderboard({
                                     <span>Compare in 3D</span>
                                   </button>
                                 )}
-                                {onOpenReport && row.bestReportId && (
-                                  <button type="button" className="wb-btn" onClick={() => onOpenReport(row.bestReportId!)}>
+                                {row.bestReportId && (
+                                  <button type="button" className="wb-btn" onClick={() => openInlineReport(row.profileId, row.bestReportId)}>
                                     <HistoryIcon size={13} />
-                                    <span>Open Saved Report</span>
+                                    <span>Open Full Report</span>
                                   </button>
                                 )}
                               </div>
@@ -1676,11 +1778,11 @@ export function FdsLeaderboard({
                                     </time>
                                   </span>
                                 </div>
-                                {onOpenReport && row.bestOverallSuite.reportId && (
+                                {row.bestOverallSuite.reportId && (
                                   <button
                                     type="button"
                                     className="wb-btn"
-                                    onClick={() => onOpenReport(row.bestOverallSuite!.reportId!)}
+                                    onClick={() => openInlineReport(row.profileId, row.bestOverallSuite!.reportId)}
                                   >
                                     <HistoryIcon size={13} />
                                     <span>Open Suite Report</span>
@@ -1698,7 +1800,7 @@ export function FdsLeaderboard({
                                     <th scope="col">Peak CPU / GPU HS / SSD</th>
                                     <th scope="col">Noise / Dust / Over-T</th>
                                     <th scope="col">Recorded</th>
-                                    {onOpenReport && <th scope="col">Report</th>}
+                                    <th scope="col">Report</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -1725,15 +1827,17 @@ export function FdsLeaderboard({
                                       <td>
                                         <time dateTime={s.savedAt}>{formatRecordedTime(s.savedAt)}</time>
                                       </td>
-                                      {onOpenReport && (
-                                        <td>
-                                          {s.reportId ? (
-                                            <button type="button" className="wb-link-btn" onClick={() => onOpenReport(s.reportId!)}>
-                                              Open
-                                            </button>
-                                          ) : '—'}
-                                        </td>
-                                      )}
+                                      <td>
+                                        {s.reportId ? (
+                                          <button
+                                            type="button"
+                                            className="wb-link-btn"
+                                            onClick={() => openInlineReport(row.profileId, s.reportId)}
+                                          >
+                                            Open
+                                          </button>
+                                        ) : '—'}
+                                      </td>
                                     </tr>
                                   ))}
                                 </tbody>
@@ -1805,6 +1909,43 @@ export function FdsLeaderboard({
                               </table>
                             </div>
                           </section>
+                        )}
+
+                        {activeReportId ? (
+                          <section className="wb-lb-inline-report" aria-label={`Full benchmark report for ${row.profile}`}>
+                            <div className="wb-lb-inline-report-head">
+                              <h4>Full Benchmark Report</h4>
+                              <span>{activeReportId}</span>
+                            </div>
+                            {(!inlineReportState || inlineReportState.status === 'loading') && (
+                              <p role="status" className="wb-empty-note" style={{ margin: 0 }}>Loading full benchmark report…</p>
+                            )}
+                            {inlineReportState?.status === 'error' && (
+                              <div role="alert" className="wb-lb-inline-error">
+                                <span>{inlineReportState.message}</span>
+                                <button type="button" className="wb-btn" onClick={() => loadInlineReport(activeReportId, true)}>
+                                  Retry
+                                </button>
+                              </div>
+                            )}
+                            {inlineReportState?.status === 'ready' && (
+                              <BenchmarkReportView
+                                results={inlineReportState.report.results}
+                                suiteId={inlineReportState.report.suite.id}
+                                inputs={inlineReportState.report.inputs}
+                                speed={inlineReportState.report.speed}
+                                wallMs={inlineReportState.report.wallTimeMs}
+                                fromCache={inlineReportState.report.reusedMatchingBenchmark}
+                                profiles={Object.values(inlineReportState.report.profileDefinitions ?? {})}
+                                savedHistoryId={activeReportId}
+                                stagesOverride={inlineReportState.report.profiles[0]?.stages.map((s) => s.conditions)}
+                              />
+                            )}
+                          </section>
+                        ) : (
+                          <p className="wb-empty-note" style={{ margin: 0 }}>
+                            This run has not been saved yet — save the report to view its full report inline.
+                          </p>
                         )}
                       </div>
                     )}

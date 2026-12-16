@@ -888,4 +888,24 @@ describe('GET /api/profiles', () => {
         .toEqual({ radiator: 100, top: 100, bottom: 100, aerodeck: 100, pump: 100 });
     }
   });
+
+  it('detects 2.7.5 - extreme max cooling as a loadable Test profile', async () => {
+    const { profiles, profileSources } = (await (await GET()).json()) as {
+      profiles: ProfileDefinition[];
+      profileSources: Array<{ id: string; relPath: string }>;
+    };
+    const id = 'custom:test-profiles/2.7.5-extreme/fancontrol-b4-matx-max-cooling.json';
+    expect(profileSources.find((source) => source.id === id)?.relPath)
+      .toBe('test-profiles/2.7.5-extreme/fancontrol-b4-matx-max-cooling.json');
+
+    const profile = profiles.find((candidate) => candidate.id === id)!;
+    expect(profile).toBeDefined();
+    expect(profile.label).toBe('2.7.5 - extreme max cooling');
+    expect(profileCategory(profile)).toBe('Test profiles');
+    expect(getBenchmarkProfileCategory(profile, [2, 7, 5])).toBe('Latest (v2.7.5)');
+    expect(profile.baseProfileId).toBe('stable270Extreme');
+    expect(profile.caseLayout).toBe('verticalAerodeck');
+    expect(profile.curves).toHaveLength(54);
+    expect(hasEnvironmentCompensation(profile.id)).toBe(true);
+  });
 });

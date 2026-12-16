@@ -259,7 +259,63 @@
         "ManualControlValue": 50,
         "ManualControl": false,
         "ForceApply": false,
-        "Calibration": []
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            10,
+            607,
+            false
+          ],
+          [
+            20,
+            885,
+            false
+          ],
+          [
+            30,
+            1146,
+            false
+          ],
+          [
+            40,
+            1410,
+            false
+          ],
+          [
+            50,
+            1670,
+            false
+          ],
+          [
+            60,
+            1938,
+            false
+          ],
+          [
+            70,
+            2199,
+            false
+          ],
+          [
+            80,
+            2468,
+            false
+          ],
+          [
+            90,
+            2730,
+            false
+          ],
+          [
+            100,
+            3000,
+            false
+          ]
+        ]
       },
       {
         "NickName": "AIO Pump - Nautilus 360 RS",
@@ -354,8 +410,8 @@
         "SelectedFanCurve": null,
         "SelectedOffset": 0,
         "PairedFanSensor": {
-          "Mode": 0,
-          "Identifier": null
+          "Identifier": null,
+          "Mode": 0
         },
         "SelectedStart": 0,
         "SelectedStop": 0,
@@ -371,7 +427,7 @@
       {
         "NickName": "GPU Fans - RX 9070 GRE",
         "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/control",
-        "IsHidden": true,
+        "IsHidden": false,
         "Enable": false,
         "SelectedFanCurve": null,
         "SelectedOffset": 0,
@@ -784,7 +840,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 6,
           "ResponseTimeDown": 3,
-          "HysteresisValueUp": 0.8,
+          "HysteresisValueUp": 0.80000000000000004,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -810,7 +866,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 4,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -840,7 +896,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 4,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -869,7 +925,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 4,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1320,7 +1376,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 4,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1348,7 +1404,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 4,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1374,7 +1430,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 4,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1400,7 +1456,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 6,
           "ResponseTimeDown": 3,
-          "HysteresisValueUp": 0.8,
+          "HysteresisValueUp": 0.80000000000000004,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1501,7 +1557,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 4,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1529,7 +1585,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 4,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1555,7 +1611,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 0,
           "ResponseTimeDown": 4,
-          "HysteresisValueUp": 0.2,
+          "HysteresisValueUp": 0.20000000000000001,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1581,7 +1637,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 6,
           "ResponseTimeDown": 3,
-          "HysteresisValueUp": 0.8,
+          "HysteresisValueUp": 0.80000000000000004,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1660,7 +1716,7 @@
         "HysteresisConfig": {
           "ResponseTimeUp": 4,
           "ResponseTimeDown": 6,
-          "HysteresisValueUp": 0.8,
+          "HysteresisValueUp": 0.80000000000000004,
           "HysteresisValueDown": 1.5,
           "IgnoreHysteresisAtLimits": false
         }
@@ -1753,7 +1809,7 @@
     "PrimaryColor": "#FF3A3B3B",
     "SecondaryColor": "#FFF8F8F8",
     "SelectedTheme": "",
-    "ShowHiddenCards": true,
+    "ShowHiddenCards": false,
     "SyncThemeWithWindows": true,
     "SyncTrayIconColorWithWindows": true,
     "TrayIconColor": null,

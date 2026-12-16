@@ -1,0 +1,10 @@
+{
+  "label": "2.6.5 - normal bios profile",
+  "baseProfileId": "stable110",
+  "layout": "verticalAerodeck",
+  "fans": {
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

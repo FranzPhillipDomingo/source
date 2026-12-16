@@ -658,7 +658,6 @@ export function FanControlWorkbench() {
             setVsMode(true);
             setView('workbench');
           }}
-          onOpenReport={(reportId) => benchmarkDialogRef.current?.openSavedReport(reportId)}
           onRunFdsBenchmark={() => benchmarkDialogRef.current?.openBenchmark({ suiteId: 'full' })}
           onRefresh={() => void fetchHistory()}
         />
