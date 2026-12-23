@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { formatPreciseMetric } from '@/lib/benchmarkHistory';
 import type { CFDMetrics, SimulationInputs } from '@/lib/physics/cfdSolver';
 import { COOLING_BANKS, COOLING_TARGETS, coolingPerformance } from '@/lib/physics/coolingComparison';
@@ -186,13 +186,15 @@ const ProfileTelemetryCard = memo(function ProfileTelemetryCard({
   );
 });
 
-export const BenchmarkLiveStats = memo(function BenchmarkLiveStats({ profiles, stages, inputs, activeNodes }: {
+export const BenchmarkLiveStats = memo(function BenchmarkLiveStats({ profiles, stages, inputs, activeNodes, ignoreEfficiency }: {
   profiles: BenchmarkProfileTelemetry[];
   stages: readonly BenchmarkStage[];
   inputs: SimulationInputs;
   activeNodes: readonly BenchmarkProgress[];
+  ignoreEfficiency?: boolean;
 }) {
-  const scenarios = partitionBenchmarkScenarios(stages);
+  const [showDetails, setShowDetails] = useState(false);
+  const scenarios = useMemo(() => partitionBenchmarkScenarios(stages), [stages]);
   const nodesByProfile = new Map<ProfileId, BenchmarkProgress[]>();
   for (const node of activeNodes) {
     const list = nodesByProfile.get(node.profileId);
@@ -208,7 +210,12 @@ export const BenchmarkLiveStats = memo(function BenchmarkLiveStats({ profiles, s
     const stage = snapshot ? stages[snapshot.stage] : undefined;
     const metrics = snapshot?.samples[0]?.metrics;
     const current = metrics && stage
-      ? coolingPerformance(metrics, benchmarkStageEnvironment(inputs, stage).ambientC, { ...inputs.faults, ...stage.faults })
+      ? coolingPerformance(
+          metrics,
+          benchmarkStageEnvironment(inputs, stage).ambientC,
+          { ...inputs.faults, ...stage.faults },
+          ignoreEfficiency ? { ignoreEfficiency: true } : undefined,
+        )
       : null;
     return {
       key: `${profileId}:${scenario?.id ?? 'direct'}`,
@@ -277,14 +284,23 @@ export const BenchmarkLiveStats = memo(function BenchmarkLiveStats({ profiles, s
       <LiveTable title="Live temperatures" columns={columns} rows={formatNumericRows(columns, temperatureRows, compare)} />
       <h4>Fan &amp; pump speeds</h4>
       <LiveTable title="Live fan and pump speeds" columns={columns} rows={fanRows} />
-      <details className="wb-setup-block wb-disclosure" style={{ marginTop: 10 }}>
+      <details
+        open={showDetails}
+        onToggle={(e) => setShowDetails(e.currentTarget.open)}
+        className="wb-setup-block wb-disclosure"
+        style={{ marginTop: 10 }}
+      >
         <summary>Detailed CFD acoustics, airflow &amp; heat balance</summary>
-        <h4>Acoustics, dust &amp; thermal pockets</h4>
-        <LiveTable title="Live acoustics and dust diagnostics" columns={columns} rows={formatNumericRows(columns, diagnosticRows, compare)} />
-        <h4>Airflow &amp; pressure</h4>
-        <LiveTable title="Live airflow and pressure" columns={columns} rows={formatNumericRows(columns, flowRows, compare)} />
-        <h4>Heat balance</h4>
-        <LiveTable title="Live heat balance" columns={columns} rows={formatNumericRows(columns, heatRows, compare)} />
+        {showDetails && (
+          <>
+            <h4>Acoustics, dust &amp; thermal pockets</h4>
+            <LiveTable title="Live acoustics and dust diagnostics" columns={columns} rows={formatNumericRows(columns, diagnosticRows, compare)} />
+            <h4>Airflow &amp; pressure</h4>
+            <LiveTable title="Live airflow and pressure" columns={columns} rows={formatNumericRows(columns, flowRows, compare)} />
+            <h4>Heat balance</h4>
+            <LiveTable title="Live heat balance" columns={columns} rows={formatNumericRows(columns, heatRows, compare)} />
+          </>
+        )}
       </details>
     </section>
   );

@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import { clearTransientProfiles } from '@/lib/fanProfiles';
 import {
   runRpmSweepPoint,
   type RpmSweepPoint,
@@ -29,8 +30,9 @@ let running = false;
 let gpuAttempted = false;
 let usingSharedHub = false;
 let reportedBackend: 'gpu' | 'cpu' | undefined;
+let throttleScale = 1;
 
-type WorkerInboundMessage = BenchmarkRequest | RpmSweepRequest | { kind: 'gpuDisabled' };
+type WorkerInboundMessage = BenchmarkRequest | RpmSweepRequest | { kind: 'gpuDisabled' } | { kind: 'throttle'; scale: number };
 
 function send(message: BenchmarkMessage | RpmSweepWorkerMessage) {
   worker.postMessage(message);
@@ -49,10 +51,16 @@ worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
     workerState.gpu?.dispose();
     workerState.gpu = undefined;
     workerState.solver?.setGpuThermal(undefined);
+    usingSharedHub = false;
+    return;
+  }
+  if ('kind' in data && data.kind === 'throttle') {
+    throttleScale = Number.isFinite(data.scale) ? Math.max(0.25, Math.min(1, data.scale)) : 1;
     return;
   }
   if (running) return;
   running = true;
+  clearTransientProfiles();
   try {
     const request = data as BenchmarkRequest | RpmSweepRequest;
     if (request.gpuPort) {
@@ -64,22 +72,48 @@ worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
       gpuAttempted = true;
       workerState.gpu = await createGpuThermalSolver();
       reportBackend();
-    } else if (!request.useGpu && !usingSharedHub && workerState.gpu) {
+    } else if (!request.useGpu && workerState.gpu) {
       workerState.gpu.dispose();
       workerState.gpu = undefined;
+      workerState.solver?.setGpuThermal(undefined);
+      usingSharedHub = false;
     }
+
+    const speed = request.speed ?? '4x';
+    const baseDuty = request.workerDuty ?? BENCHMARK_SPEEDS[speed].workerDuty;
+    const concurrency = Math.max(1, request.workerCount ?? 1);
+    const sliceMs = concurrency >= 10 ? 12 : SLICE_MS;
+    const minPauseMs = concurrency >= 10 ? 6 : MIN_PAUSE_MS;
+    const liveDuty = () => Math.max(0.15, Math.min(0.78, baseDuty * throttleScale));
+    const computePauseMs = (wallMs: number, gpuWaitMs: number) => {
+      const cpuMs = Math.max(0, wallMs - gpuWaitMs);
+      const targetPauseMs = cpuMs * (1 / liveDuty() - 1);
+      const floor = gpuWaitMs > 0 ? (concurrency >= 8 ? minPauseMs : 2) : minPauseMs;
+      return Math.max(floor, Math.ceil(targetPauseMs - gpuWaitMs));
+    };
 
     if ('kind' in request && request.kind === 'rpmSweep') {
       const sweepReq = request;
       const solver = workerState.solver ?? new B4CFDSolver(sweepReq.inputs, workerState.gpu);
       if (workerState.solver) solver.setGpuThermal(workerState.gpu);
       workerState.solver = solver;
-      const duty = BENCHMARK_SPEEDS[sweepReq.speed ?? '4x'].workerDuty;
       const duties = sweepReq.bank === null ? [0] : sweepReq.duties;
       const points: RpmSweepPoint[] = [];
+      let sliceStart = performance.now();
+      let sliceGpuWait = workerState.gpu?.waitMs ?? 0;
+      const yieldSlice = async () => {
+        const now = performance.now();
+        if (now - sliceStart < sliceMs) return;
+        const wallMs = now - sliceStart;
+        const gpuWaitMs = Math.max(0, (workerState.gpu?.waitMs ?? 0) - sliceGpuWait);
+        const pause = computePauseMs(wallMs, gpuWaitMs);
+        await new Promise<void>((resume) => setTimeout(resume, pause));
+        sliceStart = performance.now();
+        sliceGpuWait = workerState.gpu?.waitMs ?? 0;
+      };
       for (let i = 0; i < duties.length; i++) {
-        const started = performance.now();
-        const gpuWaitStart = workerState.gpu?.waitMs ?? 0;
+        sliceStart = performance.now();
+        sliceGpuWait = workerState.gpu?.waitMs ?? 0;
         const point = await runRpmSweepPoint(
           solver,
           sweepReq.profile,
@@ -89,6 +123,10 @@ worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
           duties[i],
           sweepReq.baseDuties,
           Boolean(workerState.gpu?.available),
+          sweepReq.ignoreEfficiency || sweepReq.thermalLimits
+            ? { ignoreEfficiency: sweepReq.ignoreEfficiency, thermalLimits: sweepReq.thermalLimits }
+            : undefined,
+          yieldSlice,
         );
         if (gpuAttempted) reportBackend();
         points.push(point);
@@ -100,12 +138,10 @@ worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
           point,
           nextDuty: duties[i + 1],
         });
-        const wallMs = performance.now() - started;
-        const gpuWaitMs = Math.max(0, (workerState.gpu?.waitMs ?? 0) - gpuWaitStart);
-        const cpuMs = Math.max(0, wallMs - gpuWaitMs);
-        const targetPauseMs = cpuMs * (1 / duty - 1);
-        const pause = gpuWaitMs > 0 ? Math.ceil(targetPauseMs - gpuWaitMs) : Math.max(MIN_PAUSE_MS, Math.ceil(targetPauseMs));
-        if (pause > 0 && i < duties.length - 1) {
+        if (i < duties.length - 1) {
+          const wallMs = performance.now() - sliceStart;
+          const gpuWaitMs = Math.max(0, (workerState.gpu?.waitMs ?? 0) - sliceGpuWait);
+          const pause = computePauseMs(wallMs, gpuWaitMs);
           await new Promise<void>((resume) => setTimeout(resume, pause));
         }
       }
@@ -115,8 +151,6 @@ worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
 
     const benchReq = request as BenchmarkRequest;
     const steps = benchmarkWork(benchReq, undefined, workerState);
-    const speed = benchReq.speed ?? '4x';
-    const duty = BENCHMARK_SPEEDS[speed].workerDuty;
     let pending: BenchmarkProgress | undefined;
     let sample: CFDMetrics | CFDMetrics[] | undefined;
     let lastReport = -Infinity;
@@ -143,7 +177,7 @@ worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
         } else if (value) {
           pending = value;
         }
-      } while (performance.now() - started < SLICE_MS);
+      } while (performance.now() - started < sliceMs);
 
       if (pending && performance.now() - lastReport >= BENCHMARK_PROGRESS_MS) {
         send({ kind: 'progress', ...pending });
@@ -152,17 +186,8 @@ worker.onmessage = async ({ data }: MessageEvent<WorkerInboundMessage>) => {
       }
       const wallMs = performance.now() - started;
       const gpuWaitMs = Math.max(0, (workerState.gpu?.waitMs ?? 0) - gpuWaitStart);
-      const cpuMs = Math.max(0, wallMs - gpuWaitMs);
-      const targetPauseMs = cpuMs * (1 / duty - 1);
-      if (gpuWaitMs > 0) {
-        const remainingPause = Math.ceil(targetPauseMs - gpuWaitMs);
-        if (remainingPause > 0) {
-          await new Promise<void>((resume) => setTimeout(resume, remainingPause));
-        }
-      } else {
-        const pause = Math.max(MIN_PAUSE_MS, Math.ceil(targetPauseMs));
-        await new Promise<void>((resume) => setTimeout(resume, pause));
-      }
+      const pause = computePauseMs(wallMs, gpuWaitMs);
+      await new Promise<void>((resume) => setTimeout(resume, pause));
     }
   } catch (error) {
     send({ kind: 'error', message: error instanceof Error ? error.message : 'Benchmark stopped.' });

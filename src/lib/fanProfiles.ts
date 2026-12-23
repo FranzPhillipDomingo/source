@@ -354,6 +354,7 @@ function makeDirectionalShift(
     if (radiatorDirection === 'exhaust') {
       normalized = normalized
         .replace(/^RS120 radiator exhaust · /, 'RS120 radiator intake · ')
+        .replace(/^P12 Pro PST radiator exhaust · /, 'P12 Pro PST radiator intake · ')
         .replace(/^P12 Pro PST CO radiator exhaust · /, 'P12 Pro PST CO radiator intake · ');
     }
     if (topDirection === 'intake') {
@@ -495,27 +496,50 @@ function embeddedMetadata(hardware: unknown): Pick<ProfileDefinition, 'baseProfi
   };
 }
 
-const EMBEDDED_PROFILES: Record<string, ProfileDefinition> = Object.fromEntries(
-  GENERATED_PROFILES.map(({ id, label, config, hardware }) => [
+const LAZY_PROFILE_LOADERS: Array<[string, () => ProfileDefinition]> = [
+  ...GENERATED_PROFILES.map(({ id, label, config, hardware }): [string, () => ProfileDefinition] => [
     id,
-    loadProfile(id, label, config, embeddedMetadata(hardware)),
+    () => loadProfile(id, label, config, embeddedMetadata(hardware)),
   ]),
-);
+  ['main', () => loadProfile('main', 'main.json (baseline)', mainConfig)],
+  ['average', () => loadProfile('average', 'Intermediate Curve Profile', averageConfig)],
+  ['basic', () => loadProfile('basic', 'Basic Curve Profile (BIOS linear)', basicConfig)],
+  ['amateur', () => loadProfile('amateur', 'Amateur Curve Profile (Aggressive / Zero-RPM)', amateurConfig)],
+];
 
 /** Release folders embed automatically from profileRegistry.generated.ts; only the root presets stay explicit. */
-export const PROFILES: Record<BuiltinProfileId, ProfileDefinition> = {
-  ...EMBEDDED_PROFILES,
-  main: loadProfile('main', 'main.json (baseline)', mainConfig),
-  average: loadProfile('average', 'Intermediate Curve Profile', averageConfig),
-  basic: loadProfile('basic', 'Basic Curve Profile (BIOS linear)', basicConfig),
-  amateur: loadProfile('amateur', 'Amateur Curve Profile (Aggressive / Zero-RPM)', amateurConfig),
-};
+export const PROFILES: Record<BuiltinProfileId, ProfileDefinition> = (() => {
+  const registry: Record<BuiltinProfileId, ProfileDefinition> = {};
+  const cache = new Map<string, ProfileDefinition>();
+  for (const [id, loader] of LAZY_PROFILE_LOADERS) {
+    Object.defineProperty(registry, id, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        let profile = cache.get(id);
+        if (!profile) {
+          profile = loader();
+          cache.set(id, profile);
+        }
+        return profile;
+      },
+    });
+  }
+  return registry;
+})();
 
 const runtimeProfiles = new Map<string, ProfileDefinition>();
 
 /** Register parsed profiles discovered dynamically from `/api/profiles`. */
 export function registerProfiles(profiles: readonly ProfileDefinition[]) {
   for (const profile of profiles) runtimeProfiles.set(profile.id, profile);
+}
+
+/** Evict transient Auto-Tune candidate profiles from worker memory between jobs. */
+export function clearTransientProfiles() {
+  for (const id of runtimeProfiles.keys()) {
+    if (id.startsWith('autotune:')) runtimeProfiles.delete(id);
+  }
 }
 
 /** Resolve a built-in or dynamically registered profile by ID. */

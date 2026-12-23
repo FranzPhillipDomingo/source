@@ -75,6 +75,67 @@ export interface ScoreSubScores {
   stability: number;
 }
 
+export interface ThermalLimits {
+  cpu: number;
+  hotspot: number;
+  edge: number;
+  vram: number;
+  ssd: number;
+  dimm1: number;
+  dimm3: number;
+  coolant: number;
+}
+
+export type ThermalLimitsInput = Partial<ThermalLimits & { dimm: number }>;
+
+export interface CoolingScoringOptions {
+  ignoreEfficiency?: boolean;
+  thermalLimits?: ThermalLimitsInput;
+}
+
+export const DEFAULT_THERMAL_LIMITS: ThermalLimits = {
+  cpu: COOLING_TARGETS[0][2],
+  hotspot: COOLING_TARGETS[1][2],
+  edge: COOLING_TARGETS[2][2],
+  vram: COOLING_TARGETS[3][2],
+  ssd: COOLING_TARGETS[4][2],
+  dimm1: COOLING_TARGETS[5][2],
+  dimm3: COOLING_TARGETS[6][2],
+  coolant: COOLING_COOLANT_LIMIT_C,
+};
+
+export function resolveThermalLimits(overrides?: ThermalLimitsInput): ThermalLimits {
+  if (!overrides) return { ...DEFAULT_THERMAL_LIMITS };
+  const clampLimit = (val: number | undefined, max: number) =>
+    typeof val === 'number' && Number.isFinite(val) ? clamp(val, 35, max) : max;
+  const dimmOverride = overrides.dimm;
+  return {
+    cpu: clampLimit(overrides.cpu, DEFAULT_THERMAL_LIMITS.cpu),
+    hotspot: clampLimit(overrides.hotspot, DEFAULT_THERMAL_LIMITS.hotspot),
+    edge: clampLimit(overrides.edge, DEFAULT_THERMAL_LIMITS.edge),
+    vram: clampLimit(overrides.vram, DEFAULT_THERMAL_LIMITS.vram),
+    ssd: clampLimit(overrides.ssd, DEFAULT_THERMAL_LIMITS.ssd),
+    dimm1: clampLimit(overrides.dimm1 ?? dimmOverride, DEFAULT_THERMAL_LIMITS.dimm1),
+    dimm3: clampLimit(overrides.dimm3 ?? dimmOverride, DEFAULT_THERMAL_LIMITS.dimm3),
+    coolant: clampLimit(overrides.coolant, DEFAULT_THERMAL_LIMITS.coolant),
+  };
+}
+
+export function hasCustomThermalLimits(overrides?: ThermalLimitsInput): boolean {
+  if (!overrides) return false;
+  const resolved = resolveThermalLimits(overrides);
+  return (
+    resolved.cpu !== DEFAULT_THERMAL_LIMITS.cpu ||
+    resolved.hotspot !== DEFAULT_THERMAL_LIMITS.hotspot ||
+    resolved.edge !== DEFAULT_THERMAL_LIMITS.edge ||
+    resolved.vram !== DEFAULT_THERMAL_LIMITS.vram ||
+    resolved.ssd !== DEFAULT_THERMAL_LIMITS.ssd ||
+    resolved.dimm1 !== DEFAULT_THERMAL_LIMITS.dimm1 ||
+    resolved.dimm3 !== DEFAULT_THERMAL_LIMITS.dimm3 ||
+    resolved.coolant !== DEFAULT_THERMAL_LIMITS.coolant
+  );
+}
+
 export const COOLING_SCORE_WEIGHTS = {
   thermal: 0.34,
   heatSoak: 0.12,
@@ -83,13 +144,22 @@ export const COOLING_SCORE_WEIGHTS = {
   stability: 0.14,
 } as const;
 
-export function scoreCooling(scores: ScoreSubScores, deductions: number) {
+export const IGNORE_EFFICIENCY_SCORE_WEIGHTS = {
+  thermal: 0.48,
+  heatSoak: 0.20,
+  acousticPower: 0,
+  airflowDust: 0.18,
+  stability: 0.14,
+} as const;
+
+export function scoreCooling(scores: ScoreSubScores, deductions: number, ignoreEfficiency = false) {
+  const w = ignoreEfficiency ? IGNORE_EFFICIENCY_SCORE_WEIGHTS : COOLING_SCORE_WEIGHTS;
   return clamp(
-    COOLING_SCORE_WEIGHTS.thermal * scores.thermal +
-      COOLING_SCORE_WEIGHTS.heatSoak * scores.heatSoak +
-      COOLING_SCORE_WEIGHTS.acousticPower * scores.acousticPower +
-      COOLING_SCORE_WEIGHTS.airflowDust * scores.airflowDust +
-      COOLING_SCORE_WEIGHTS.stability * scores.stability - deductions,
+    w.thermal * scores.thermal +
+      w.heatSoak * scores.heatSoak +
+      w.acousticPower * scores.acousticPower +
+      w.airflowDust * scores.airflowDust +
+      w.stability * scores.stability - deductions,
     0,
     100,
   );
@@ -174,7 +244,14 @@ export function estimateCoolingPower(
   return total;
 }
 
-export function coolingPerformance(metrics: CFDMetrics, ambientC: number, activeFaults?: Partial<SimulationFaults>) {
+export function coolingPerformance(
+  metrics: CFDMetrics,
+  ambientC: number,
+  activeFaults?: Partial<SimulationFaults>,
+  options?: CoolingScoringOptions,
+) {
+  const limits = resolveThermalLimits(options?.thermalLimits);
+  const ignoreEfficiency = Boolean(options?.ignoreEfficiency);
   const powerW = estimateCoolingPower(metrics.rpms, metrics.fanHardware, metrics.rotorRpms);
 
   let burden = -Infinity;
@@ -186,7 +263,8 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
   const overTargetExcesses: number[] = [];
   const lowMarginSensors: string[] = [];
 
-  for (const [key, label, limit] of COOLING_TARGETS) {
+  for (const [key, label] of COOLING_TARGETS) {
+    const limit = limits[key];
     const temp = metrics.physicalTemps[key];
     const fraction = (temp - ambientC) / Math.max(1, limit - ambientC);
     burdenSqSum += Math.max(0, fraction) ** 2;
@@ -205,8 +283,30 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
     }
   }
 
+  const coolantLimit = limits.coolant;
   const rmsBurden = Math.sqrt(burdenSqSum / COOLING_TARGETS.length);
-  const coolantBurden = Math.max(0, (metrics.coolantC - ambientC) / Math.max(1, COOLING_COOLANT_LIMIT_C - ambientC));
+  const coolantBurden = Math.max(0, (metrics.coolantC - ambientC) / Math.max(1, coolantLimit - ambientC));
+  if (options?.thermalLimits?.coolant !== undefined) {
+    if (metrics.coolantC >= coolantLimit) {
+      const excess = metrics.coolantC - coolantLimit;
+      overTarget.push('AIO coolant');
+      overTargetExcesses.push(excess);
+      overshootC += excess;
+      if (coolantLimit - metrics.coolantC < headroomC) {
+        headroomC = coolantLimit - metrics.coolantC;
+        mostLimited = 'AIO coolant';
+      }
+    } else {
+      const coolantMargin = coolantLimit - metrics.coolantC;
+      if (coolantMargin < headroomC) {
+        headroomC = coolantMargin;
+        mostLimited = 'AIO coolant';
+      }
+      if (coolantMargin < 4) {
+        lowMarginSensors.push('AIO coolant');
+      }
+    }
+  }
   const compositeBurden = 0.55 * Math.max(0, burden) + 0.30 * rmsBurden + 0.15 * coolantBurden;
   const marginPenalty = headroomC < 4 ? clamp((4 - Math.max(0, headroomC)) * 3.5, 0, 14) : 0;
   const sortedExcesses = [...overTargetExcesses].sort((a, b) => b - a);
@@ -312,7 +412,7 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
   const allHealthyCool = !cpuLost && gpuLostCount === 0 && !ssdLost && !dimmLost &&
     metrics.physicalTemps.cpu < ambientC + 31 && metrics.physicalTemps.hotspot < ambientC + 20 &&
     metrics.physicalTemps.ssd < ambientC + 20 && metrics.physicalTemps.dimm1 < ambientC + 18;
-  const idleNoiseWastePenalty = allHealthyCool &&
+  const idleNoiseWastePenalty = !ignoreEfficiency && allHealthyCool &&
     (metrics.duties.top >= 35 || (metrics.duties.bottom ?? 0) >= 35 || (metrics.duties.aerodeck ?? 0) >= 35)
     ? 14
     : 0;
@@ -327,7 +427,7 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
   const directThermalDed = overTarget.length > 0 ? overshootC * 3.5 + multiSensorScale * 3 : 0;
   const directStallDed = stalledBanks.length * 16 + (stalledBanks.includes('pump') ? 20 : 0);
   const directFallbackDed = unsafeFallbacks.length * 22;
-  const directNoiseDed = clamp(Math.max(0, noiseDba - 39.5) * 1.8, 0, 12);
+  const directNoiseDed = ignoreEfficiency ? 0 : clamp(Math.max(0, noiseDba - 39.5) * 1.8, 0, 12);
   const directDustSuctionDed = clamp(negPa * 8 + Math.max(0, unfilteredFrac - 0.22) * 35, 0, 12);
   const directHeatSoakDed = clamp(
     Math.max(0, caseAirRiseC - 11) * 1.4 + Math.max(0, caseShellRiseC - 8) * 1.6,
@@ -345,7 +445,7 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
     airflowDust: airflowDustScore,
     stability: stabilityScore,
   };
-  let score = scoreCooling(subScores, directDeductions);
+  let score = scoreCooling(subScores, directDeductions, ignoreEfficiency);
   if (unsafeFallbacks.length > 0 || stalledBanks.length > 0) {
     score = Math.min(score, clamp(35 - (unsafeFallbacks.length + stalledBanks.length) * 6, 0, 35));
   }
@@ -369,10 +469,10 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
       detail: `${lowMarginSensors.join(', ')} close to limit (${headroomC.toFixed(1)} °C left on ${mostLimited}).`,
     });
   }
-  if (metrics.coolantC >= 44) {
+  if (metrics.coolantC >= Math.min(44, coolantLimit - 4)) {
     issues.push({
       id: 'hot-coolant',
-      severity: metrics.coolantC >= COOLING_COOLANT_LIMIT_C ? 'critical' : 'warn',
+      severity: metrics.coolantC >= coolantLimit ? 'critical' : 'warn',
       category: 'thermal',
       label: `Elevated AIO coolant (${metrics.coolantC.toFixed(1)} °C)`,
       detail: `High loop soak compresses CPU cooling headroom (CPU-loop ΔT ${(diag?.cpuCoolantDeltaC ?? 0).toFixed(1)} °C).`,
@@ -502,7 +602,7 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
       detail: 'Inner bottom fans are spinning faster than the outer AeroDeck fans, starving the plenum and raising turbulence noise.',
     });
   }
-  if (noiseDba >= 39.5) {
+  if (!ignoreEfficiency && noiseDba >= 39.5) {
     issues.push({
       id: 'high-noise',
       severity: noiseDba >= 43 ? 'critical' : 'warn',
@@ -534,8 +634,8 @@ export function coolingPerformance(metrics: CFDMetrics, ambientC: number, active
     penalties: {
       thermal: 100 - thermalScore,
       heatSoak: 100 - heatSoakScore,
-      noise: noiseNorm * 65,
-      power: powerNorm * 35,
+      noise: ignoreEfficiency ? 0 : noiseNorm * 65,
+      power: ignoreEfficiency ? 0 : powerNorm * 35,
       dustIngress: dustIngressPenalty,
       recirculation: recircPenalty,
       stagnantAir: stagnantPenalty,

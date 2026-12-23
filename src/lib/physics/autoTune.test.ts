@@ -491,4 +491,93 @@ describe('autoTune', () => {
     expect(winner.profile.id).not.toBe(base.id);
     expect(winner.score.objective).toBeGreaterThan(baseline.score.objective);
   });
+
+  it('scores, selects winners, and orders Round-1 seeds distinctly for coolEfficient, cooling, efficiency, and quiet', () => {
+    const base = PROFILES.stable230Extreme;
+    const targets = extractTunableTargets(base);
+    const stages = AUTO_TUNE_SCREENING_STAGES.slice(0, 4);
+
+    const makeCand = (
+      id: string,
+      opts: {
+        rawScore: number;
+        thermal: number;
+        heatSoak: number;
+        acousticPower: number;
+        minHeadroomC: number;
+        efficiency: number;
+        noiseMeanDba: number;
+        noisePeakDba: number;
+        overKnee?: boolean;
+      },
+      goal: Parameters<typeof scoreAutoTuneCandidate>[7],
+    ): EvaluatedCandidate => {
+      const p = structuredClone(base);
+      p.id = id;
+      const res = stubResult(opts.rawScore, {
+        readings: stages.map(() =>
+          stubReading({
+            bankDutyMean: { radiator: opts.overKnee ? 90 : 60, aerodeck: 50 },
+          }),
+        ),
+        subScores: {
+          thermal: opts.thermal,
+          heatSoak: opts.heatSoak,
+          acousticPower: opts.acousticPower,
+          airflowDust: 90,
+          stability: 95,
+          faultResilience: 95,
+          dustResilience: 85,
+        },
+        minHeadroomC: opts.minHeadroomC,
+        efficiency: opts.efficiency,
+        noiseMeanDba: opts.noiseMeanDba,
+        noisePeakDba: opts.noisePeakDba,
+      });
+      return {
+        profile: p,
+        result: res,
+        score: scoreAutoTuneCandidate(p, base, res, stages, emptySweep, 'balanced', targets, goal),
+        changeSummary: id,
+        round: 1,
+      };
+    };
+
+    // coolEfficient: prefers cool & knee-respecting over under-cooled quiet baseline and over-knee wasteful candidate
+    const ceBase = makeCand(base.id, { rawScore: 82, thermal: 76, heatSoak: 84, acousticPower: 82, minHeadroomC: 8, efficiency: 45, noiseMeanDba: 29, noisePeakDba: 33 }, 'coolEfficient');
+    const ceWinnerCand = makeCand('ce-knee', { rawScore: 82.5, thermal: 86, heatSoak: 88, acousticPower: 74, minHeadroomC: 13, efficiency: 38, noiseMeanDba: 32, noisePeakDba: 36 }, 'coolEfficient');
+    const ceWasteful = makeCand('ce-waste', { rawScore: 79, thermal: 87, heatSoak: 88, acousticPower: 52, minHeadroomC: 13.5, efficiency: 18, noiseMeanDba: 40, noisePeakDba: 44, overKnee: true }, 'coolEfficient');
+    expect(selectFinalWinner(ceBase, [ceWinnerCand, ceWasteful], 'coolEfficient').profile.id).toBe('ce-knee');
+
+    // cooling: prefers max thermal headroom
+    const coolBase = makeCand(base.id, { rawScore: 82, thermal: 78, heatSoak: 84, acousticPower: 80, minHeadroomC: 8, efficiency: 40, noiseMeanDba: 30, noisePeakDba: 34 }, 'cooling');
+    const coolMax = makeCand('cool-max', { rawScore: 81.5, thermal: 91, heatSoak: 90, acousticPower: 60, minHeadroomC: 15, efficiency: 22, noiseMeanDba: 37, noisePeakDba: 41 }, 'cooling');
+    expect(selectFinalWinner(coolBase, [coolMax], 'cooling').profile.id).toBe('cool-max');
+
+    // efficiency: prefers higher J/J while preserving safe margin
+    const effBase = makeCand(base.id, { rawScore: 81, thermal: 82, heatSoak: 85, acousticPower: 68, minHeadroomC: 12, efficiency: 22, noiseMeanDba: 35, noisePeakDba: 39 }, 'efficiency');
+    const effBest = makeCand('eff-best', { rawScore: 81.5, thermal: 80, heatSoak: 84, acousticPower: 82, minHeadroomC: 10, efficiency: 46, noiseMeanDba: 30, noisePeakDba: 34 }, 'efficiency');
+    expect(selectFinalWinner(effBase, [effBest], 'efficiency').profile.id).toBe('eff-best');
+
+    // Round-1 seed ordering per goal
+    const makeBatch = (goal: Parameters<typeof scoreAutoTuneCandidate>[7]) =>
+      generateCandidateBatch({
+        round: 1,
+        batchSize: 6,
+        baseProfile: base,
+        elites: [ceBase],
+        sweep: emptySweep,
+        targets,
+        proximity: 'balanced',
+        sigma: 1.0,
+        seed: 42,
+        goal,
+        stages,
+      });
+
+    expect(makeBatch('coolEfficient').some((p) => p.operator === 'cool-efficient-seed')).toBe(true);
+    expect(makeBatch('cooling').some((p) => p.operator === 'thermal-seed')).toBe(true);
+    expect(makeBatch('efficiency').some((p) => p.operator === 'knee-seed')).toBe(true);
+    expect(makeBatch('quiet').some((p) => p.operator === 'acoustic-seed')).toBe(true);
+  });
 });

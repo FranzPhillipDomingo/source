@@ -1,7 +1,8 @@
 import {
   AERODECK_FAN_CENTERS, AERODECK_FAN_START_MM, AERODECK_ROOF_IO_Y, AERODECK_Y0, AERODECK_Y1,
   BOTTOM_FAN_CENTERS, BOTTOM_FAN_START_MM, BOTTOM_FAN_WIDTH_MM, CASE_FRONT_MM, CASE_X_SCALE,
-  CaseLayoutId, DESK_GAP_MM, HOSE_PATH, PSU_X_SHIFT_MM, RADIATOR_X_SHIFT_MM,
+  CaseLayoutId, DESK_GAP_MM, GPU_TOP_CABLE_SOLID_BOUNDS, GPU_TOP_CABLE_WAKE_BOUNDS, HOSE_PATH,
+  PSU_SIDE_CABLE_BOUNDS, PSU_X_SHIFT_MM, RADIATOR_X_SHIFT_MM,
   VERTICAL_CASE_DEPTH_MM, VERTICAL_DESK_GAP_MM, VERTICAL_TABLE_Y_MM, Vec3, clamp, nearestFloorEdge, toHorizontalCoords,
 } from '@/lib/caseGeometry';
 import {
@@ -70,6 +71,7 @@ export interface PhysicsUncertainties {
   gpuRecirculation: number; // lateral GPU fin resistance multiplier (1.0 nominal)
   meshPorosity: number; // 0.3..1.8 (1.0 nominal)
   dustBuildup?: number; // 0..1 (0 = clean, 1 = heavy filter + fin + mesh fouling)
+  cableObstruction?: number; // 0..2.0 (1.0 nominal GPU-top & PSU-side cable pile)
 }
 
 export interface SimulationFaults {
@@ -382,6 +384,7 @@ const NOISE_BANKS: ReadonlyArray<[key: keyof FanSpeeds, refRpm: number, refDba: 
 
 interface BaseVoxelParams {
   hoseObs: number;
+  cableObs: number;
   filt: number;
   floorFilter: number;
   gpuRecirc: number;
@@ -392,10 +395,14 @@ interface BaseVoxelParams {
   hasSideFilter: boolean;
 }
 
+function inBounds3(x: number, y: number, z: number, min: Vec3, max: Vec3): boolean {
+  return x >= min[0] && x <= max[0] && y >= min[1] && y <= max[1] && z >= min[2] && z <= max[2];
+}
+
 /** Voxelizes a point inside the base B4-mATX chassis envelope in canonical horizontal coordinates. */
 function classifyBaseChassisCell(x: number, y: number, z: number, p: BaseVoxelParams) {
   const radiatorX = x - RADIATOR_X_SHIFT_MM;
-  const { hoseObs, filt, floorFilter, gpuRecirc, meshPor, dust, isVertical, hasBottom } = p;
+  const { hoseObs, cableObs, filt, floorFilter, gpuRecirc, meshPor, dust, isVertical, hasBottom } = p;
 
   let type: number = CELL_AIR;
   let dxDrag = 0.05;
@@ -448,10 +455,33 @@ function classifyBaseChassisCell(x: number, y: number, z: number, p: BaseVoxelPa
     if (x >= 45 && x <= 155 && y >= 175 && y <= 260 && z >= 45 && z <= 135) {
       dyDrag += 42 * hoseObs;
     }
-    if (x >= 306 && x <= 333 && y >= 155 && y <= 215 && z >= 80 && z <= 115) {
-      dxDrag += 6;
-      dyDrag += 9;
-      dzDrag += 6;
+    if (
+      (cableObs >= 0.4 &&
+        (inBounds3(x, y, z, GPU_TOP_CABLE_SOLID_BOUNDS.screenCoreMin, GPU_TOP_CABLE_SOLID_BOUNDS.screenCoreMax) ||
+          inBounds3(x, y, z, GPU_TOP_CABLE_SOLID_BOUNDS.midGpuCoreMin, GPU_TOP_CABLE_SOLID_BOUNDS.midGpuCoreMax))) ||
+      (cableObs >= 0.5 &&
+        inBounds3(x, y, z, PSU_SIDE_CABLE_BOUNDS.solidMin, PSU_SIDE_CABLE_BOUNDS.solidMax))
+    ) {
+      type = CELL_SOLID;
+    } else if (cableObs > 0.05) {
+      if (inBounds3(x, y, z, GPU_TOP_CABLE_WAKE_BOUNDS.cutoutMin, GPU_TOP_CABLE_WAKE_BOUNDS.cutoutMax)) {
+        dxDrag += 28 * cableObs;
+        dyDrag += 85 * cableObs;
+        dzDrag += 28 * cableObs;
+      } else if (inBounds3(x, y, z, GPU_TOP_CABLE_WAKE_BOUNDS.pileMin, GPU_TOP_CABLE_WAKE_BOUNDS.pileMax)) {
+        dxDrag += 18 * cableObs;
+        dyDrag += 36 * cableObs;
+        dzDrag += 18 * cableObs;
+      }
+      if (inBounds3(x, y, z, PSU_SIDE_CABLE_BOUNDS.sideWakeMin, PSU_SIDE_CABLE_BOUNDS.sideWakeMax)) {
+        dxDrag += 24 * cableObs;
+        dyDrag += 32 * cableObs;
+        dzDrag += 26 * cableObs;
+      } else if (inBounds3(x, y, z, PSU_SIDE_CABLE_BOUNDS.underPsuWakeMin, PSU_SIDE_CABLE_BOUNDS.underPsuWakeMax)) {
+        dxDrag += 14 * cableObs;
+        dyDrag += 22 * cableObs;
+        dzDrag += 14 * cableObs;
+      }
     }
   }
 
@@ -760,7 +790,7 @@ export class B4CFDSolver {
     bottomMod?: BottomFanMod,
     bottomSpacers = false,
   ): string {
-    return [layout, hasBottom ? 1 : 0, hasSideFilter ? 1 : 0, bottomMod ?? 'none', bottomSpacers ? 1 : 0, u.hoseObstruction, u.filterDrag, u.gpuRecirculation, u.meshPorosity,
+    return [layout, hasBottom ? 1 : 0, hasSideFilter ? 1 : 0, bottomMod ?? 'none', bottomSpacers ? 1 : 0, u.hoseObstruction, u.cableObstruction ?? 1.0, u.filterDrag, u.gpuRecirculation, u.meshPorosity,
       u.floorFilterDrag ?? u.filterDrag, u.deskGapMm ?? DESK_GAP_MM, u.dustBuildup ?? 0]
       .map((value) => (typeof value === 'number' ? value.toFixed(3) : value)).join(':');
   }
@@ -785,13 +815,14 @@ export class B4CFDSolver {
     const hasBottomSpacers = isVertical && hasBottom && bottomSpacers;
     const dust = clamp(unc.dustBuildup ?? 0, 0, 1);
     const hoseObs = clamp(unc.hoseObstruction, 0.25, 2.2);
+    const cableObs = clamp(unc.cableObstruction ?? 1.0, 0, 2.0);
     const filt = clamp(unc.filterDrag * (1 + 1.15 * dust), 0.25, 3.2);
     const floorFilter = clamp((unc.floorFilterDrag ?? unc.filterDrag) * (1 + 1.45 * dust), 0.25, 3.5);
     const baseGapMm = clamp(unc.deskGapMm ?? DESK_GAP_MM, 3, 30);
     const deskGap = (isVertical ? VERTICAL_DESK_GAP_MM * (baseGapMm / DESK_GAP_MM) : baseGapMm) / 1000;
     const gpuRecirc = clamp(unc.gpuRecirculation, 0.2, 2.2);
     const meshPor = clamp(unc.meshPorosity * (1 - 0.32 * dust), 0.25, 2.0);
-    const baseParams: BaseVoxelParams = { hoseObs, filt, floorFilter, gpuRecirc, meshPor, dust, isVertical, hasBottom, hasSideFilter };
+    const baseParams: BaseVoxelParams = { hoseObs, cableObs, filt, floorFilter, gpuRecirc, meshPor, dust, isVertical, hasBottom, hasSideFilter };
     const adRoofY = AERODECK_ROOF_IO_Y;
 
     for (let k = 0; k < b.nz; k++) {
@@ -1618,7 +1649,13 @@ export class B4CFDSolver {
       gpu: { prefix: 'gpu', count: 3 },
     };
     for (let i = 0; i < NOISE_BANKS.length; i++) {
-      const [key, refRpm, refDba, slope, hasFilter] = NOISE_BANKS[i];
+      const [key, defaultRefRpm, defaultRefDba, defaultSlope, hasFilter] = NOISE_BANKS[i];
+      const hwNoise = (key === 'radiator' || key === 'top' || key === 'bottom' || key === 'aerodeck')
+        ? this.profile.fanHardware?.[key]?.noise
+        : undefined;
+      const refRpm = hwNoise?.refRpm ?? defaultRefRpm;
+      const refDba = hwNoise?.refDba ?? defaultRefDba;
+      const slope = hwNoise?.slope ?? defaultSlope;
       const rpm = rpms[key] ?? 0;
       const group = rotorGroups[key];
       let bankEnergy = 0;

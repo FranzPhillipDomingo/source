@@ -34,9 +34,11 @@ import { WORKLOAD_PRESETS, type SimulationInputs } from '@/lib/physics/cfdSolver
 import {
   COOLING_SCORE_WEIGHTS,
   COOLING_TARGETS,
+  IGNORE_EFFICIENCY_SCORE_WEIGHTS,
   SCORE_TIE_POINTS,
   type CoolingIssue,
   type ScoreGrade,
+  type ScoreSubScores,
 } from '@/lib/physics/coolingComparison';
 
 /** Formats a numeric value using at least `minDecimals` and up to `maxDecimals` when peer values collide. */
@@ -93,7 +95,8 @@ export interface BenchmarkHistoryReport {
   workloadSwitchWindowSeconds: number;
   inputs: SimulationInputs;
   thermalTargetsC: Record<string, number>;
-  scoreWeights: typeof COOLING_SCORE_WEIGHTS;
+  scoreWeights: Record<keyof ScoreSubScores, number>;
+  ignoreEfficiency?: boolean;
   winningProfiles: string[];
   profiles: Array<{
     rank: number;
@@ -271,6 +274,7 @@ export interface BenchmarkHistorySummary {
   winnerGrade: ScoreGrade;
   ambientC: number;
   dustPct: number;
+  ignoreEfficiency?: boolean;
   profiles: BenchmarkHistoryProfileSummary[];
 }
 
@@ -561,9 +565,9 @@ export function extractProfileStatsFromResult(
 
 /** Leaderboard includes only Full diagnostic suite runs at 30 °C ambient and 5% dust. */
 export function isHistoryLeaderboardEntry(
-  entry: Pick<BenchmarkHistorySummary, 'suiteId' | 'ambientC' | 'dustPct'>,
+  entry: Pick<BenchmarkHistorySummary, 'suiteId' | 'ambientC' | 'dustPct' | 'ignoreEfficiency'>,
 ): boolean {
-  return entry.suiteId === 'full' && entry.ambientC === 30 && entry.dustPct === 5;
+  return entry.suiteId === 'full' && entry.ambientC === 30 && entry.dustPct === 5 && !entry.ignoreEfficiency;
 }
 
 type LeaderboardRowDraft = Omit<BenchmarkHistoryLeaderboardRow, 'achievements'>;
@@ -679,7 +683,7 @@ export function computeLeaderboardAchievements(
         add(r.profileId, {
           id: 'best-dust-stress',
           label: 'Best Dust Stress',
-          detail: `Highest score under 55% clogged-filter stress (${s.subScores.dustResilience.toFixed(1)} / 100).`,
+          detail: `Highest score under dusty-filter stress (${s.subScores.dustResilience.toFixed(1)} / 100).`,
           tier: 'crown',
           category: 'dust',
         });
@@ -948,27 +952,140 @@ export function buildLeaderboardComparisonMarkdown(
   return lines.join('\n');
 }
 
+export interface LeaderboardChampionEntry {
+  leader: BenchmarkHistoryLeaderboardRow;
+  runnerUp: BenchmarkHistoryLeaderboardRow | null;
+  value: number;
+  runnerUpValue: number | null;
+  tiedCount: number;
+  fieldAverage: number;
+}
+
+export interface LeaderboardScenarioChampion extends LeaderboardChampionEntry {
+  scenarioId: string;
+  scenarioLabel: string;
+  leaderGrade: ScoreGrade;
+}
+
 export function buildLeaderboardCategoryChampions(rows: readonly BenchmarkHistoryLeaderboardRow[]) {
   const withStats = rows.filter((r) => Boolean(r.bestStats));
-  const pickMin = (read: (s: BenchmarkHistoryProfileStats) => number) =>
-    withStats.length
-      ? [...withStats].sort((a, b) => read(a.bestStats!) - read(b.bestStats!) || a.rank - b.rank)[0]
-      : null;
-  const pickMax = (read: (s: BenchmarkHistoryProfileStats) => number) =>
-    withStats.length
-      ? [...withStats].sort((a, b) => read(b.bestStats!) - read(a.bestStats!) || a.rank - b.rank)[0]
-      : null;
-  const effRows = withStats.filter((r) => r.bestStats?.efficiency !== null && r.bestStats?.efficiency !== undefined);
+
+  const pickRanked = (
+    read: (s: BenchmarkHistoryProfileStats) => number | null | undefined,
+    direction: 'min' | 'max',
+    tieEpsilon: number,
+    tieBreak?: (a: BenchmarkHistoryProfileStats, b: BenchmarkHistoryProfileStats) => number,
+  ): LeaderboardChampionEntry | null => {
+    const items: Array<{ row: BenchmarkHistoryLeaderboardRow; value: number }> = [];
+    for (const row of withStats) {
+      const value = read(row.bestStats!);
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        items.push({ row, value });
+      }
+    }
+    if (items.length === 0) return null;
+
+    items.sort((a, b) => {
+      const diff = direction === 'min' ? a.value - b.value : b.value - a.value;
+      if (diff !== 0) return diff;
+      if (tieBreak) {
+        const tb = tieBreak(a.row.bestStats!, b.row.bestStats!);
+        if (tb !== 0) return tb;
+      }
+      return a.row.rank - b.row.rank;
+    });
+
+    const bestValue = items[0].value;
+    let tiedCount = 0;
+    for (let i = 1; i < items.length; i++) {
+      if (Math.abs(items[i].value - bestValue) <= tieEpsilon) tiedCount += 1;
+    }
+    const fieldAverage = items.reduce((sum, it) => sum + it.value, 0) / items.length;
+
+    return {
+      leader: items[0].row,
+      runnerUp: items[1]?.row ?? null,
+      value: bestValue,
+      runnerUpValue: items[1]?.value ?? null,
+      tiedCount,
+      fieldAverage,
+    };
+  };
+
+  const entries = {
+    cpuPeak: pickRanked((s) => s.peakTemps.cpu, 'min', 0.05),
+    gpuHotspot: pickRanked((s) => s.peakTemps.hotspot, 'min', 0.05),
+    gpuEdge: pickRanked((s) => s.peakTemps.edge, 'min', 0.05),
+    gpuVram: pickRanked((s) => s.peakTemps.vram, 'min', 0.05),
+    coolant: pickRanked((s) => s.peakTemps.coolant, 'min', 0.05),
+    ssd: pickRanked((s) => s.peakTemps.ssd, 'min', 0.05),
+    dimm: pickRanked((s) => s.peakTemps.dimm, 'min', 0.05),
+    caseAir: pickRanked((s) => s.peakTemps.caseAir, 'min', 0.05),
+    psu: pickRanked((s) => s.peakTemps.psu, 'min', 0.05),
+    thermalHeadroom: pickRanked((s) => s.minHeadroomC, 'max', 0.05),
+    gamingCpu: pickRanked((s) => s.gamingTemps?.cpuPeakC, 'min', 0.05),
+    gamingGpu: pickRanked((s) => s.gamingTemps?.hotspotPeakC, 'min', 0.05),
+    quietestMean: pickRanked((s) => s.noiseMeanDba, 'min', 0.05),
+    quietestPeak: pickRanked((s) => s.noisePeakDba, 'min', 0.05),
+    cleanestDust: pickRanked((s) => s.dustIngressMg, 'min', 0.005),
+    lowestUnfiltered: pickRanked((s) => s.unfilteredIntakeCfmMean, 'min', 0.05),
+    mostEfficient: pickRanked((s) => s.efficiency, 'max', 0.05),
+    leastOverrun: pickRanked((s) => s.overTargetSec, 'min', 0.05, (a, b) => a.thermalViolationDegSec - b.thermalViolationDegSec),
+    bestThermalScore: pickRanked((s) => s.subScores.thermal, 'max', 0.05),
+    bestHeatSoak: pickRanked((s) => s.subScores.heatSoak, 'max', 0.05),
+    bestFaultGuard: pickRanked((s) => s.subScores.faultResilience, 'max', 0.05),
+    bestDustStress: pickRanked((s) => s.subScores.dustResilience, 'max', 0.05),
+    mostStable: pickRanked((s) => s.subScores.stability, 'max', 0.05, (a, b) => a.rpmReversals - b.rpmReversals),
+  };
+
+  const scenarioMap = new Map<string, string>();
+  for (const row of withStats) {
+    for (const sc of row.bestStats?.scenarioScores ?? []) {
+      if (!scenarioMap.has(sc.id)) scenarioMap.set(sc.id, sc.label);
+    }
+  }
+  const scenarios: LeaderboardScenarioChampion[] = [];
+  for (const [scenarioId, scenarioLabel] of scenarioMap.entries()) {
+    const ranked = pickRanked(
+      (s) => s.scenarioScores?.find((sc) => sc.id === scenarioId)?.score,
+      'max',
+      0.05,
+    );
+    if (!ranked) continue;
+    const leaderGrade = ranked.leader.bestStats!.scenarioScores!.find((sc) => sc.id === scenarioId)!.grade;
+    scenarios.push({
+      ...ranked,
+      scenarioId,
+      scenarioLabel,
+      leaderGrade,
+    });
+  }
+
+  const gradeCounts: Record<ScoreGrade, number> = { S: 0, A: 0, B: 0, C: 0, D: 0, F: 0 };
+  for (const row of rows) {
+    gradeCounts[row.bestGrade] = (gradeCounts[row.bestGrade] ?? 0) + 1;
+  }
+
+  const fieldSummary = {
+    totalProfiles: rows.length,
+    withStatsCount: withStats.length,
+    gradeCounts,
+    zeroOverrunCount: withStats.filter((r) => r.bestStats!.overTargetSec === 0).length,
+    passingCount: rows.filter((r) => ['S', 'A', 'B', 'C'].includes(r.bestGrade)).length,
+    averageScore: rows.length ? rows.reduce((sum, r) => sum + r.bestScore, 0) / rows.length : null,
+  };
 
   return {
     overall: rows[0] ?? null,
-    coolestCpu: pickMin((s) => s.peakTemps.cpu),
-    coolestGpu: pickMin((s) => s.peakTemps.hotspot),
-    quietest: pickMin((s) => s.noiseMeanDba),
-    cleanestDust: pickMin((s) => s.dustIngressMg),
-    mostEfficient: effRows.length
-      ? [...effRows].sort((a, b) => (b.bestStats!.efficiency ?? 0) - (a.bestStats!.efficiency ?? 0) || a.rank - b.rank)[0]
-      : null,
+    podium: rows.slice(0, 3),
+    coolestCpu: entries.cpuPeak?.leader ?? null,
+    coolestGpu: entries.gpuHotspot?.leader ?? null,
+    quietest: entries.quietestMean?.leader ?? null,
+    cleanestDust: entries.cleanestDust?.leader ?? null,
+    mostEfficient: entries.mostEfficient?.leader ?? null,
+    entries,
+    scenarios,
+    fieldSummary,
   };
 }
 
@@ -983,6 +1100,7 @@ export function buildBenchmarkReport({
   profiles,
   savedAt = new Date().toISOString(),
   stages: stagesOverride,
+  ignoreEfficiency = false,
 }: {
   results: BenchmarkResult[];
   suiteId: BenchmarkSuiteId;
@@ -994,6 +1112,7 @@ export function buildBenchmarkReport({
   profiles?: readonly ProfileDefinition[] | Record<ProfileId, ProfileDefinition>;
   savedAt?: string;
   stages?: readonly BenchmarkStage[];
+  ignoreEfficiency?: boolean;
 }): BenchmarkHistoryReport {
   const { label: suiteLabel, stages: suiteStages } = BENCHMARK_SUITES[suiteId];
   // History entries can predate the current stage list; rebuild reports with their stored stages.
@@ -1035,7 +1154,8 @@ export function buildBenchmarkReport({
     workloadSwitchWindowSeconds: TRANSITION_SECONDS,
     inputs,
     thermalTargetsC: Object.fromEntries(COOLING_TARGETS.map(([, label, target]) => [label, target])),
-    scoreWeights: COOLING_SCORE_WEIGHTS,
+    scoreWeights: ignoreEfficiency ? IGNORE_EFFICIENCY_SCORE_WEIGHTS : COOLING_SCORE_WEIGHTS,
+    ...(ignoreEfficiency ? { ignoreEfficiency: true } : {}),
     winningProfiles: winning.map(({ profileId }) => profileName(profileId)),
     profiles: ranked.map(({ profileId, rank, averageScore, grade, subScores, readings, ...metrics }) => ({
       rank,
@@ -1097,6 +1217,7 @@ export function summarizeBenchmarkHistoryEntry(
     winnerGrade: top?.scoredResults.grade ?? 'F',
     ambientC: report.inputs.ambientC,
     dustPct: Math.round((report.inputs.uncertainties.dustBuildup ?? 0) * 100),
+    ...(report.ignoreEfficiency ? { ignoreEfficiency: true } : {}),
     profiles: report.profiles.map((profileEntry) => {
       const { profileId, profile, scoredResults } = profileEntry;
       const stages = profileEntry.stages.map((s) => s.conditions);

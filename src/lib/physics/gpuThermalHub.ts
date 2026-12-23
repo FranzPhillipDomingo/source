@@ -69,7 +69,12 @@ export type GpuWorkerReplyMessage =
   | { kind: 'air'; reqId: number; ok: true; air: ArrayBuffer }
   | { kind: 'air'; reqId: number; ok: false };
 
-const CLIENT_TIMEOUT_MS = 6000;
+const CLIENT_TIMEOUT_MS = 4000;
+export const MAX_DISPATCH_SLOTS = 4;
+const MAX_SAFE_GPU_BATCH_MS = 250;
+const GPU_TDR_ABORT_MS = 1200;
+const BREATHER_MIN_ELAPSED_MS = 20;
+const MAX_BREATHER_MS = 20;
 
 export class RemoteGpuThermalClient implements GpuThermalBackend {
   private active = true;
@@ -324,9 +329,12 @@ export class GpuComputeHub {
   private failed = false;
   private readonly ports = new Map<number, MessagePort>();
   private readonly queued = new Map<number, QueuedRequest>();
+  private readonly pendingSyncAir: Array<{ slotId: number; reqId: number; airLength: number }> = [];
   private readonly inFlightSlots = new Set<number>();
   private inFlightRings = 0;
   private flushScheduled = false;
+  private breatherTimer: ReturnType<typeof setTimeout> | undefined;
+  private emaPerSlotMs = 0;
   private emaBatchMs = 0;
   private completedBatches = 0;
 
@@ -409,6 +417,9 @@ export class GpuComputeHub {
       }
     }
     this.queued.delete(slotId);
+    for (let i = this.pendingSyncAir.length - 1; i >= 0; i--) {
+      if (this.pendingSyncAir[i].slotId === slotId) this.pendingSyncAir.splice(i, 1);
+    }
     this.solver?.resetSlot?.(slotId);
     this.scheduleFlush();
   }
@@ -416,10 +427,16 @@ export class GpuComputeHub {
   private handleWorkerMessage(slotId: number, data: GpuWorkerTickMessage) {
     if (this.disposed || this.failed) return;
     if (data.kind === 'syncAir') {
-      void this.handleSyncAir(slotId, data.reqId, data.airLength);
+      this.pendingSyncAir.push({ slotId, reqId: data.reqId, airLength: data.airLength });
+      this.scheduleFlush();
       return;
     }
     if (data.kind !== 'advance') return;
+
+    if (this.initialized && this.solver && slotId >= this.solver.slotCapacity) {
+      this.replyRetryCpu(slotId, data.reqId);
+      return;
+    }
 
     // Before WebGPU finishes compiling shaders, spill uploadAir ticks to CPU immediately.
     if (!this.initialized || !this.solver) {
@@ -429,10 +446,11 @@ export class GpuComputeHub {
       }
     } else {
       const connected = Math.max(1, this.ports.size);
-      const targetBatch = connected <= 1 ? 1 : Math.ceil(connected / this.solver.ringCount);
+      const targetBatch = Math.min(MAX_DISPATCH_SLOTS, connected <= 1 ? 1 : Math.ceil(connected / this.solver.ringCount));
       const gpuSaturated = this.inFlightRings >= this.solver.ringCount && this.countReady() >= targetBatch;
       const gpuSlower =
-        this.completedBatches >= 4 && data.cpuEstimateMs > 0 && this.emaBatchMs > data.cpuEstimateMs * 1.15;
+        (this.completedBatches >= 2 && this.emaBatchMs > MAX_SAFE_GPU_BATCH_MS) ||
+        (this.completedBatches >= 4 && data.cpuEstimateMs > 0 && this.emaPerSlotMs > data.cpuEstimateMs * 1.15);
       if ((gpuSaturated || gpuSlower) && data.uploadAir) {
         this.replyRetryCpu(slotId, data.reqId);
         return;
@@ -467,9 +485,8 @@ export class GpuComputeHub {
     const shouldRelease =
       this.initialized &&
       this.solver !== undefined &&
-      this.completedBatches >= 4 &&
-      data.cpuEstimateMs > 0 &&
-      this.emaBatchMs > data.cpuEstimateMs * 1.15 &&
+      ((this.completedBatches >= 2 && this.emaBatchMs > MAX_SAFE_GPU_BATCH_MS) ||
+        (this.completedBatches >= 4 && data.cpuEstimateMs > 0 && this.emaPerSlotMs > data.cpuEstimateMs * 1.15)) &&
       !data.uploadAir;
     if (shouldRelease) {
       input.readbackAir = true;
@@ -477,6 +494,16 @@ export class GpuComputeHub {
 
     this.queued.set(slotId, { slotId, reqId: data.reqId, releaseToCpu: shouldRelease, input });
     this.scheduleFlush();
+  }
+
+  private async dispatchSyncAir(item: { slotId: number; reqId: number; airLength: number }) {
+    try {
+      await this.handleSyncAir(item.slotId, item.reqId, item.airLength);
+    } finally {
+      this.inFlightSlots.delete(item.slotId);
+      this.inFlightRings = Math.max(0, this.inFlightRings - 1);
+      this.scheduleFlush();
+    }
   }
 
   private async handleSyncAir(slotId: number, reqId: number, airLength: number) {
@@ -516,12 +543,17 @@ export class GpuComputeHub {
 
   private scheduleFlush() {
     if (this.disposed || this.failed || !this.initialized || !this.solver) return;
+    if (this.breatherTimer !== undefined) return;
     if (this.inFlightRings >= this.solver.ringCount) return;
+    if (this.pendingSyncAir.some((item) => !this.inFlightSlots.has(item.slotId))) {
+      this.flushNow();
+      return;
+    }
     const ready = this.countReady();
     if (ready === 0) return;
 
     const connected = Math.max(1, this.ports.size);
-    const targetBatch = connected <= 1 ? 1 : Math.ceil(connected / this.solver.ringCount);
+    const targetBatch = Math.min(MAX_DISPATCH_SLOTS, connected <= 1 ? 1 : Math.ceil(connected / this.solver.ringCount));
     if (ready >= targetBatch || this.inFlightRings > 0) {
       this.flushNow();
       return;
@@ -540,11 +572,21 @@ export class GpuComputeHub {
     if (this.disposed || this.failed || !this.initialized || !this.solver?.available) return;
     if (this.inFlightRings >= this.solver.ringCount) return;
 
+    const syncIdx = this.pendingSyncAir.findIndex((item) => !this.inFlightSlots.has(item.slotId));
+    if (syncIdx >= 0) {
+      const [syncItem] = this.pendingSyncAir.splice(syncIdx, 1);
+      this.inFlightSlots.add(syncItem.slotId);
+      this.inFlightRings++;
+      void this.dispatchSyncAir(syncItem);
+      return;
+    }
+
+    const maxBatch = Math.min(this.solver.slotCapacity, MAX_DISPATCH_SLOTS);
     const batch: QueuedRequest[] = [];
     for (const [slotId, item] of this.queued) {
       if (this.inFlightSlots.has(slotId)) continue;
       batch.push(item);
-      if (batch.length >= this.solver.slotCapacity) break;
+      if (batch.length >= maxBatch) break;
     }
     if (batch.length === 0) return;
 
@@ -579,6 +621,8 @@ export class GpuComputeHub {
     }
 
     this.completedBatches++;
+    const perSlotMs = elapsed / Math.max(1, batch.length);
+    this.emaPerSlotMs = this.completedBatches === 1 ? perSlotMs : this.emaPerSlotMs * 0.75 + perSlotMs * 0.25;
     this.emaBatchMs = this.completedBatches === 1 ? elapsed : this.emaBatchMs * 0.75 + elapsed * 0.25;
 
     for (let i = 0; i < batch.length; i++) {
@@ -612,6 +656,19 @@ export class GpuComputeHub {
       }
     }
 
+    if (elapsed > GPU_TDR_ABORT_MS) {
+      this.failAll();
+      return;
+    }
+    if (elapsed >= BREATHER_MIN_ELAPSED_MS && !this.disposed && !this.failed) {
+      const delay = Math.min(MAX_BREATHER_MS, Math.max(4, Math.ceil(elapsed * 0.25)));
+      this.breatherTimer = setTimeout(() => {
+        this.breatherTimer = undefined;
+        this.scheduleFlush();
+      }, delay);
+      return;
+    }
+
     this.scheduleFlush();
   }
 
@@ -639,10 +696,23 @@ export class GpuComputeHub {
     if (this.failed || this.disposed) return;
     this.failed = true;
     this.flushScheduled = false;
+    clearTimeout(this.breatherTimer);
+    this.breatherTimer = undefined;
     for (const item of this.queued.values()) {
       this.replyFailure(item.slotId, item.reqId);
     }
     this.queued.clear();
+    for (const item of this.pendingSyncAir) {
+      const port = this.ports.get(item.slotId);
+      if (port) {
+        try {
+          port.postMessage({ kind: 'air', reqId: item.reqId, ok: false } satisfies GpuWorkerReplyMessage);
+        } catch {
+          // Ignore closed port.
+        }
+      }
+    }
+    this.pendingSyncAir.length = 0;
     for (const port of this.ports.values()) {
       port.onmessage = null;
       port.onmessageerror = null;
@@ -662,7 +732,10 @@ export class GpuComputeHub {
     if (this.disposed) return;
     this.disposed = true;
     this.flushScheduled = false;
+    clearTimeout(this.breatherTimer);
+    this.breatherTimer = undefined;
     this.queued.clear();
+    this.pendingSyncAir.length = 0;
     for (const port of this.ports.values()) {
       port.onmessage = null;
       port.onmessageerror = null;

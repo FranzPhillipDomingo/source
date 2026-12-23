@@ -49,6 +49,7 @@ function cpuPackageCorrectionC(cpuW: number) {
 
 // J/K. Effective thermal masses of package, AIO coolant, GPU, peripherals, PSU, and chassis shell.
 const CAPACITIES = [8, 240, 6, 12, 15, 105, 15, 13, 13, 75, 360] as const;
+const INV_CAPACITIES = CAPACITIES.map((c) => 1 / c);
 export const THERMAL_NODE_COUNT = CAPACITIES.length;
 const CPU = 0, LOOP = 1, HOTSPOT = 2, EDGE = 3, VRAM = 4, GPU = 5, SSD = 6, DIMM1 = 7, DIMM3 = 8, PSU = 9, CHASSIS = 10;
 const SLOW_SOAK_NODES = [LOOP, GPU, SSD, DIMM1, DIMM3, PSU, CHASSIS] as const;
@@ -146,6 +147,8 @@ export class ThermalModel {
   private lastGpuSummary?: GpuAirSummary;
   private lastGpuH = 0;
   private emaCpuTickMs = 0;
+  private lastFilledAmbientC = NaN;
+  private lastFilledTemp?: Float32Array;
 
   get isAirGpuResident() { return this.airGpuResident; }
   get lastThermalSummary() { return this.lastGpuSummary; }
@@ -173,6 +176,8 @@ export class ThermalModel {
     this.airGpuResident = false;
     this.lastAirSum = 0;
     this.lastGpuSummary = undefined;
+    this.lastFilledAmbientC = NaN;
+    this.lastFilledTemp = undefined;
   }
 
   rebuild(field: AirflowSnapshot, cells: Uint32Array, gpuPlenumCells?: Uint32Array, hosePocketCells?: Uint32Array) {
@@ -190,6 +195,8 @@ export class ThermalModel {
     this.airGpuResident = false;
     this.lastAirSum = 0;
     this.lastGpuSummary = undefined;
+    this.lastFilledAmbientC = NaN;
+    this.lastFilledTemp = undefined;
     this.air.fill(0);
     this.nextAir.fill(0);
     this.areas.fill(-1);
@@ -328,6 +335,7 @@ export class ThermalModel {
       }
     }
     this.airGpuResident = false;
+    this.lastGpuSummary = undefined;
   }
 
   async syncAirFromGpu(gpu: GpuThermalBackend, field: AirflowSnapshot): Promise<void> {
@@ -342,6 +350,7 @@ export class ThermalModel {
       }
     }
     this.airGpuResident = false;
+    this.lastGpuSummary = undefined;
   }
 
   airWarmingFromSummary(summary: GpuAirSummary, h: number) {
@@ -771,14 +780,37 @@ export class ThermalModel {
       this.emaCpuTickMs = this.emaCpuTickMs === 0 ? cpuMs : this.emaCpuTickMs * 0.75 + cpuMs * 0.25;
       exhaustW = cpuRes.exhaustW;
       surfaceLossW = cpuRes.surfaceLossW;
-      temp.fill(amb);
+      const cellFlags = this.cellFlags;
+      const tExch = this.tExch;
+      let airMax = 0;
+      let gpuPlenumSum = 0;
+      let hosePocketSum = 0;
+      let stagnantHotCount = 0;
+      const warmRise: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+      if (temp !== this.lastFilledTemp || amb !== this.lastFilledAmbientC) {
+        temp.fill(amb);
+        this.lastFilledTemp = temp;
+        this.lastFilledAmbientC = amb;
+      }
       const finalAir = this.air;
       for (let idx = 0; idx < fluidCount; idx++) {
         const offset = finalAir[fluidS[idx]];
         temp[fluidC[idx]] = amb + offset;
         finalAirC += offset;
+        if (offset > airMax) airMax = offset;
+        const flags = cellFlags[idx];
+        if ((flags & 1) !== 0 && offset >= 10) stagnantHotCount++;
+        if ((flags & 2) !== 0) gpuPlenumSum += offset;
+        if ((flags & 4) !== 0) hosePocketSum += offset;
+        const bucket = (flags >> 3) & 7;
+        if (bucket >= 1 && bucket <= 5) {
+          warmRise[bucket - 1] += tExch[idx] * offset;
+        }
       }
+      for (let b = 0; b < 5; b++) warmRise[b] *= h;
       this.lastAirSum = finalAirC;
+      this.lastGpuSummary = { airSum: finalAirC, airMax, gpuPlenumSum, hosePocketSum, stagnantHotCount, warmRise };
+      this.lastGpuH = h;
     }
     let storedJ = (finalAirC - initialAirC) * airCapacity;
     for (let n = 0; n < CAPACITIES.length; n++) storedJ += CAPACITIES[n] * (nodes[n] - before[n]);
@@ -804,6 +836,10 @@ export class ThermalModel {
     const coupledNode = this.coupledNode;
     const pureEnd = pureCount * 8;
     const boundEnd = boundaryCount * 4;
+    let air = this.air;
+    let next = this.nextAir;
+    const nx = this.nx;
+    const slab = this.slab;
 
     for (let step = 0; step < count; step++) {
       rates.set(power);
@@ -832,10 +868,6 @@ export class ThermalModel {
       rates[DIMM3] -= airCondCapSum[DIMM3] * nodeOffset[DIMM3];
       rates[PSU] -= airCondCapSum[PSU] * nodeOffset[PSU];
 
-      const air = this.air;
-      const next = this.nextAir;
-      const nx = this.nx;
-      const slab = this.slab;
       for (let o = 0; o < pureEnd; o += 8) {
         const s = stepU32[o];
         const at = air[s];
@@ -871,10 +903,13 @@ export class ThermalModel {
       }
       exhaustW += out * airCapacity;
       rates[CHASSIS] += wallAirSum * airCapacity - chassisOffset * wallConductanceSum;
-      this.air = next;
-      this.nextAir = air;
-      for (let n = 0; n < CAPACITIES.length; n++) nodes[n] += h * rates[n] / CAPACITIES[n];
+      const tmp = air;
+      air = next;
+      next = tmp;
+      for (let n = 0; n < CAPACITIES.length; n++) nodes[n] += h * rates[n] * INV_CAPACITIES[n];
     }
+    this.air = air;
+    this.nextAir = next;
     return { exhaustW: exhaustW / count, surfaceLossW: wallW / count };
   }
 

@@ -7,3 +7,4 @@ testing/*/backup-main.json
 testing/*/*.exe
 testing/*/*.out
 testing/*/*.err
+.run-checkpoints/

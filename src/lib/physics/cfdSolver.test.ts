@@ -1077,4 +1077,99 @@ describe('3D MAC CFD and Thermal Solver', { timeout: 25000 }, () => {
     expect(switchedOff.bottomSpacers).toBeUndefined();
     expect(switchedOff.pressuresPa.gpuPlenum).toBeLessThan(withSpacers.pressuresPa.gpuPlenum);
   });
+
+  it('uses per-hardware acoustic reference (3000 RPM / 44.5 dBA) when arcticP12ProPst is installed on radiator', () => {
+    const base = PROFILES.stable;
+    const makeTestProfile = (id: string, radHw: 'corsairRs120' | 'arcticP12ProPst') => ({
+      ...base,
+      id,
+      label: id,
+      baseProfileId: 'stable',
+      caseLayout: 'verticalAerodeck' as const,
+      fanHardware: readFanHardware({
+        radiator: radHw,
+        top: 'lianLiB4StockSlim',
+        bottom: 'arcticP12ProReverse',
+        aerodeck: 'arcticP12ProPstCo',
+      }),
+      controls: {
+        radiator: { ...base.controls.radiator, curve: `${id}-rad`, minPercent: 5 },
+        top: { ...base.controls.top, curve: `${id}-top`, minPercent: 10 },
+        bottom: { ...base.controls.bottom!, curve: `${id}-bot`, minPercent: 5 },
+        aerodeck: { ...base.controls.bottom!, curve: `${id}-ad`, minPercent: 8 },
+        pump: { ...base.controls.pump, curve: `${id}-pump`, minPercent: 0 },
+      },
+      curves: [
+        { kind: 'flat' as const, name: `${id}-rad`, percent: 50 },
+        { kind: 'flat' as const, name: `${id}-top`, percent: 10 },
+        { kind: 'flat' as const, name: `${id}-bot`, percent: 5 },
+        { kind: 'flat' as const, name: `${id}-ad`, percent: 8 },
+        { kind: 'flat' as const, name: `${id}-pump`, percent: 0 },
+      ],
+    });
+    registerProfiles([
+      makeTestProfile('noiseRs120Rad', 'corsairRs120'),
+      makeTestProfile('noiseP12ProRad', 'arcticP12ProPst'),
+    ]);
+    const mRs = new B4CFDSolver(makeInputs({ profileId: 'noiseRs120Rad' })).equilibrate(makeInputs({ profileId: 'noiseRs120Rad' }), 4);
+    const mP12 = new B4CFDSolver(makeInputs({ profileId: 'noiseP12ProRad' })).equilibrate(makeInputs({ profileId: 'noiseP12ProRad' }), 4);
+    // At 50% PWM: RS120 is 1048/2100 = 0.50 -> 38.5 + 42*log10(0.5) = 25.86 dBA; P12 Pro PST is 1720/3000 = 0.573 -> 44.5 + 42*log10(0.573) = 34.34 dBA.
+    expect(mP12.diagnostics.noiseDba).toBeGreaterThan(mRs.diagnostics.noiseDba + 3);
+  });
+
+  it('models GPU-top and PSU-side cable obstruction across horizontal and vertical layouts and benchmark runs', () => {
+    for (const profileId of ['alpha4', 'stable200Aerodeck'] as const) {
+      const clearInputs = makeInputs({
+        profileId,
+        cpuWatts: 72,
+        gpuWatts: 270,
+        uncertainties: { ...DEFAULT_UNCERTAINTIES, cableObstruction: 0 },
+      });
+      const blockedInputs = makeInputs({
+        profileId,
+        cpuWatts: 72,
+        gpuWatts: 270,
+        uncertainties: { ...DEFAULT_UNCERTAINTIES },
+      });
+      const clear = new B4CFDSolver(clearInputs).equilibrate(clearInputs, 12);
+      const blockedSolver = new B4CFDSolver(blockedInputs);
+      const blocked = blockedSolver.equilibrate(blockedInputs, 12);
+
+      // Default cableObstruction (1.0) cuts Screen Cooling CFM by ~50-80% while conserving mass and heat.
+      const dropRatio = 1 - blocked.flowsCfm.gpuScreenCooling / Math.max(1e-6, clear.flowsCfm.gpuScreenCooling);
+      expect(dropRatio).toBeGreaterThan(0.45);
+      expect(dropRatio).toBeLessThan(0.85);
+      expect(blocked.flowsCfm.balanceErrorCfm).toBeLessThan(0.01);
+      expect(Math.abs(blocked.heatBalance.residualW)).toBeLessThan(0.2);
+
+      // Verify solid cable core cell over Screen Cooling, fluid perimeter cutout cell, and PSU-side solid trunk
+      if (profileId === 'alpha4') {
+        expect(blockedSolver.cellType[cellIndex(28, 10, 8)]).toBe(CELL_SOLID);
+        expect(blockedSolver.cellType[cellIndex(26, 10, 4)]).toBe(CELL_AIR);
+        expect(blockedSolver.cellType[cellIndex(33, 17, 9)]).toBe(CELL_SOLID);
+      } else {
+        const vb = blockedSolver.gridBounds;
+        expect(blockedSolver.cellType[cellIndex(20, 28, 8, vb.nx, vb.ny)]).toBe(CELL_SOLID);
+        expect(blockedSolver.cellType[cellIndex(20, 26, 4, vb.nx, vb.ny)]).toBe(CELL_AIR);
+        expect(blockedSolver.cellType[cellIndex(13, 33, 9, vb.nx, vb.ny)]).toBe(CELL_SOLID);
+      }
+      expect(
+        blocked.flowsCfm.gpuSideFins > clear.flowsCfm.gpuSideFins ||
+          blocked.physicalTemps.hotspot > clear.physicalTemps.hotspot,
+      ).toBe(true);
+    }
+
+    const stages: BenchmarkStage[] = [{ workload: 'gaming4k', seconds: 1 }];
+    const [benchClear] = runBenchmark(
+      { inputs: makeInputs({ profileId: 'alpha4', uncertainties: { ...DEFAULT_UNCERTAINTIES, cableObstruction: 0 } }), profiles: ['alpha4'] },
+      () => {},
+      stages,
+    );
+    const [benchBlocked] = runBenchmark(
+      { inputs: makeInputs({ profileId: 'alpha4' }), profiles: ['alpha4'] },
+      () => {},
+      stages,
+    );
+    expect(benchBlocked.averageScore).not.toBe(benchClear.averageScore);
+  });
 });

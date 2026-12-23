@@ -6,7 +6,7 @@ it('resets each beta to the same temperature and applies the same dust during st
   const stages = BENCHMARK_SUITES.environment.stages.map((stage) => ({ ...stage, seconds: 0.25 }));
   const inputs = {
     ambientC: 27, profileId: 'beta2', cpuWatts: 22, gpuWatts: 18, gpuZeroRpm: true,
-    uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: 0.2 }, faults: DEFAULT_FAULTS,
+    uncertainties: { ...DEFAULT_UNCERTAINTIES, dustBuildup: 0.1 }, faults: DEFAULT_FAULTS,
   };
   const profiles = ['beta2', 'profileAlpha'];
   const dustByProfile = new Map<string, number[]>();
@@ -19,7 +19,7 @@ it('resets each beta to the same temperature and applies the same dust during st
 
   for (const result of results) {
     expect(result.readings[0].cpuStartC).toBe(inputs.ambientC);
-    expect(dustByProfile.get(result.profileId)).toEqual([0.2, 0.2, 0.55, 0.55]);
+    expect(dustByProfile.get(result.profileId)).toEqual([0.1, 0.1, 0.2, 0.2]);
   }
   const reversed = runBenchmark({ inputs, profiles: [...profiles].reverse() }, () => {}, stages);
   expect(reversed).toEqual([...results].reverse());

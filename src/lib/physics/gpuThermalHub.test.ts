@@ -7,7 +7,7 @@ import {
   type BenchmarkSolverState,
 } from './benchmark';
 import { DEFAULT_FAULTS, DEFAULT_UNCERTAINTIES, WORKLOAD_PRESETS } from './cfdSolver';
-import { GpuComputeHub, RemoteGpuThermalClient } from './gpuThermalHub';
+import { GpuComputeHub, MAX_DISPATCH_SLOTS, RemoteGpuThermalClient } from './gpuThermalHub';
 import {
   CELL_WORDS,
   MAX_AIR_LENGTH,
@@ -299,5 +299,100 @@ describe('WebGPU benchmark assist and shared compute hub', () => {
     client.dispose();
     hub.dispose();
     expect(step.value[0].averageScore).toBeGreaterThan(50);
+  });
+
+  it('caps advanceBatch to MAX_DISPATCH_SLOTS and spills out-of-range slots cleanly', async () => {
+    const refSolver = createReferenceSolver(4);
+    const hub = new GpuComputeHub({
+      createSolver: async () => refSolver,
+      onBackend: () => {},
+    });
+    hub.handleControl({ kind: 'init', maxSlots: 4 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const ports: MessagePort[] = [];
+    const replies: Array<{ slot: number; data: unknown }> = [];
+    for (let s = 0; s < 6; s++) {
+      const ch = new MessageChannel();
+      ports.push(ch.port2);
+      ch.port2.onmessage = ({ data }) => replies.push({ slot: s, data });
+      hub.handleControl({ kind: 'attach', slotId: s, port: ch.port1 });
+    }
+
+    // Slot 5 is >= slotCapacity (4) and should spill immediately with retryCpu: true.
+    ports[5].postMessage({
+      kind: 'advance',
+      reqId: 99,
+      count: 1,
+      tickCount: 1,
+      fluidCount: 1,
+      chassisNode: 10,
+      nx: 44,
+      slab: 44 * 29,
+      airLength: MAX_AIR_LENGTH,
+      hBoard: 0,
+      uploadAir: true,
+      readbackAir: false,
+      cpuEstimateMs: 1,
+      nodeInitial: new Float32Array(THERMAL_NODE_COUNT).buffer,
+      nodeSettings: new Float32Array(THERMAL_NODE_COUNT * NODE_WORDS).buffer,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(replies.some((r) => r.slot === 5 && (r.data as { retryCpu?: boolean }).retryCpu === true)).toBe(true);
+    expect(MAX_DISPATCH_SLOTS).toBe(4);
+
+    for (const p of ports) p.close();
+    hub.dispose();
+  });
+
+  it('aborts GPU cleanly if a batch exceeds the TDR safety threshold', async () => {
+    const backends: string[] = [];
+    const slowSolver: BatchedGpuSolverLike = {
+      available: true,
+      slotCapacity: 4,
+      ringCount: 1,
+      async advanceBatch(batch) {
+        await new Promise((r) => setTimeout(r, 1250));
+        return batch.map(() => ({
+          ticks: [{
+            nodes: new Float32Array(THERMAL_NODE_COUNT),
+            exhaustW: 0,
+            surfaceLossW: 0,
+            airSummary: { airSum: 0, airMax: 0, gpuPlenumSum: 0, hosePocketSum: 0, stagnantHotCount: 0, warmRise: [0, 0, 0, 0, 0] },
+          }],
+        }));
+      },
+      dispose() {},
+    };
+    const hub = new GpuComputeHub({
+      createSolver: async () => slowSolver,
+      onBackend: (b) => backends.push(b),
+    });
+    hub.handleControl({ kind: 'init', maxSlots: 4 });
+    const ch = new MessageChannel();
+    hub.handleControl({ kind: 'attach', slotId: 0, port: ch.port1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    ch.port2.postMessage({
+      kind: 'advance',
+      reqId: 1,
+      count: 1,
+      tickCount: 1,
+      fluidCount: 1,
+      chassisNode: 10,
+      nx: 44,
+      slab: 44 * 29,
+      airLength: MAX_AIR_LENGTH,
+      hBoard: 0,
+      uploadAir: false,
+      readbackAir: false,
+      cpuEstimateMs: 1,
+      nodeInitial: new Float32Array(THERMAL_NODE_COUNT).buffer,
+      nodeSettings: new Float32Array(THERMAL_NODE_COUNT * NODE_WORDS).buffer,
+    });
+    await new Promise((r) => setTimeout(r, 1320));
+    expect(backends).toEqual(['gpu', 'cpu']);
+    ch.port2.close();
+    hub.dispose();
   });
 });

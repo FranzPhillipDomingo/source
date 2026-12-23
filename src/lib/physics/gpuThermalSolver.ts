@@ -7,14 +7,17 @@ const MAX_SOLID_LINKS = 3;
 export const CELL_WORDS = 12;
 export const NODE_WORDS = 6 + 2 * MAX_SOLID_LINKS;
 export const MAX_BATCH_SLOTS = 16;
+export const MAX_GPU_SLOTS = 6;
 export const MAX_GPU_SUBSTEPS = 2048;
 export const MAX_MULTI_TICKS = 4;
 export const SUMMARY_WORDS = 32;
 const SUMMARY_BYTES = SUMMARY_WORDS * 4;
 
 const INIT_TIMEOUT_MS = 5000;
-const COMPUTE_TIMEOUT_MS = 5000;
-const RING_COUNT = 2;
+const COMPUTE_TIMEOUT_MS = 2500;
+const RING_COUNT = 1;
+const MAX_SUBSTEPS_PER_SUBMIT = 64;
+const SUBSTEP_SYNC_INTERVAL = 256;
 // The TypeScript DOM library exposes the flag types but omits these enums.
 const BUFFER_USAGE = { MAP_READ: 0x0001, COPY_SRC: 0x0004, COPY_DST: 0x0008, UNIFORM: 0x0040, STORAGE: 0x0080 };
 const MAP_READ = 0x0001;
@@ -702,7 +705,7 @@ export class BatchedGpuThermalSolver implements BatchedGpuSolverLike {
       let anyAirReadback = false;
 
       this.batchParamsWords.fill(0);
-      const encoder = device.createCommandEncoder();
+      let encoder = device.createCommandEncoder();
 
       for (let b = 0; b < batch.length; b++) {
         const item = batch[b];
@@ -768,18 +771,36 @@ export class BatchedGpuThermalSolver implements BatchedGpuSolverLike {
       queue.writeBuffer(ring.batchUniforms, 0, this.batchParamsWords);
       queue.writeBuffer(ring.nodes, 0, this.stagingNodes, 0, batch.length * nodeCount * NODE_WORDS);
 
-      const pass = encoder.beginComputePass();
+      let substepsSinceSync = 0;
+
       for (let t = 0; t < maxTicks; t++) {
-        pass.setPipeline(this.advancePipeline);
-        for (let s = 0; s < maxCount; s++) {
-          pass.setBindGroup(0, ring.group, [(t * MAX_GPU_SUBSTEPS + s) * this.uniformAlign]);
-          pass.dispatchWorkgroups(maxAirGroups + nodeCount, batch.length);
+        for (let sStart = 0; sStart < maxCount; sStart += MAX_SUBSTEPS_PER_SUBMIT) {
+          const sEnd = Math.min(maxCount, sStart + MAX_SUBSTEPS_PER_SUBMIT);
+          const pass = encoder.beginComputePass();
+          pass.setPipeline(this.advancePipeline);
+          for (let s = sStart; s < sEnd; s++) {
+            pass.setBindGroup(0, ring.group, [(t * MAX_GPU_SUBSTEPS + s) * this.uniformAlign]);
+            pass.dispatchWorkgroups(maxAirGroups + nodeCount, batch.length);
+          }
+          if (sEnd === maxCount) {
+            pass.setPipeline(this.summaryPipeline);
+            pass.setBindGroup(0, ring.group, [(t * MAX_GPU_SUBSTEPS) * this.uniformAlign]);
+            pass.dispatchWorkgroups(1, batch.length);
+          }
+          pass.end();
+
+          substepsSinceSync += sEnd - sStart;
+          if (sEnd < maxCount || t + 1 < maxTicks) {
+            queue.submit([encoder.finish()]);
+            if (substepsSinceSync >= SUBSTEP_SYNC_INTERVAL) {
+              substepsSinceSync = 0;
+              await withTimeout(queue.onSubmittedWorkDone(), COMPUTE_TIMEOUT_MS);
+              if (!this.active) return undefined;
+            }
+            encoder = device.createCommandEncoder();
+          }
         }
-        pass.setPipeline(this.summaryPipeline);
-        pass.setBindGroup(0, ring.group, [(t * MAX_GPU_SUBSTEPS) * this.uniformAlign]);
-        pass.dispatchWorkgroups(1, batch.length);
       }
-      pass.end();
 
       const summaryCopyBytes = batch.length * MAX_MULTI_TICKS * SUMMARY_BYTES;
       encoder.copyBufferToBuffer(ring.summaries, 0, ring.summaryReadback, 0, summaryCopyBytes);
@@ -903,7 +924,7 @@ export async function createBatchedGpuThermalSolver(
         const maxBuffer = adapter.limits?.maxBufferSize ?? 256 * 1024 * 1024;
         const perSlotBytes = MAX_GRID_TOTAL * CELL_WORDS * 4;
         const limitSlots = Math.max(1, Math.floor(Math.min(maxStorage, maxBuffer) / perSlotBytes));
-        const slotCapacity = Math.max(1, Math.min(MAX_BATCH_SLOTS, Math.floor(maxSlots), limitSlots));
+        const slotCapacity = Math.max(1, Math.min(MAX_GPU_SLOTS, MAX_BATCH_SLOTS, Math.floor(maxSlots), limitSlots));
 
         device = await adapter.requestDevice();
         if (abandoned) {

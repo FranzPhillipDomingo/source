@@ -35,6 +35,7 @@ import {
   type RpmSweepWorkerMessage,
 } from './autoTuneSweep';
 import {
+  BENCHMARK_PROGRESS_MS,
   BENCHMARK_SUITES,
   benchmarkStageEnvironment,
   partitionBenchmarkScenarios,
@@ -45,10 +46,24 @@ import {
   type BenchmarkStage,
   type BenchmarkSuiteId,
 } from './benchmark';
-import { benchmarkWorkerLimit, createBenchmarkRun } from './benchmarkQueue';
-import { monitorBenchmarkSafety } from './benchmarkSafety';
+import {
+  benchmarkWorkerLimit,
+  createBenchmarkRun,
+  createSharedWorkerPool,
+  effectiveWorkerDuty,
+  type BenchmarkProgressCheckpoint,
+} from './benchmarkQueue';
+import { monitorBenchmarkSafety, type SafetyPressureLevel } from './benchmarkSafety';
 import { WORKLOAD_PRESETS, type SimulationInputs, type WorkloadPresetId } from './cfdSolver';
-import { coolingPerformance } from './coolingComparison';
+import {
+  coolingPerformance,
+  hasCustomThermalLimits,
+  resolveThermalLimits,
+  type CoolingScoringOptions,
+  type ThermalLimits,
+  type ThermalLimitsInput,
+} from './coolingComparison';
+import { MAX_GPU_SLOTS } from './gpuThermalSolver';
 
 export type AutoTunePhase = 'sweep' | 'baseline' | 'search' | 'checkpoint' | 'verify';
 
@@ -58,6 +73,8 @@ export interface AutoTuneRequest {
   depth: AutoTuneDepthId;
   proximity: AutoTuneProximityId;
   goal?: AutoTuneGoalId;
+  ignoreEfficiency?: boolean;
+  thermalLimits?: ThermalLimitsInput;
   targetSuiteId: BenchmarkSuiteId;
   speed: BenchmarkSpeed;
   useGpu: boolean;
@@ -121,6 +138,9 @@ export interface AutoTuneVerifyProgress {
 export interface AutoTuneProgress {
   phase: AutoTunePhase;
   phaseLabel: string;
+  goal: AutoTuneGoalId;
+  ignoreEfficiency: boolean;
+  thermalLimits: ThermalLimits;
   mode?: AutoTuneSearchMode;
   backend: 'starting' | 'gpu' | 'cpu';
   checking: boolean;
@@ -205,6 +225,7 @@ function buildBenchmarkWorkerActivities(
   stages: readonly BenchmarkStage[],
   inputs: SimulationInputs,
   metaMap: ReadonlyMap<string, { title: string; operator?: string }>,
+  scoringOptions?: CoolingScoringOptions,
 ): AutoTuneWorkerActivity[] {
   const scenarios = partitionBenchmarkScenarios(stages);
   return active.map((node, idx) => {
@@ -219,7 +240,7 @@ function buildBenchmarkWorkerActivities(
     let metrics: AutoTuneWorkerActivity['metrics'];
     if (sample && stage) {
       const env = benchmarkStageEnvironment(inputs, stage);
-      const perf = coolingPerformance(sample, env.ambientC, { ...inputs.faults, ...stage.faults });
+      const perf = coolingPerformance(sample, env.ambientC, { ...inputs.faults, ...stage.faults }, scoringOptions);
       metrics = {
         cpuC: sample.physicalTemps.cpu,
         hotspotC: sample.physicalTemps.hotspot,
@@ -243,13 +264,59 @@ function buildBenchmarkWorkerActivities(
   });
 }
 
+export type AutoTuneResumeStep =
+  | { kind: 'baseline' }
+  | { kind: 'search'; nextRound: number }
+  | { kind: 'checkpoint'; nextRound: number }
+  | { kind: 'verify' }
+  | { kind: 'pass'; nextPass: number };
+
+export interface AutoTuneSavedCheckpoint {
+  version: 1;
+  savedAt: string;
+  request: AutoTuneRequest;
+  nextStep: AutoTuneResumeStep;
+  pass: number;
+  round: number;
+  passCandidatesEvaluated: number;
+  totalRoundsCompleted: number;
+  totalCandidatesEvaluated: number;
+  sigma: number;
+  stallCount: number;
+  reheatCount: number;
+  currentBaseProfile: AutoTuneRequest['baseProfile'];
+  sweepSummary: AutoTuneFinalResult['sweepSummary'] | null;
+  baseline: EvaluatedCandidate | null;
+  bestSoFar: EvaluatedCandidate | null;
+  elites: EvaluatedCandidate[];
+  originalScreenBaseline: EvaluatedCandidate | null;
+  originalTargetBaseline: EvaluatedCandidate | null;
+  bestVerifiedOnTarget: EvaluatedCandidate | null;
+  seenSignatures: string[];
+  visitedPassDiffKeys: string[];
+  activeCurves?: ActiveCurveProfile;
+  operatorStats: Record<string, { attempts: number; improvements: number }>;
+  fullBaseline: EvaluatedCandidate | null;
+  fullVerifiedEntries: Array<[string, EvaluatedCandidate]>;
+  fullVerifiedBest: EvaluatedCandidate | null;
+  checkpointFeedback: BenchmarkResult | null;
+  lastCheckpointProfileId: string;
+  currentBestDiff: ProfileDiffEntry[];
+  roundLog: AutoTuneFinalResult['roundLog'];
+  passHistory: AutoTunePassRecord[];
+  evaluatedHistory: AutoTuneFinalResult['evaluatedHistory'];
+  phaseBenchProgress?: BenchmarkProgressCheckpoint;
+}
+
 export function createAutoTuneRun({
   request,
   logicalProcessors,
   workerLimit: initialWorkerLimit,
   createWorker,
   createGpuWorker,
+  initialCheckpoint,
   onProgress,
+  onCheckpoint,
   onPassComplete,
   onComplete,
   onFallback,
@@ -261,7 +328,9 @@ export function createAutoTuneRun({
   workerLimit?: number;
   createWorker: () => WorkerLike;
   createGpuWorker?: () => WorkerLike;
+  initialCheckpoint?: AutoTuneSavedCheckpoint;
   onProgress: (progress: AutoTuneProgress) => void;
+  onCheckpoint?: (checkpoint: AutoTuneSavedCheckpoint) => void;
   onPassComplete?: (record: AutoTunePassRecord) => void;
   onComplete: (result: AutoTuneFinalResult) => void;
   onFallback: () => void;
@@ -270,6 +339,10 @@ export function createAutoTuneRun({
 }): AutoTuneHandle {
   const depthCfg = AUTO_TUNE_DEPTHS[request.depth];
   const goal: AutoTuneGoalId = request.goal ?? 'balanced';
+  const ignoreEfficiency = Boolean(request.ignoreEfficiency);
+  const resolvedLimits = resolveThermalLimits(request.thermalLimits);
+  const customLimits = hasCustomThermalLimits(request.thermalLimits) ? resolvedLimits : undefined;
+  const policyOptions = ignoreEfficiency || customLimits ? { ignoreEfficiency, thermalLimits: customLimits } : undefined;
   const originalProfile = request.baseProfile;
   const persistentBaseId = resolvePersistentBaseProfileId(originalProfile);
   const maxPassesLimit: number | null = !request.iterateUntilBest
@@ -284,9 +357,16 @@ export function createAutoTuneRun({
   const startedAt = performance.now();
 
   let workerLimit = initialWorkerLimit;
+  let activeSpeed: BenchmarkSpeed = request.speed;
+  let activeUseGpu = request.useGpu;
+  const sharedPool = createSharedWorkerPool({
+    createWorker,
+    createGpuWorker,
+    maxGpuSlots: Math.min(benchmarkWorkerLimit(logicalProcessors, initialWorkerLimit), MAX_GPU_SLOTS),
+  });
   let pass = 1;
   let currentBaseProfile: ProfileDefinition = originalProfile;
-  let currentTargets = extractTunableTargets(currentBaseProfile);
+  let currentTargets = extractTunableTargets(currentBaseProfile, customLimits);
   let originalScreenBaseline: EvaluatedCandidate | null = null;
   let originalTargetBaseline: EvaluatedCandidate | null = null;
   let bestVerifiedOnTarget: EvaluatedCandidate | null = null;
@@ -357,11 +437,24 @@ export function createAutoTuneRun({
       .sort((a, b) => b.improvements - a.improvements || b.attempts - a.attempts);
   }
 
-  function publish(phaseLabel: string, elapsedWork: number) {
+  let lastPublishKey = '';
+  let lastPublishAt = -Infinity;
+
+  function publish(phaseLabel: string, elapsedWork: number, force = false) {
     if (stopped) return;
+    const now = performance.now();
+    const stateKey = `${phase}|${pass}|${round}|${totalCandidatesEvaluated}|${bestSoFar?.profile.id ?? ''}|${liveSweepBanks.length}|${checking}|${backend}|${paused}|${activityLog[0]?.id ?? 0}`;
+    if (!force && stateKey === lastPublishKey && now - lastPublishAt < BENCHMARK_PROGRESS_MS) {
+      return;
+    }
+    lastPublishKey = stateKey;
+    lastPublishAt = now;
     onProgress({
       phase,
       phaseLabel: `${passPrefix()}${phaseLabel}`,
+      goal,
+      ignoreEfficiency,
+      thermalLimits: resolvedLimits,
       mode,
       backend,
       checking,
@@ -393,6 +486,54 @@ export function createAutoTuneRun({
     });
   }
 
+  function emitCheckpoint(nextStep: AutoTuneResumeStep, phaseBenchProgress?: BenchmarkProgressCheckpoint) {
+    if (!onCheckpoint || stopped) return;
+    const normalizedRequest: AutoTuneRequest = {
+      ...request,
+      maxPasses: request.maxPasses === Infinity ? 'unlimited' : request.maxPasses,
+    };
+    const copiedStats: Record<string, { attempts: number; improvements: number }> = {};
+    for (const [k, v] of Object.entries(operatorStats)) {
+      copiedStats[k] = { ...v };
+    }
+    onCheckpoint({
+      version: 1,
+      savedAt: new Date().toISOString(),
+      request: normalizedRequest,
+      nextStep,
+      pass,
+      round,
+      passCandidatesEvaluated,
+      totalRoundsCompleted,
+      totalCandidatesEvaluated,
+      sigma,
+      stallCount,
+      reheatCount,
+      currentBaseProfile,
+      sweepSummary,
+      baseline,
+      bestSoFar,
+      elites: [...elites],
+      originalScreenBaseline,
+      originalTargetBaseline,
+      bestVerifiedOnTarget,
+      seenSignatures: [...seenSignatures],
+      visitedPassDiffKeys: [...visitedPassDiffKeys],
+      ...(activeCurves ? { activeCurves } : {}),
+      operatorStats: copiedStats,
+      fullBaseline,
+      fullVerifiedEntries: [...fullVerifiedById.entries()],
+      fullVerifiedBest,
+      checkpointFeedback,
+      lastCheckpointProfileId,
+      currentBestDiff: [...currentBestDiff],
+      roundLog: [...roundLog],
+      passHistory: [...passHistory],
+      evaluatedHistory: [...evaluatedHistory],
+      ...(phaseBenchProgress ? { phaseBenchProgress } : {}),
+    });
+  }
+
   function finishWithResult(
     finalBase: EvaluatedCandidate,
     finalWinner: EvaluatedCandidate,
@@ -401,6 +542,7 @@ export function createAutoTuneRun({
     converged: boolean,
   ) {
     stopped = true;
+    sharedPool.dispose(false);
     const diff = describeProfileDiff(originalProfile, finalWinner.profile);
     onComplete({
       baseProfile: originalProfile,
@@ -412,6 +554,8 @@ export function createAutoTuneRun({
       verifiedOnTargetSuite,
       targetSuiteId: request.targetSuiteId,
       goal,
+      ignoreEfficiency,
+      thermalLimits: resolvedLimits,
       sweepSummary: sweepSummary ?? { workloads: [...AUTO_TUNE_SWEEP_WORKLOADS], baseDutiesByWorkload: {}, banks: [] },
       diff,
       roundLog: [...roundLog],
@@ -428,7 +572,7 @@ export function createAutoTuneRun({
   function startPass(nextPass: number) {
     if (stopped) return;
     pass = nextPass;
-    currentTargets = extractTunableTargets(currentBaseProfile);
+    currentTargets = extractTunableTargets(currentBaseProfile, customLimits);
     round = 0;
     passCandidatesEvaluated = 0;
     sigma = pass === 1 ? 1.0 : 0.75;
@@ -531,8 +675,11 @@ export function createAutoTuneRun({
       }
 
       runSweepJobBatch(wave2Jobs, baseDutiesByWorkload, workloadSweeps, () => {
-        sweepSummary = analyzeRpmSweep(currentBaseProfile, workloadSweeps, baseDutiesByWorkload);
-        if (!stopped) runBaselinePhase();
+        sweepSummary = analyzeRpmSweep(currentBaseProfile, workloadSweeps, baseDutiesByWorkload, goal, { ignoreEfficiency });
+        if (!stopped) {
+          emitCheckpoint({ kind: 'baseline' });
+          runBaselinePhase();
+        }
       });
     });
   }
@@ -568,14 +715,11 @@ export function createAutoTuneRun({
       return Math.min(jobs.length, sum) / Math.max(1, jobs.length);
     };
 
-    const terminateWorkers = () => {
+    const releaseSweepWorkers = (healthy: boolean) => {
       clearTimeout(launchTimer);
       launchTimer = undefined;
-      for (const w of active.keys()) {
-        w.onmessage = null;
-        w.onerror = null;
-        w.onmessageerror = null;
-        w.terminate();
+      for (const w of [...active.keys()]) {
+        sharedPool.release(w, healthy);
       }
       active.clear();
       activeSweepInfo.clear();
@@ -583,11 +727,12 @@ export function createAutoTuneRun({
       activeWorkersInfo = [];
     };
 
-    const cleanup = () => {
+    const cleanup = (healthy = true) => {
       localStopped = true;
       stopSafety?.();
       stopSafety = undefined;
-      terminateWorkers();
+      sharedPool.onBackendChange(undefined);
+      releaseSweepWorkers(healthy);
     };
 
     const pauseSweepForSafety = (msg: string) => {
@@ -599,26 +744,32 @@ export function createAutoTuneRun({
       const interrupted = [...active.values()];
       for (const job of interrupted) jobFractions.delete(job.jobId);
       waiting.unshift(...interrupted);
-      terminateWorkers();
+      clearTimeout(launchTimer);
+      launchTimer = undefined;
+      active.clear();
+      activeSweepInfo.clear();
+      activeWorkers = 0;
+      activeWorkersInfo = [];
+      sharedPool.drainAndReset(true);
+      activeSpeed = '1x';
+      activeUseGpu = false;
+      backend = 'cpu';
       pushActivity('warn', 'Safety pause triggered', msg);
-      publish('Phase 1/3 · Paused safely (waiting to resume)…', 0.1 + totalCompletedFraction() * 0.85);
+      publish('Phase 1/3 · Paused safely (waiting to resume)…', 0.1 + totalCompletedFraction() * 0.85, true);
       onSafetyPause?.(msg);
     };
 
-    activeSweepCancel = cleanup;
+    activeSweepCancel = () => cleanup(false);
 
     const jobTitle = (job: SweepJob) =>
       job.bank === null
         ? `Settle · ${WORKLOAD_PRESETS[job.workload].label}`
         : `${BANK_SHORT_LABELS[job.bank]} · ${WORKLOAD_PRESETS[job.workload].label}`;
 
-    const assign = (w: WorkerLike) => {
+    const assign = (w: WorkerLike, hasGpuSlot: boolean) => {
       const job = waiting.shift();
       if (!job) {
-        w.onmessage = null;
-        w.onerror = null;
-        w.onmessageerror = null;
-        w.terminate();
+        sharedPool.release(w, true);
         active.delete(w);
         activeWorkers = active.size;
         syncWorkersInfo();
@@ -635,6 +786,9 @@ export function createAutoTuneRun({
         progressPct: 0,
       });
       syncWorkersInfo();
+      const gpuPort = sharedPool.takePendingPort(w);
+      const effectiveConcurrency = Math.max(1, Math.min(limit, jobs.length));
+      const allowGpu = Boolean(activeUseGpu && (!createGpuWorker || (hasGpuSlot && sharedPool.getBackend() !== 'cpu')));
       const msg: RpmSweepRequest = {
         kind: 'rpmSweep',
         jobId: job.jobId,
@@ -644,20 +798,26 @@ export function createAutoTuneRun({
         bank: job.bank,
         duties: job.duties,
         baseDuties: job.baseDuties,
-        speed: request.speed,
-        useGpu: false,
+        speed: activeSpeed,
+        workerDuty: effectiveWorkerDuty(activeSpeed, effectiveConcurrency, logicalProcessors),
+        workerCount: effectiveConcurrency,
+        useGpu: allowGpu,
+        ...(gpuPort ? { gpuPort } : {}),
+        ...(ignoreEfficiency ? { ignoreEfficiency: true } : {}),
+        ...(customLimits ? { thermalLimits: customLimits } : {}),
       };
-      w.postMessage(msg);
+      if (gpuPort) {
+        w.postMessage(msg, [gpuPort]);
+      } else {
+        w.postMessage(msg);
+      }
     };
 
     const handleWorkerFailure = (w: WorkerLike) => {
       if (localStopped || paused) return;
       const job = active.get(w);
       active.delete(w);
-      w.onmessage = null;
-      w.onerror = null;
-      w.onmessageerror = null;
-      w.terminate();
+      sharedPool.release(w, false);
       if (job) {
         activeSweepInfo.delete(job.jobId);
         jobFractions.delete(job.jobId);
@@ -673,10 +833,7 @@ export function createAutoTuneRun({
           activeSweepInfo.delete(ejob.jobId);
           jobFractions.delete(ejob.jobId);
           waiting.unshift(ejob);
-          ew.onmessage = null;
-          ew.onerror = null;
-          ew.onmessageerror = null;
-          ew.terminate();
+          sharedPool.release(ew, false);
         }
         activeWorkers = active.size;
         syncWorkersInfo();
@@ -684,18 +841,30 @@ export function createAutoTuneRun({
         onFallback();
         fill();
       } else {
-        cleanup();
+        cleanup(false);
+        sharedPool.dispose(false);
         onError('Sweep worker stopped unexpectedly.');
       }
     };
 
+    sharedPool.onBackendChange(
+      activeUseGpu
+        ? (next) => {
+            if (localStopped) return;
+            backend = next;
+            if (next === 'cpu') activeUseGpu = false;
+          }
+        : undefined,
+    );
+
     const fill = () => {
       if (localStopped || paused || checking || waiting.length === 0 || active.size >= limit || launchTimer) return;
-      const w = createWorker();
+      const { worker: w, hasGpuSlot } = sharedPool.acquire(activeUseGpu && sharedPool.getBackend() !== 'cpu');
       w.onmessage = ({ data }: MessageEvent<RpmSweepWorkerMessage>) => {
         if (localStopped || paused) return;
         if (data.kind === 'error') {
-          cleanup();
+          cleanup(false);
+          sharedPool.dispose(false);
           onError(data.message);
           return;
         }
@@ -741,7 +910,7 @@ export function createAutoTuneRun({
           results.push({ bank: data.bank, workload: data.workload, points: data.points });
           if (data.bank !== null) {
             const baseDuty = baseDutiesByWorkload[data.workload]?.[data.bank] ?? 0;
-            const analyzed = analyzeBankWorkloadSweep(data.bank, data.workload, data.points, baseDuty);
+            const analyzed = analyzeBankWorkloadSweep(data.bank, data.workload, data.points, baseDuty, goal, policyOptions);
             workloadSweeps.push(analyzed);
             liveSweepBanks = [...workloadSweeps];
             pushActivity(
@@ -751,11 +920,11 @@ export function createAutoTuneRun({
             );
           }
           if (results.length === jobs.length) {
-            cleanup();
+            cleanup(true);
             onBatchDone(results);
             return;
           }
-          assign(w);
+          assign(w, sharedPool.getBackend() !== 'cpu');
           publish(
             `Phase 1/3 · Sweeping RPM knees (${results.length}/${jobs.length} jobs)…`,
             0.15 + totalCompletedFraction() * 0.8,
@@ -764,25 +933,31 @@ export function createAutoTuneRun({
       };
       w.onerror = () => handleWorkerFailure(w);
       w.onmessageerror = () => handleWorkerFailure(w);
-      assign(w);
+      assign(w, hasGpuSlot);
       if (!localStopped && !paused && waiting.length > 0 && active.size < limit) {
+        const staggerMs = active.size < 6 ? 180 : 350;
         launchTimer = setTimeout(() => {
           launchTimer = undefined;
           fill();
-        }, 180);
+        }, staggerMs);
       }
     };
 
     const startSafetyOrFill = () => {
       if (onSafetyPause) {
         checking = true;
-        publish('Phase 1/3 · Running browser responsiveness preflight…', 0.05);
+        publish('Phase 1/3 · Running browser responsiveness preflight…', 0.05, true);
         stopSafety = monitorBenchmarkSafety(
           () => {
             checking = false;
             fill();
           },
           pauseSweepForSafety,
+          (level: SafetyPressureLevel) => {
+            if (localStopped || paused || active.size === 0) return;
+            const scale = level === 'high' ? 0.45 : level === 'elevated' ? 0.7 : 1;
+            sharedPool.broadcastThrottle(scale);
+          },
         );
       } else {
         fill();
@@ -809,6 +984,7 @@ export function createAutoTuneRun({
       request.proximity,
       currentTargets,
       goal,
+      policyOptions,
     );
     baseline = {
       profile: currentBaseProfile,
@@ -859,7 +1035,7 @@ export function createAutoTuneRun({
     }
   }
 
-  function runBaselinePhase() {
+  function runBaselinePhase(resumeBenchProgress?: BenchmarkProgressCheckpoint) {
     phase = 'baseline';
     mode = undefined;
 
@@ -894,18 +1070,21 @@ export function createAutoTuneRun({
         customProfiles: dedupProfiles([originalProfile, currentBaseProfile]),
         suiteId: request.targetSuiteId,
         ...(request.targetSuiteId === 'full' ? { stagesOverride: screenStages } : {}),
-        speed: request.speed,
-        useGpu: request.useGpu,
+        speed: activeSpeed,
+        useGpu: activeUseGpu,
+        ...(ignoreEfficiency ? { ignoreEfficiency: true } : {}),
+        ...(customLimits ? { thermalLimits: customLimits } : {}),
       },
       logicalProcessors,
       workerLimit,
+      workerPool: sharedPool,
       createWorker,
       createGpuWorker,
       onProgress: (p) => {
         backend = p.backend;
         checking = p.checking;
         activeWorkers = p.active.length;
-        activeWorkersInfo = buildBenchmarkWorkerActivities(p.active, screenStages, request.inputs, metaMap);
+        activeWorkersInfo = buildBenchmarkWorkerActivities(p.active, screenStages, request.inputs, metaMap, policyOptions);
         const pct = Math.min(100, Math.round((p.elapsedSec / Math.max(1, p.totalSec)) * 100));
         roundCandidates = roundCandidates.map((c) => ({
           ...c,
@@ -919,6 +1098,7 @@ export function createAutoTuneRun({
         activeWorkersInfo = [];
         if (stopped || !res) return;
         seedBaselineFromResult(res);
+        emitCheckpoint({ kind: 'search', nextRound: 1 });
         runSearchRound(1);
       },
       onFallback: () => {
@@ -927,10 +1107,16 @@ export function createAutoTuneRun({
       },
       onError: (msg) => {
         activeBenchRun = null;
-        if (!stopped) onError(msg);
+        if (!stopped) {
+          sharedPool.dispose(false);
+          onError(msg);
+        }
       },
       onSafetyPause: (msg) => {
         paused = true;
+        activeSpeed = '1x';
+        activeUseGpu = false;
+        backend = 'cpu';
         pushActivity('warn', 'Safety pause triggered', msg);
         onSafetyPause?.(msg);
       },
@@ -945,6 +1131,9 @@ export function createAutoTuneRun({
     if (nextRound > depthCfg.rounds) {
       runVerifyPhase();
       return;
+    }
+    if (nextRound > 1) {
+      emitCheckpoint({ kind: 'search', nextRound });
     }
 
     let nextMode: AutoTuneSearchMode = 'explore';
@@ -990,6 +1179,8 @@ export function createAutoTuneRun({
       checkpointFeedback,
       pass,
       persistentBaseId,
+      ignoreEfficiency,
+      thermalLimits: customLimits,
     });
 
     if (proposals.length === 0) {
@@ -1027,18 +1218,21 @@ export function createAutoTuneRun({
         customProfiles: dedupProfiles([originalProfile, currentBaseProfile, ...proposals.map((p) => p.profile)]),
         suiteId: request.targetSuiteId,
         ...(request.targetSuiteId === 'full' ? { stagesOverride: screenStages } : {}),
-        speed: request.speed,
-        useGpu: request.useGpu,
+        speed: activeSpeed,
+        useGpu: activeUseGpu,
+        ...(ignoreEfficiency ? { ignoreEfficiency: true } : {}),
+        ...(customLimits ? { thermalLimits: customLimits } : {}),
       },
       logicalProcessors,
       workerLimit,
+      workerPool: sharedPool,
       createWorker,
       createGpuWorker,
       onProgress: (p) => {
         backend = p.backend;
         checking = p.checking;
         activeWorkers = p.active.length;
-        activeWorkersInfo = buildBenchmarkWorkerActivities(p.active, screenStages, request.inputs, metaMap);
+        activeWorkersInfo = buildBenchmarkWorkerActivities(p.active, screenStages, request.inputs, metaMap, policyOptions);
 
         const activeByProfile = new Map<string, BenchmarkProgress[]>();
         for (const a of p.active) {
@@ -1097,6 +1291,7 @@ export function createAutoTuneRun({
             request.proximity,
             currentTargets,
             goal,
+            policyOptions,
           );
           const st = (operatorStats[prop.operator] ??= { attempts: 0, improvements: 0 });
           st.attempts++;
@@ -1142,7 +1337,7 @@ export function createAutoTuneRun({
         updateDiverseElites(evaluated);
 
         const prevBestId = bestSoFar!.profile.id;
-        const nextBest = selectFinalWinner(baseline!, [bestSoFar!, ...evaluated], goal);
+        const nextBest = selectFinalWinner(baseline!, [bestSoFar!, ...evaluated], goal, policyOptions);
         const improvedThisRound = nextBest.profile.id !== prevBestId;
         bestSoFar = nextBest;
 
@@ -1228,10 +1423,16 @@ export function createAutoTuneRun({
       },
       onError: (msg) => {
         activeBenchRun = null;
-        if (!stopped) onError(msg);
+        if (!stopped) {
+          sharedPool.dispose(false);
+          onError(msg);
+        }
       },
       onSafetyPause: (msg) => {
         paused = true;
+        activeSpeed = '1x';
+        activeUseGpu = false;
+        backend = 'cpu';
         pushActivity('warn', 'Safety pause triggered', msg);
         onSafetyPause?.(msg);
       },
@@ -1241,9 +1442,10 @@ export function createAutoTuneRun({
     run.start();
   }
 
-  function runCheckpointPhase(nextRound: number) {
+  function runCheckpointPhase(nextRound: number, resumeBenchProgress?: BenchmarkProgressCheckpoint) {
     phase = 'checkpoint';
     mode = undefined;
+    emitCheckpoint({ kind: 'checkpoint', nextRound }, resumeBenchProgress);
     const candidate = bestSoFar!;
     lastCheckpointProfileId = candidate.profile.id;
     const toRun = fullBaseline ? [candidate.profile] : [currentBaseProfile, candidate.profile];
@@ -1271,18 +1473,23 @@ export function createAutoTuneRun({
         profiles: toRun.map((p) => p.id),
         customProfiles: dedupProfiles([originalProfile, currentBaseProfile, ...toRun]),
         suiteId: 'full',
-        speed: request.speed,
-        useGpu: request.useGpu,
+        speed: activeSpeed,
+        useGpu: activeUseGpu,
+        ...(ignoreEfficiency ? { ignoreEfficiency: true } : {}),
+        ...(customLimits ? { thermalLimits: customLimits } : {}),
       },
       logicalProcessors,
       workerLimit,
+      workerPool: sharedPool,
       createWorker,
       createGpuWorker,
+      initialCheckpoint: resumeBenchProgress,
+      onCheckpoint: (cp) => emitCheckpoint({ kind: 'baseline' }, cp),
       onProgress: (p) => {
         backend = p.backend;
         checking = p.checking;
         activeWorkers = p.active.length;
-        activeWorkersInfo = buildBenchmarkWorkerActivities(p.active, fullStages, request.inputs, metaMap);
+        activeWorkersInfo = buildBenchmarkWorkerActivities(p.active, fullStages, request.inputs, metaMap, policyOptions);
         publish(`Phase 2/3 · Round ${round} Full-Suite Checkpoint…`, 1 + round);
       },
       onComplete: (results) => {
@@ -1294,7 +1501,7 @@ export function createAutoTuneRun({
             fullBaseline = {
               profile: currentBaseProfile,
               result: res,
-              score: scoreAutoTuneCandidate(currentBaseProfile, currentBaseProfile, res, fullStages, sweepSummary!, request.proximity, currentTargets, goal),
+              score: scoreAutoTuneCandidate(currentBaseProfile, currentBaseProfile, res, fullStages, sweepSummary!, request.proximity, currentTargets, goal, policyOptions),
               changeSummary: pass === 1 ? 'Original baseline' : `Pass ${pass} baseline`,
               round: 0,
             };
@@ -1303,14 +1510,19 @@ export function createAutoTuneRun({
             const verifiedCand: EvaluatedCandidate = {
               profile: candidate.profile,
               result: res,
-              score: scoreAutoTuneCandidate(candidate.profile, currentBaseProfile, res, fullStages, sweepSummary!, request.proximity, currentTargets, goal),
+              score: scoreAutoTuneCandidate(candidate.profile, currentBaseProfile, res, fullStages, sweepSummary!, request.proximity, currentTargets, goal, policyOptions),
               changeSummary: candidate.changeSummary,
               round: candidate.round,
               operator: candidate.operator,
             };
             fullVerifiedBest = verifiedCand;
             fullVerifiedById.set(candidate.profile.id, verifiedCand);
-            if (res.overTargetSec > 0 || res.badFindings.length > 0 || (fullBaseline && res.averageScore < fullBaseline.result.averageScore)) {
+            const regressed = fullBaseline
+              ? goal === 'balanced'
+                ? res.averageScore < fullBaseline.result.averageScore
+                : verifiedCand.score.objective < fullBaseline.score.objective
+              : false;
+            if (res.overTargetSec > 0 || res.badFindings.length > 0 || regressed) {
               checkpointFeedback = res;
             }
             pushActivity('info', `Checkpoint verified: ${res.averageScore.toFixed(2)} [${res.grade}]`, candidate.changeSummary);
@@ -1324,10 +1536,16 @@ export function createAutoTuneRun({
       },
       onError: (msg) => {
         activeBenchRun = null;
-        if (!stopped) onError(msg);
+        if (!stopped) {
+          sharedPool.dispose(false);
+          onError(msg);
+        }
       },
       onSafetyPause: (msg) => {
         paused = true;
+        activeSpeed = '1x';
+        activeUseGpu = false;
+        backend = 'cpu';
         pushActivity('warn', 'Safety pause triggered', msg);
         onSafetyPause?.(msg);
       },
@@ -1355,7 +1573,7 @@ export function createAutoTuneRun({
     const alreadyVisited = diffKey.length > 0 && visitedPassDiffKeys.has(diffKey);
 
     const MIN_PASS_SCORE_GAIN = 0.015;
-    const fixedFlaw = hasAutoTuneFaultOrFlaw(passBase.result) && !hasAutoTuneFaultOrFlaw(passWinner.result);
+    const fixedFlaw = hasAutoTuneFaultOrFlaw(passBase.result, customLimits) && !hasAutoTuneFaultOrFlaw(passWinner.result, customLimits);
     const improvedEnough =
       isDistinct &&
       !alreadyVisited &&
@@ -1399,6 +1617,7 @@ export function createAutoTuneRun({
       );
       onPassComplete?.(record);
       if (maxPassesLimit === null || pass < maxPassesLimit) {
+        emitCheckpoint({ kind: 'pass', nextPass: pass + 1 });
         startPass(pass + 1);
       } else {
         finishWithResult(origBase, bestVerifiedOnTarget, false, true, false);
@@ -1417,15 +1636,16 @@ export function createAutoTuneRun({
     }
   }
 
-  function runVerifyPhase() {
+  function runVerifyPhase(resumeBenchProgress?: BenchmarkProgressCheckpoint) {
     if (request.targetSuiteId !== 'full') {
-      const winner = selectFinalWinner(baseline!, [bestSoFar!, ...elites], goal);
+      const winner = selectFinalWinner(baseline!, [bestSoFar!, ...elites], goal, policyOptions);
       handlePassVerified(baseline!, winner);
       return;
     }
 
     phase = 'verify';
     mode = undefined;
+    emitCheckpoint({ kind: 'verify' }, resumeBenchProgress);
 
     const candidateQueue: EvaluatedCandidate[] = [];
     const addCandidate = (c: EvaluatedCandidate | null | undefined) => {
@@ -1435,10 +1655,12 @@ export function createAutoTuneRun({
     };
 
     addCandidate(bestSoFar);
-    const bestRawElite = [...elites]
-      .filter((e) => e.score.hardPenalty === 0)
-      .sort((a, b) => b.result.averageScore - a.result.averageScore)[0];
-    addCandidate(bestRawElite);
+    if (goal === 'balanced') {
+      const bestRawElite = [...elites]
+        .filter((e) => e.score.hardPenalty === 0)
+        .sort((a, b) => b.result.averageScore - a.result.averageScore)[0];
+      addCandidate(bestRawElite);
+    }
     for (const e of elites) addCandidate(e);
 
     const candidateById = new Map(candidateQueue.map((c) => [c.profile.id, c]));
@@ -1455,7 +1677,7 @@ export function createAutoTuneRun({
     if (toVerify.length === 0) {
       const finalBase = fullBaseline ?? baseline!;
       const finalWinner = alreadyVerified.length > 0
-        ? selectFinalWinner(finalBase, alreadyVerified, goal)
+        ? selectFinalWinner(finalBase, alreadyVerified, goal, policyOptions)
         : finalBase;
       handlePassVerified(finalBase, finalWinner);
       return;
@@ -1494,18 +1716,23 @@ export function createAutoTuneRun({
         profiles: toVerify.map((p) => p.id),
         customProfiles: dedupProfiles([originalProfile, currentBaseProfile, ...toVerify]),
         suiteId: 'full',
-        speed: request.speed,
-        useGpu: request.useGpu,
+        speed: activeSpeed,
+        useGpu: activeUseGpu,
+        ...(ignoreEfficiency ? { ignoreEfficiency: true } : {}),
+        ...(customLimits ? { thermalLimits: customLimits } : {}),
       },
       logicalProcessors,
       workerLimit,
+      workerPool: sharedPool,
       createWorker,
       createGpuWorker,
+      initialCheckpoint: resumeBenchProgress,
+      onCheckpoint: (cp) => emitCheckpoint({ kind: 'baseline' }, cp),
       onProgress: (p) => {
         backend = p.backend;
         checking = p.checking;
         activeWorkers = p.active.length;
-        activeWorkersInfo = buildBenchmarkWorkerActivities(p.active, fullStages, request.inputs, metaMap);
+        activeWorkersInfo = buildBenchmarkWorkerActivities(p.active, fullStages, request.inputs, metaMap, policyOptions);
         const telById = new Map(p.telemetry.map((t) => [t.profileId, t]));
         roundCandidates = roundCandidates.map((c) => {
           const tel = telById.get(c.id);
@@ -1528,7 +1755,7 @@ export function createAutoTuneRun({
             fullBaseline = {
               profile: currentBaseProfile,
               result: res,
-              score: scoreAutoTuneCandidate(currentBaseProfile, currentBaseProfile, res, fullStages, sweepSummary!, request.proximity, currentTargets, goal),
+              score: scoreAutoTuneCandidate(currentBaseProfile, currentBaseProfile, res, fullStages, sweepSummary!, request.proximity, currentTargets, goal, policyOptions),
               changeSummary: pass === 1 ? 'Original baseline' : `Pass ${pass} baseline`,
               round: 0,
             };
@@ -1539,7 +1766,7 @@ export function createAutoTuneRun({
             verifiedCandidates.push({
               profile: orig.profile,
               result: res,
-              score: scoreAutoTuneCandidate(orig.profile, currentBaseProfile, res, fullStages, sweepSummary!, request.proximity, currentTargets, goal),
+              score: scoreAutoTuneCandidate(orig.profile, currentBaseProfile, res, fullStages, sweepSummary!, request.proximity, currentTargets, goal, policyOptions),
               changeSummary: orig.changeSummary,
               round: orig.round,
               operator: orig.operator,
@@ -1550,7 +1777,7 @@ export function createAutoTuneRun({
           verifiedCandidates.push(fullVerifiedBest);
         }
         const finalBase = fullBaseline ?? baseline!;
-        const finalWinner = selectFinalWinner(finalBase, verifiedCandidates, goal);
+        const finalWinner = selectFinalWinner(finalBase, verifiedCandidates, goal, policyOptions);
         handlePassVerified(finalBase, finalWinner);
       },
       onFallback: () => {
@@ -1559,10 +1786,16 @@ export function createAutoTuneRun({
       },
       onError: (msg) => {
         activeBenchRun = null;
-        if (!stopped) onError(msg);
+        if (!stopped) {
+          sharedPool.dispose(false);
+          onError(msg);
+        }
       },
       onSafetyPause: (msg) => {
         paused = true;
+        activeSpeed = '1x';
+        activeUseGpu = false;
+        backend = 'cpu';
         pushActivity('warn', 'Safety pause triggered', msg);
         onSafetyPause?.(msg);
       },
@@ -1575,6 +1808,60 @@ export function createAutoTuneRun({
   return {
     start() {
       if (stopped) return;
+      if (initialCheckpoint) {
+        pass = initialCheckpoint.pass;
+        round = initialCheckpoint.round;
+        passCandidatesEvaluated = initialCheckpoint.passCandidatesEvaluated;
+        totalRoundsCompleted = initialCheckpoint.totalRoundsCompleted;
+        totalCandidatesEvaluated = initialCheckpoint.totalCandidatesEvaluated;
+        sigma = initialCheckpoint.sigma;
+        stallCount = initialCheckpoint.stallCount;
+        reheatCount = initialCheckpoint.reheatCount;
+        currentBaseProfile = initialCheckpoint.currentBaseProfile;
+        currentTargets = extractTunableTargets(currentBaseProfile, customLimits);
+        sweepSummary = initialCheckpoint.sweepSummary;
+        baseline = initialCheckpoint.baseline;
+        bestSoFar = initialCheckpoint.bestSoFar;
+        elites = [...initialCheckpoint.elites];
+        originalScreenBaseline = initialCheckpoint.originalScreenBaseline;
+        originalTargetBaseline = initialCheckpoint.originalTargetBaseline;
+        bestVerifiedOnTarget = initialCheckpoint.bestVerifiedOnTarget;
+        seenSignatures.clear();
+        for (const sig of initialCheckpoint.seenSignatures) seenSignatures.add(sig);
+        visitedPassDiffKeys.clear();
+        for (const key of initialCheckpoint.visitedPassDiffKeys ?? []) visitedPassDiffKeys.add(key);
+        activeCurves = initialCheckpoint.activeCurves;
+        for (const k of Object.keys(operatorStats)) delete operatorStats[k];
+        for (const [k, v] of Object.entries(initialCheckpoint.operatorStats ?? {})) {
+          operatorStats[k] = { ...v };
+        }
+        fullBaseline = initialCheckpoint.fullBaseline ?? null;
+        fullVerifiedById.clear();
+        for (const [k, v] of initialCheckpoint.fullVerifiedEntries ?? []) {
+          fullVerifiedById.set(k, v);
+        }
+        fullVerifiedBest = initialCheckpoint.fullVerifiedBest ?? null;
+        checkpointFeedback = initialCheckpoint.checkpointFeedback ?? null;
+        lastCheckpointProfileId = initialCheckpoint.lastCheckpointProfileId ?? '';
+        currentBestDiff = [...(initialCheckpoint.currentBestDiff ?? [])];
+        roundLog.splice(0, roundLog.length, ...initialCheckpoint.roundLog);
+        passHistory.splice(0, passHistory.length, ...initialCheckpoint.passHistory);
+        evaluatedHistory.splice(0, evaluatedHistory.length, ...initialCheckpoint.evaluatedHistory);
+        pushActivity('info', 'Resuming auto-tune', `Resuming pass ${pass} from saved checkpoint.`);
+        const step = initialCheckpoint.nextStep;
+        if (step.kind === 'baseline') {
+          runBaselinePhase(initialCheckpoint.phaseBenchProgress);
+        } else if (step.kind === 'search') {
+          runSearchRound(step.nextRound);
+        } else if (step.kind === 'checkpoint') {
+          runCheckpointPhase(step.nextRound, initialCheckpoint.phaseBenchProgress);
+        } else if (step.kind === 'verify') {
+          runVerifyPhase(initialCheckpoint.phaseBenchProgress);
+        } else {
+          startPass(step.nextPass);
+        }
+        return;
+      }
       startPass(1);
     },
     stopAndKeepBest() {
@@ -1598,12 +1885,13 @@ export function createAutoTuneRun({
         }
       } else if (baseline && bestSoFar) {
         if (fullBaseline && fullVerifiedBest && fullVerifiedBest.profile.id === bestSoFar.profile.id) {
-          finishWithResult(fullBaseline, selectFinalWinner(fullBaseline, [fullVerifiedBest], goal), true, true, false);
+          finishWithResult(fullBaseline, selectFinalWinner(fullBaseline, [fullVerifiedBest], goal, policyOptions), true, true, false);
         } else {
-          finishWithResult(baseline, selectFinalWinner(baseline, [bestSoFar, ...elites], goal), true, request.targetSuiteId !== 'full', false);
+          finishWithResult(baseline, selectFinalWinner(baseline, [bestSoFar, ...elites], goal, policyOptions), true, request.targetSuiteId !== 'full', false);
         }
       } else {
         stopped = true;
+        sharedPool.dispose(false);
         onError('Auto-Tune stopped before baseline evaluation completed.');
       }
     },
@@ -1621,6 +1909,7 @@ export function createAutoTuneRun({
       activeSweepCancel = null;
       activeBenchRun?.cancel();
       activeBenchRun = null;
+      sharedPool.dispose(false);
     },
   };
 }
@@ -1635,6 +1924,8 @@ export function createAutoTuneVerifyRun({
   sweepSummary,
   proximity,
   goal = 'balanced',
+  ignoreEfficiency = false,
+  thermalLimits,
   priorRoundLog = [],
   priorRoundsCompleted = 0,
   priorCandidatesEvaluated = 1,
@@ -1660,6 +1951,8 @@ export function createAutoTuneVerifyRun({
   sweepSummary: RpmSweepSummary;
   proximity: AutoTuneProximityId;
   goal?: AutoTuneGoalId;
+  ignoreEfficiency?: boolean;
+  thermalLimits?: ThermalLimitsInput;
   priorRoundLog?: AutoTuneRoundLogEntry[];
   priorRoundsCompleted?: number;
   priorCandidatesEvaluated?: number;
@@ -1677,7 +1970,10 @@ export function createAutoTuneVerifyRun({
   onSafetyPause?: (message: string) => void;
 }) {
   const startedAt = performance.now();
-  const targets = extractTunableTargets(baseProfile);
+  const resolvedLimits = resolveThermalLimits(thermalLimits);
+  const customLimits = hasCustomThermalLimits(thermalLimits) ? resolvedLimits : undefined;
+  const policyOptions = ignoreEfficiency || customLimits ? { ignoreEfficiency, thermalLimits: customLimits } : undefined;
+  const targets = extractTunableTargets(baseProfile, customLimits);
   const stages = BENCHMARK_SUITES[targetSuiteId].stages;
   const metaMap = new Map<string, { title: string; operator?: string }>([
     [baseProfile.id, { title: `Baseline · ${baseProfile.label}`, operator: 'baseline' }],
@@ -1692,6 +1988,8 @@ export function createAutoTuneVerifyRun({
       suiteId: targetSuiteId,
       speed,
       useGpu,
+      ...(ignoreEfficiency ? { ignoreEfficiency: true } : {}),
+      ...(customLimits ? { thermalLimits: customLimits } : {}),
     },
     logicalProcessors,
     workerLimit,
@@ -1701,7 +1999,7 @@ export function createAutoTuneVerifyRun({
       const pct = Math.min(100, Math.floor((p.elapsedSec / Math.max(1, p.totalSec)) * 100));
       onProgress(pct, {
         pct,
-        activeWorkersInfo: buildBenchmarkWorkerActivities(p.active, stages, inputs, metaMap),
+        activeWorkersInfo: buildBenchmarkWorkerActivities(p.active, stages, inputs, metaMap, policyOptions),
         elapsedWallMs: performance.now() - startedAt,
       });
     },
@@ -1711,18 +2009,18 @@ export function createAutoTuneVerifyRun({
       const baseline: EvaluatedCandidate = {
         profile: baseProfile,
         result: baseRes,
-        score: scoreAutoTuneCandidate(baseProfile, baseProfile, baseRes, stages, sweepSummary, proximity, targets, goal),
+        score: scoreAutoTuneCandidate(baseProfile, baseProfile, baseRes, stages, sweepSummary, proximity, targets, goal, policyOptions),
         changeSummary: 'Original baseline',
         round: 0,
       };
       const cand: EvaluatedCandidate = {
         profile: candidateProfile,
         result: candRes,
-        score: scoreAutoTuneCandidate(candidateProfile, baseProfile, candRes, stages, sweepSummary, proximity, targets, goal),
+        score: scoreAutoTuneCandidate(candidateProfile, baseProfile, candRes, stages, sweepSummary, proximity, targets, goal, policyOptions),
         changeSummary: 'Verified tuned profile',
         round: priorRoundsCompleted,
       };
-      const winner = selectFinalWinner(baseline, [cand], goal);
+      const winner = selectFinalWinner(baseline, [cand], goal, policyOptions);
       const diff = describeProfileDiff(baseProfile, winner.profile);
       onComplete({
         baseProfile,
@@ -1734,6 +2032,8 @@ export function createAutoTuneVerifyRun({
         verifiedOnTargetSuite: true,
         targetSuiteId,
         goal,
+        ignoreEfficiency,
+        thermalLimits: resolvedLimits,
         sweepSummary,
         diff,
         roundLog: [...priorRoundLog],

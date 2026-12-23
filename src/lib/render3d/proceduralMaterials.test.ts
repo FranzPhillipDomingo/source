@@ -40,6 +40,7 @@ describe('proceduralMaterials deterministic textures and X-Ray tracking', () => 
       'radiatorCore',
       'braidedHose',
       'braidedCable',
+      'ioCableJacket',
       'fanHub',
       'fanBlade',
       'psuLabel',
@@ -123,5 +124,6 @@ describe('proceduralMaterials deterministic textures and X-Ray tracking', () => 
     expect(slatRedSum / pixels).toBeGreaterThan(slatBlueSum / pixels + 35);
     expect(slatRedSum / pixels).toBeGreaterThan(deskRedSum / pixels + 45);
     expect(getMaterialParams('walnutWood').metalness).toBeLessThan(0.15);
+    expect(getMaterialParams('ioCableJacket').metalness).toBeLessThan(0.2);
   });
 });

@@ -20,6 +20,12 @@ export function isBottomFanMod(value: unknown): value is BottomFanMod {
 
 export const isRadiatorDirection = isFanDirection;
 
+export interface FanNoiseModel {
+  refRpm: number;
+  refDba: number;
+  slope: number;
+}
+
 export interface FanHardware {
   name: string;
   ratedCurrentA: number;
@@ -27,6 +33,7 @@ export interface FanHardware {
   rpmByPwm: FanPoint[];
   // CFM and mmH₂O per fan at its rated speed.
   pressureByCfm: FanPoint[];
+  noise?: FanNoiseModel;
 }
 
 export type FanHardwareOverrides = Partial<Record<ChassisFanBank, FanHardware>>;
@@ -43,6 +50,7 @@ export const FAN_MODELS = {
       [70, 1600], [80, 1745], [90, 1872], [100, 2009]],
     // Lian Li's published B4-mATX slim endpoints: 64.2 CFM free flow, 2.4 mmH₂O shutoff.
     pressureByCfm: [[0, 2.4], [64.2, 0]],
+    noise: { refRpm: 2015, refDba: 39.5, slope: 40 },
   },
   arcticP12SlimPwmPst: {
     name: 'ARCTIC P12 Slim PWM PST',
@@ -53,6 +61,16 @@ export const FAN_MODELS = {
     pressureByCfm: [[0, 1.33], [5, 1.27], [10, 1.10], [15, 0.86], [20, 0.65],
       [25, 0.46], [30, 0.21], [34.51, 0]],
   },
+  arcticP12ProPst: {
+    name: 'ARCTIC P12 Pro PST',
+    ratedCurrentA: 0.33,
+    // Sampled from Arctic's P12 Pro PST 12 V PWM and P–Q charts (FDB bearing, 600–3,000 RPM, 77 CFM, 6.9 mmH₂O).
+    rpmByPwm: [[5, 600], [10, 650], [20, 925], [30, 1170], [40, 1450], [50, 1720],
+      [60, 1980], [70, 2250], [80, 2520], [90, 2775], [100, 3000]],
+    pressureByCfm: [[0, 6.9], [10, 5.95], [20, 5], [30, 4.12], [40, 3.65], [45, 3.55],
+      [50, 3.26], [55, 2.88], [60, 2.3], [70, 1.08], [77, 0]],
+    noise: { refRpm: 3000, refDba: 44.5, slope: 42 },
+  },
   arcticP12ProPstCo: {
     name: 'ARCTIC P12 Pro PST CO',
     ratedCurrentA: 0.33,
@@ -61,6 +79,7 @@ export const FAN_MODELS = {
       [60, 1980], [70, 2250], [80, 2520], [90, 2775], [100, 3000]],
     pressureByCfm: [[0, 6.9], [10, 5.95], [20, 5], [30, 4.12], [40, 3.65], [45, 3.55],
       [50, 3.26], [55, 2.88], [60, 2.3], [70, 1.08], [77, 0]],
+    noise: { refRpm: 3000, refDba: 44.5, slope: 42 },
   },
   arcticP12ProReverse: {
     name: 'ARCTIC P12 Pro Reverse',
@@ -69,6 +88,7 @@ export const FAN_MODELS = {
     rpmByPwm: [[5, 500], [10, 594], [20, 864], [30, 1135], [40, 1407], [50, 1668],
       [60, 1938], [70, 2195], [80, 2466], [90, 2736], [100, 3000]],
     pressureByCfm: [[0, 4.5], [20, 3.63], [32, 2.72], [43, 2.6], [55, 1.7], [65, 0.72], [73, 0]],
+    noise: { refRpm: 3000, refDba: 44.5, slope: 42 },
   },
   corsairRs120: {
     name: 'Corsair RS120',
@@ -76,6 +96,7 @@ export const FAN_MODELS = {
     // Installed RS120 tach calibration (main.json reports 0 RPM at 10% PWM, spinning from 20%) + Corsair P–Q endpoints.
     rpmByPwm: [[20, 425], [24, 507], [28, 581], [30, 627], [40, 841], [60, 1255], [80, 1671], [100, 2096]],
     pressureByCfm: [[0, 4.15], [72.8, 0]],
+    noise: { refRpm: 2100, refDba: 38.5, slope: 42 },
   },
 } satisfies Record<string, FanHardware>;
 
@@ -121,7 +142,7 @@ function readFanModel(value: unknown): FanHardware {
     return FAN_MODELS[value as keyof typeof FAN_MODELS];
   }
   if (!isObject(value)) throw new Error('Expected a fan model name or fan specifications.');
-  const { name, ratedCurrentA, rpmByPwm, pressureByCfm } = value;
+  const { name, ratedCurrentA, rpmByPwm, pressureByCfm, noise } = value;
   if (typeof name !== 'string' || !name.trim() ||
     typeof ratedCurrentA !== 'number' || !Number.isFinite(ratedCurrentA) || ratedCurrentA <= 0 ||
     !isFanPoints(rpmByPwm) || rpmByPwm.at(-1)?.[0] !== 100 ||
@@ -131,7 +152,17 @@ function readFanModel(value: unknown): FanHardware {
     pressureByCfm.at(-1)?.[1] !== 0) {
     throw new Error('Invalid fan model. Check the rated current, PWM/RPM table, and pressure/airflow table.');
   }
-  return { name: name.trim(), ratedCurrentA, rpmByPwm, pressureByCfm };
+  let validatedNoise: FanNoiseModel | undefined;
+  if (noise !== undefined) {
+    if (!isObject(noise) ||
+      typeof noise.refRpm !== 'number' || !Number.isFinite(noise.refRpm) || noise.refRpm <= 0 ||
+      typeof noise.refDba !== 'number' || !Number.isFinite(noise.refDba) || noise.refDba <= 0 ||
+      typeof noise.slope !== 'number' || !Number.isFinite(noise.slope) || noise.slope <= 0) {
+      throw new Error('Invalid fan noise model.');
+    }
+    validatedNoise = { refRpm: noise.refRpm, refDba: noise.refDba, slope: noise.slope };
+  }
+  return { name: name.trim(), ratedCurrentA, rpmByPwm, pressureByCfm, ...(validatedNoise ? { noise: validatedNoise } : {}) };
 }
 
 // Sidecar metadata stays separate from the native Fan Control import.

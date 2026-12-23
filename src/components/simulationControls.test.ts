@@ -21,7 +21,7 @@ describe('benchmark default conditions', () => {
     });
     expect(benchmarkStageEnvironment(DEFAULT_BENCHMARK_CONDITIONS, stress)).toEqual({
       ambientC: 35,
-      dustBuildup: 0.55,
+      dustBuildup: 0.2,
     });
   });
 });

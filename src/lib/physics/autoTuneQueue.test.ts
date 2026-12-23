@@ -454,4 +454,237 @@ describe('autoTuneQueue', () => {
     expect(result.passesCompleted).toBe(4);
     expect(result.winner.result.averageScore).toBeCloseTo(84.2, 5);
   });
+
+  it('reuses a single SharedWorkerPool across sweep, baseline, search rounds, and passes', async () => {
+    const createdWorkers: ReturnType<typeof makeFakeWorker>[] = [];
+    const onComplete = vi.fn();
+    const onError = vi.fn();
+
+    const run = createAutoTuneRun({
+      request: {
+        baseProfile: PROFILES.main,
+        inputs: {
+          profileId: 'main',
+          ambientC: 25,
+          cpuWatts: 76,
+          gpuWatts: 235,
+          gpuZeroRpm: true,
+          uncertainties: DEFAULT_UNCERTAINTIES,
+          faults: DEFAULT_FAULTS,
+        },
+        depth: 'quick',
+        proximity: 'balanced',
+        targetSuiteId: 'standard',
+        speed: 'instant',
+        useGpu: false,
+        iterateUntilBest: true,
+        maxPasses: 3,
+      },
+      logicalProcessors: 16,
+      workerLimit: 4,
+      createWorker: (() => {
+        const w = makeFakeWorker((bMsg) => {
+          const id = bMsg.profiles[0];
+          if (id === PROFILES.main.id) return 80;
+          if (id.startsWith('autotune:r1:')) return 82;
+          return 80;
+        }) as unknown as ReturnType<typeof makeFakeWorker>;
+        createdWorkers.push(w);
+        return w as unknown as Worker;
+      }) as unknown as () => Worker,
+      onProgress: vi.fn(),
+      onComplete,
+      onFallback: vi.fn(),
+      onError,
+    });
+
+    run.start();
+    await vi.runAllTimersAsync();
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(createdWorkers.length).toBeLessThanOrEqual(4);
+    expect(createdWorkers.every((w) => (w as unknown as { terminate: ReturnType<typeof vi.fn> }).terminate.mock.calls.length === 1)).toBe(true);
+  });
+
+  it('downgrades subsequent Auto-Tune phases to 1x and CPU after a safety pause', async () => {
+    type PressureCallback = (records: { source: 'cpu'; state: 'serious' | 'critical' }[]) => void;
+    let pressure!: PressureCallback;
+    vi.stubGlobal('PressureObserver', class {
+      constructor(callback: PressureCallback) { pressure = callback; }
+      observe = async () => {};
+      disconnect = vi.fn();
+    });
+    const onComplete = vi.fn();
+    const onError = vi.fn();
+    const seenRequests: BenchmarkRequest[] = [];
+    let safetyCalls = 0;
+
+    const run = createAutoTuneRun({
+      request: {
+        baseProfile: PROFILES.main,
+        inputs: {
+          profileId: 'main',
+          ambientC: 25,
+          cpuWatts: 76,
+          gpuWatts: 235,
+          gpuZeroRpm: true,
+          uncertainties: DEFAULT_UNCERTAINTIES,
+          faults: DEFAULT_FAULTS,
+        },
+        depth: 'quick',
+        proximity: 'balanced',
+        targetSuiteId: 'standard',
+        speed: 'instant',
+        useGpu: true,
+      },
+      logicalProcessors: 16,
+      workerLimit: 4,
+      createWorker: (() => {
+        const w = makeFakeWorker();
+        const origPost = w.postMessage;
+        w.postMessage = vi.fn((msg: BenchmarkRequest | RpmSweepRequest) => {
+          if (!('kind' in msg && msg.kind === 'rpmSweep')) {
+            seenRequests.push(msg as BenchmarkRequest);
+          }
+          origPost(msg);
+        }) as unknown as typeof w.postMessage;
+        return w;
+      }) as unknown as () => Worker,
+      onProgress: vi.fn(),
+      onComplete,
+      onFallback: vi.fn(),
+      onError,
+      onSafetyPause: () => {
+        safetyCalls++;
+        if (safetyCalls === 1) {
+          setTimeout(() => run.resume(1), 50);
+        }
+      },
+    });
+
+    run.start();
+    pressure([{ source: 'cpu', state: 'serious' }]);
+    await vi.runAllTimersAsync();
+    vi.unstubAllGlobals();
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(seenRequests.length).toBeGreaterThan(0);
+    expect(seenRequests.every((r) => r.speed === '1x' && r.useGpu === false)).toBe(true);
+  });
+
+  it('emits checkpoints and resumes from a saved checkpoint', async () => {
+    const checkpoints: Parameters<NonNullable<Parameters<typeof createAutoTuneRun>[0]['onCheckpoint']>>[0][] = [];
+    const onComplete1 = vi.fn();
+    const run1 = createAutoTuneRun({
+      request: {
+        baseProfile: PROFILES.main,
+        inputs: {
+          profileId: 'main',
+          ambientC: 25,
+          cpuWatts: 76,
+          gpuWatts: 235,
+          gpuZeroRpm: true,
+          uncertainties: DEFAULT_UNCERTAINTIES,
+          faults: DEFAULT_FAULTS,
+        },
+        depth: 'quick',
+        proximity: 'balanced',
+        goal: 'balanced',
+        targetSuiteId: 'standard',
+        speed: '4x',
+        useGpu: false,
+      },
+      logicalProcessors: 8,
+      workerLimit: 4,
+      createWorker: (() => makeFakeWorker()) as unknown as () => Worker,
+      onProgress: vi.fn(),
+      onCheckpoint: (cp) => checkpoints.push(cp),
+      onComplete: onComplete1,
+      onFallback: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    run1.start();
+    await vi.runAllTimersAsync();
+    expect(onComplete1).toHaveBeenCalledTimes(1);
+    expect(checkpoints.length).toBeGreaterThan(0);
+
+    const saved = checkpoints[0];
+    const onComplete2 = vi.fn();
+    const run2 = createAutoTuneRun({
+      request: saved.request,
+      logicalProcessors: 8,
+      workerLimit: 4,
+      createWorker: (() => makeFakeWorker()) as unknown as () => Worker,
+      initialCheckpoint: saved,
+      onProgress: vi.fn(),
+      onComplete: onComplete2,
+      onFallback: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    run2.start();
+    await vi.runAllTimersAsync();
+    expect(onComplete2).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes a full-suite auto-tune from a verify checkpoint cleanly', async () => {
+    const checkpoints: Parameters<NonNullable<Parameters<typeof createAutoTuneRun>[0]['onCheckpoint']>>[0][] = [];
+    const onComplete1 = vi.fn();
+    const run1 = createAutoTuneRun({
+      request: {
+        baseProfile: PROFILES.main,
+        inputs: {
+          profileId: 'main',
+          ambientC: 25,
+          cpuWatts: 76,
+          gpuWatts: 235,
+          gpuZeroRpm: true,
+          uncertainties: DEFAULT_UNCERTAINTIES,
+          faults: DEFAULT_FAULTS,
+        },
+        depth: 'quick',
+        proximity: 'balanced',
+        goal: 'balanced',
+        targetSuiteId: 'full',
+        speed: '4x',
+        useGpu: false,
+      },
+      logicalProcessors: 8,
+      workerLimit: 4,
+      createWorker: (() => makeFakeWorker()) as unknown as () => Worker,
+      onProgress: vi.fn(),
+      onCheckpoint: (cp) => checkpoints.push(cp),
+      onComplete: onComplete1,
+      onFallback: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    run1.start();
+    await vi.runAllTimersAsync();
+    expect(onComplete1).toHaveBeenCalledTimes(1);
+
+    const verifyCp = checkpoints.find((c) => c.nextStep.kind === 'verify');
+    expect(verifyCp).toBeDefined();
+
+    const onComplete2 = vi.fn();
+    const run2 = createAutoTuneRun({
+      request: verifyCp!.request,
+      logicalProcessors: 8,
+      workerLimit: 4,
+      createWorker: (() => makeFakeWorker()) as unknown as () => Worker,
+      initialCheckpoint: verifyCp!,
+      onProgress: vi.fn(),
+      onComplete: onComplete2,
+      onFallback: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    run2.start();
+    await vi.runAllTimersAsync();
+    expect(onComplete2).toHaveBeenCalledTimes(1);
+    expect(onComplete2.mock.calls[0][0].verifiedOnTargetSuite).toBe(true);
+  });
 });

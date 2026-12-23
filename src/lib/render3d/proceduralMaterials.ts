@@ -227,6 +227,7 @@ export function buildProceduralTexturePixels(
           break;
         }
 
+
         case 'radiatorCore': {
           // 20-FPI louvered aluminum radiator core: coolant tubes + serpentine fin louvers
           const tubePhase = (v * 10) % 1;
@@ -247,6 +248,7 @@ export function buildProceduralTexturePixels(
           break;
         }
 
+
         case 'heatsinkBrushed': {
           const streak = (hash2d(px >> 3, py, 91) - 0.5) * 26 + (hash2d(px >> 1, py, 12) - 0.5) * 10;
           const base = 152 + streak;
@@ -257,6 +259,7 @@ export function buildProceduralTexturePixels(
           break;
         }
 
+
         case 'copperHeatpipe': {
           const draw = (hash2d(px >> 3, py, 131) - 0.5) * 20;
           writeRgba(albedo, idx, 206 + draw, 126 + draw * 0.7, 78 + draw * 0.5);
@@ -265,6 +268,7 @@ export function buildProceduralTexturePixels(
           writeGray(alpha, idx, 255);
           break;
         }
+
 
         case 'braidedHose':
         case 'braidedCable': {
@@ -280,6 +284,18 @@ export function buildProceduralTexturePixels(
           writeGray(alpha, idx, 255);
           break;
         }
+
+        case 'ioCableJacket': {
+          // Matte dark slate-blue/charcoal rubberized PVC jacket with subtle longitudinal extrusion sheen
+          const sheen = Math.sin(u * Math.PI * 2) * 8 + Math.sin(v * Math.PI * 10) * 3;
+          const base = 36 + sheen + grain * 0.25 + fine * 0.2;
+          writeRgba(albedo, idx, base * 0.88, base * 0.94, base * 1.12);
+          writeGray(roughness, idx, 158 - sheen * 1.4);
+          writeGray(bump, idx, 128 + grain * 0.5 + sheen * 1.8);
+          writeGray(alpha, idx, 255);
+          break;
+        }
+
 
         case 'fanHub': {
           // Concentric spun metallic ring + dark center cap + geometric center rotor cross
@@ -312,6 +328,7 @@ export function buildProceduralTexturePixels(
           break;
         }
 
+
         case 'fanBlade': {
           const streak = (hash2d(px >> 2, py, 211) - 0.5) * 14 + Math.sin(u * Math.PI * 10) * 4;
           const base = 54 + streak + grain * 0.35;
@@ -321,6 +338,7 @@ export function buildProceduralTexturePixels(
           writeGray(alpha, idx, 255);
           break;
         }
+
 
         case 'psuLabel': {
           // Crisp brushed aluminum Lian Li SP850 spec badge plate
@@ -350,6 +368,7 @@ export function buildProceduralTexturePixels(
           break;
         }
 
+
         case 'pumpCap': {
           const dx = u - 0.5;
           const dy = v - 0.5;
@@ -370,6 +389,7 @@ export function buildProceduralTexturePixels(
           break;
         }
 
+
         case 'deskWalnut': {
           // Matte architectural smoked-walnut veneer with fine straight wood fibers and subtle plank seam
           const fiber = (hash2d(px >> 4, py, 409) - 0.5) * 14 + (hash2d(px >> 2, py >> 1, 419) - 0.5) * 7;
@@ -384,6 +404,7 @@ export function buildProceduralTexturePixels(
           writeGray(alpha, idx, 255);
           break;
         }
+
 
         case 'walnutWood': {
           // Natural oiled black-walnut hardwood grain running lengthwise (v) across vertical slats
@@ -400,6 +421,7 @@ export function buildProceduralTexturePixels(
           break;
         }
 
+
         case 'roomSlate': {
           const tileEdge = u < 0.015 || v < 0.015;
           const speckle = fine * 0.65 + grain * 0.35;
@@ -410,6 +432,7 @@ export function buildProceduralTexturePixels(
           writeGray(alpha, idx, 255);
           break;
         }
+
 
         case 'temperedGlass': {
           writeRgba(albedo, idx, 88, 114, 134);
@@ -428,6 +451,7 @@ export function buildProceduralTexturePixels(
           break;
         }
 
+
         case 'dimmDiffuser': {
           const satin = 188 + fine * 0.4;
           writeRgba(albedo, idx, satin * 0.95, satin, satin * 1.06);
@@ -436,6 +460,7 @@ export function buildProceduralTexturePixels(
           writeGray(alpha, idx, 255);
           break;
         }
+
 
         case 'gpuShroud':
         case 'fanShroud':
@@ -461,6 +486,7 @@ export function buildProceduralTexturePixels(
           writeGray(alpha, idx, 255);
           break;
         }
+
       }
     }
   }
@@ -559,6 +585,7 @@ const MATERIAL_PARAMS: Record<MaterialKey, MaterialParams> = {
   pumpCap: { metalness: 0.24, roughness: 0.16, bumpScale: 0.2, envMapIntensity: 1.3 },
   braidedHose: { metalness: 0.08, roughness: 0.78, bumpScale: 1.2, envMapIntensity: 0.65 },
   braidedCable: { metalness: 0.1, roughness: 0.74, bumpScale: 0.95, envMapIntensity: 0.7 },
+  ioCableJacket: { metalness: 0.06, roughness: 0.62, bumpScale: 0.55, envMapIntensity: 0.65 },
   velcroStrap: { metalness: 0.04, roughness: 0.9, bumpScale: 0.85, envMapIntensity: 0.5 },
   fanShroud: { metalness: 0.2, roughness: 0.56, bumpScale: 0.35, side: THREE.DoubleSide, envMapIntensity: 0.75 },
   fanBlade: { metalness: 0.22, roughness: 0.44, bumpScale: 0.32, side: THREE.DoubleSide, envMapIntensity: 0.9 },

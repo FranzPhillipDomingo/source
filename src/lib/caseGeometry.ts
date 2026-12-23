@@ -41,6 +41,7 @@ export type MaterialKey =
   | 'pumpCap'
   | 'braidedHose'
   | 'braidedCable'
+  | 'ioCableJacket'
   | 'velcroStrap'
   | 'fanShroud'
   | 'fanBlade'
@@ -177,6 +178,29 @@ export const HOSE_PATH: Vec3[] = [
 
 export const GPU_POWER_X = [179, 200] as const;
 
+export const GPU_TOP_CABLE_SOLID_BOUNDS = {
+  screenCoreMin: [248, 98, 58] as Vec3,
+  screenCoreMax: [288, 118, 112] as Vec3,
+  midGpuCoreMin: [208, 98, 78] as Vec3,
+  midGpuCoreMax: [248, 116, 122] as Vec3,
+} as const;
+
+export const GPU_TOP_CABLE_WAKE_BOUNDS = {
+  cutoutMin: [236, 90, 38] as Vec3,
+  cutoutMax: [292, 126, 124] as Vec3,
+  pileMin: [176, 96, 36] as Vec3,
+  pileMax: [306, 134, 144] as Vec3,
+} as const;
+
+export const PSU_SIDE_CABLE_BOUNDS = {
+  solidMin: [308, 116, 72] as Vec3,
+  solidMax: [324, 240, 118] as Vec3,
+  sideWakeMin: [294, 106, 44] as Vec3,
+  sideWakeMax: [324, 274, 128] as Vec3,
+  underPsuWakeMin: [300, 102, 54] as Vec3,
+  underPsuWakeMax: [368, 164, 126] as Vec3,
+} as const;
+
 export const COMPONENT_SPECS: ComponentSpec[] = [
   {
     id: 'case',
@@ -246,7 +270,7 @@ export const COMPONENT_SPECS: ComponentSpec[] = [
     name: 'Gigabyte RX 9070 GRE GAMING OC',
     color: '#a8b9df',
     detail:
-      'GV-R907GREGAMING OC-12GD (288 × 132 × 50 mm, dual 8-pin). Documented Screen Cooling cutout at tip (x = 237..286) blasts straight toward center top exhaust; exposed transverse fins discharge laterally (±Z); 4 slanted rear I/O vents exchange passively. Separate Adrenalin curve steps slightly earlier (77→33%, 86→56%, 95→100%, Zero RPM on).',
+      'GV-R907GREGAMING OC-12GD (288 × 132 × 50 mm, dual 8-pin). Documented Screen Cooling cutout at tip (x = 237..286) is heavily (~60–75%) obstructed by the cable pile resting on top of the GPU backplate, deflecting upward flow around the bundle; exposed transverse fins discharge laterally (±Z); 4 slanted rear I/O vents exchange passively. Separate Adrenalin curve steps slightly earlier (77→33%, 86→56%, 95→100%, Zero RPM on).',
   },
   {
     id: 'pump',
@@ -285,10 +309,10 @@ export const COMPONENT_SPECS: ComponentSpec[] = [
   },
   {
     id: 'cables',
-    name: 'ATX, EPS, 2 PCIe leads & AC',
+    name: 'ATX, EPS, PCIe, USB & Audio cables',
     color: '#98a6b6',
     detail:
-      '24-pin ATX and 8-pin EPS harnesses route via a Velcro-strapped bundle on the PSU left (x ≈ 312..328) to the board. Two separate 8-pin PCIe leads loop below the PSU to the GPU. AC extension runs along the upper far rail.',
+      'Dense front/middle GPU-top cable pile (dual 8-pin PCIe leads, folded pigtail slack loops, sagging 24-pin ATX, PWM leads, and front-I/O cables) blocks ~60–75% of the GPU Screen Cooling cutout. Case USB 3.0, USB-C, HD Audio, and F_PANEL cables route beside the SP850 V2 PSU alongside the Velcro-strapped ATX/EPS trunk.',
   },
 ];
 
@@ -342,8 +366,18 @@ export const REASONING_ITEMS: ReasoningItem[] = [
     focus: 'gpu',
     preset: 'screen',
     flows: ['gpu', 'gpuSide', 'gpuRear', 'top'],
-    flow: 'Front GPU fan exhausts upward through the backplate cutout toward center top; transverse fins discharge laterally (±Z) inside case; rear I/O vents exchange passively.',
-    fix: 'Fix (alpha.4): Top exhaust leads bottom intake (47% vs 39% at 81°C hs; 61% vs 51% at 87°C hs) to pull the Screen Cooling jet out before warm side-fin air recirculates; GPU curve nudges 77→33%, 86→56%.',
+    flow: 'Front GPU fan exhausts upward through the backplate cutout toward center top, but the front/middle GPU-top cable pile deflects and restricts the jet; transverse fins discharge laterally (±Z) inside case; rear I/O vents exchange passively.',
+    fix: 'Fix (alpha.4): Top exhaust leads bottom intake (47% vs 39% at 81°C hs; 61% vs 51% at 87°C hs) to pull the deflected Screen Cooling jet out before warm side-fin air recirculates; GPU curve nudges 77→33%, 86→56%.',
+  },
+  {
+    id: 'r-cables',
+    color: '#98a6b6',
+    title: 'GPU-top cable pile & PSU-side USB/Audio trunk',
+    focus: 'cables',
+    preset: 'screen',
+    flows: ['gpu', 'gpuSide', 'warm'],
+    flow: 'Dual 8-pin PCIe leads, pigtail slack, sagging 24-pin ATX, and case USB 3.0 / USB-C / HD Audio cables pile over the front/middle GPU backplate (~60–75% Screen Cooling blockage) and pack beside the SP850 V2 PSU.',
+    fix: 'CFD & 3D model voxelize the cable core and porous wake across all profiles so Screen Cooling restriction, lateral fin spill, and PSU-side drag match the real interior.',
   },
   {
     id: 'r-ssd',
@@ -480,7 +514,7 @@ export const VERTICAL_COMPONENT_SPECS: ComponentSpec[] = [
     name: 'Gigabyte RX 9070 GRE GAMING OC',
     color: '#a8b9df',
     detail:
-      'Vertical GPU (x = 192..243, y = 12..300) fed straight from the AeroDeck + P12 Pro Reverse dual intake; Screen Cooling cutout (y = 237..286) jets -X toward the upper P12 Slim exhaust.',
+      'Vertical GPU (x = 192..243, y = 12..300) fed straight from the AeroDeck + P12 Pro Reverse dual intake; Screen Cooling cutout (y = 237..286) is heavily (~60–75%) obstructed by the cable pile resting on top of the GPU backplate, deflecting -X flow toward the upper P12 Slim exhaust.',
   },
   {
     id: 'pump',
@@ -519,10 +553,10 @@ export const VERTICAL_COMPONENT_SPECS: ComponentSpec[] = [
   },
   {
     id: 'cables',
-    name: 'ATX, EPS, 2 PCIe leads & AC',
+    name: 'ATX, EPS, PCIe, USB & Audio cables',
     color: '#98a6b6',
     detail:
-      '24-pin ATX, 8-pin EPS, dual 8-pin PCIe leads, and internal AC cord routed down from the top-mounted SP850 V2 to the bottom AC inlet and rear cable bracket.',
+      'Dense front/middle GPU-top cable pile (dual 8-pin PCIe leads, pigtail slack loops, sagging 24-pin ATX, PWM leads, and front-I/O cables) blocks ~60–75% of the GPU Screen Cooling cutout. Case USB 3.0, USB-C, HD Audio, and F_PANEL cables route beside the top-mounted SP850 V2 PSU alongside the ATX/EPS trunk.',
   },
 ];
 
@@ -579,6 +613,16 @@ export const VERTICAL_REASONING_ITEMS: ReasoningItem[] = [
     flows: ['gpuRear', 'psu', 'vents'],
     flow: 'Standing on 52 mm rear feet gives DisplayPort/HDMI cables and GPU slot vents clear desk breathing room while the top-mounted SP850 V2 draws cool top air and exhausts backward.',
     fix: 'Keep positive chassis pressure gentle so bottom GPU slots and top vents do not ingest unfiltered dust.',
+  },
+  {
+    id: 'r-cables',
+    color: '#98a6b6',
+    title: 'GPU-top cable pile & PSU-side USB/Audio trunk',
+    focus: 'cables',
+    preset: 'screen',
+    flows: ['gpu', 'gpuSide', 'warm'],
+    flow: 'Dual 8-pin PCIe leads, pigtail slack, sagging 24-pin ATX, and case USB 3.0 / USB-C / HD Audio cables pile over the front/middle GPU backplate (~60–75% Screen Cooling blockage) and pack beside the top SP850 V2 PSU.',
+    fix: 'CFD & 3D model voxelize the cable core and porous wake across all profiles so Screen Cooling restriction, lateral fin spill, and PSU-side drag match the real interior.',
   },
 ];
 
@@ -639,6 +683,12 @@ export function getCaseSpecs(
             : `Stamped outer side mesh behind the vertical 360 × 120 mm filter and ${radName} intake bank.`,
         };
       }
+      if (c.id === 'ram' && hasCustomRad) {
+        return {
+          ...c,
+          detail: `Two DDR5-6000 modules stacked horizontally above the CPU socket in the mid-tower ${radName} and upper-intake crossflow.`,
+        };
+      }
       if (c.id === 'bottom' && (hasUpperGpuLouver || hasBottomSpacers)) {
         const modParts = [
           ...(hasBottomSpacers ? ['12 mm GPU-side Spacers'] : []),
@@ -672,8 +722,13 @@ export function getCaseSpecs(
       if (f.id === 'top' && (hasCustomTop || isTopIntake)) {
         return { ...f, name: `Back ${isTopIntake ? 'intake' : 'exhaust'} (2× ${topName})` };
       }
-      if (f.id === 'side' && isRadExhaust) {
-        return { ...f, name: 'Side exhaust through vertical radiator' };
+      if (f.id === 'side' && (hasCustomRad || isRadExhaust)) {
+        return {
+          ...f,
+          name: isRadExhaust
+            ? `Side exhaust through vertical radiator (3× ${radName})`
+            : `Side intake through filter & vertical radiator (3× ${radName})`,
+        };
       }
       return f;
     });
@@ -765,17 +820,33 @@ export function getCaseSpecs(
       center: VERTICAL_CASE_CENTER,
     };
   }
-  if (isRadExhaust || isTopIntake) {
+  const radName = fanHardware?.radiator?.name ?? 'Corsair RS120';
+  const hasCustomRad = Boolean(fanHardware?.radiator && fanHardware.radiator.name !== 'Corsair RS120');
+  if (isRadExhaust || isTopIntake || hasCustomRad) {
     return {
       components: COMPONENT_SPECS.filter((c) => !isRadExhaust || c.id !== 'sideFilter').map((c) => {
-        if (c.id === 'side' && isRadExhaust) {
+        if (c.id === 'side' && (isRadExhaust || hasCustomRad)) {
           return {
             ...c,
-            detail: 'Corsair Nautilus 360 RS (396 × 120 × 27 mm, 20 FPI) + three 25 mm RS120s exhausting warm case air outward through radiator → side mesh (52 mm stack, ITE 0).',
+            name: `360 mm radiator + 3× ${radName}`,
+            detail: isRadExhaust
+              ? `Corsair Nautilus 360 RS (396 × 120 × 27 mm, 20 FPI) + three 25 mm ${radName} fans exhausting warm case air outward through radiator → side mesh (52 mm stack, ITE 0).`
+              : `Corsair Nautilus 360 RS (396 × 120 × 27 mm, 20 FPI) + three 25 mm ${radName} fans pushing outside air inward through filter → mesh → fans → radiator (52 mm stack, ITE 0).`,
           };
         }
-        if (c.id === 'sideMesh' && isRadExhaust) {
-          return { ...c, detail: 'Stamped outer side mesh behind the Corsair RS120 radiator exhaust bank (external side filter removed).' };
+        if (c.id === 'sideMesh' && (isRadExhaust || hasCustomRad)) {
+          return {
+            ...c,
+            detail: isRadExhaust
+              ? `Stamped outer side mesh behind the ${radName} radiator exhaust bank (external side filter removed).`
+              : `Stamped outer side mesh behind the aftermarket 360 × 120 mm filter and ${radName} intake bank.`,
+          };
+        }
+        if (c.id === 'ram' && hasCustomRad) {
+          return {
+            ...c,
+            detail: `Two Micron DDR5-6000 modules in A2/B2 directly in the center ${radName} stream toward the center top exhaust. Fix: 50°C idle cushion prevents nuisance ramp while keeping 71°C full-duty protection.`,
+          };
         }
         if (c.id === 'top' && isTopIntake) {
           return {
@@ -787,7 +858,9 @@ export function getCaseSpecs(
         return c;
       }),
       flows: FLOW_SPECS.map((f) => {
-        if (f.id === 'side' && isRadExhaust) return { ...f, name: 'Side exhaust through radiator' };
+        if (f.id === 'side' && (isRadExhaust || hasCustomRad)) {
+          return { ...f, name: isRadExhaust ? `Side exhaust through radiator (3× ${radName})` : `Side intake through filter & radiator (3× ${radName})` };
+        }
         if (f.id === 'top' && isTopIntake) return { ...f, name: 'Top chassis intake' };
         return f;
       }),
@@ -795,10 +868,17 @@ export function getCaseSpecs(
         if (item.id === 'r-side' && isRadExhaust) {
           return {
             ...item,
-            title: 'Side radiator exhaust through 20-FPI core & mesh',
+            title: `Side radiator exhaust (3× ${radName}) through 20-FPI core & mesh`,
             focus: 'side',
-            flow: '3× RS120 push internal case air outward through the 20-FPI radiator and stamped side mesh (external side filter removed).',
+            flow: `3× ${radName} push internal case air outward through the 20-FPI radiator and stamped side mesh (external side filter removed).`,
             fix: 'Bottom intake supplies filtered cool air for positive pressure while the side radiator and top fans share exhaust heat rejection.',
+          };
+        }
+        if (item.id === 'r-side' && hasCustomRad) {
+          return {
+            ...item,
+            title: `Side intake (3× ${radName}) vs. triple resistance & PSU`,
+            flow: `External 360×120 filter + side mesh + 20-FPI radiator restrict low-RPM flow; front ${radName} also hits SP850 V2 and deflects down/inward.`,
           };
         }
         if (item.id === 'r-hoses' && isTopIntake) {
@@ -1289,7 +1369,15 @@ export function buildCaseGeometry(
     });
   }
 
-  function tube(id: string, points: Vec3[], r: number, color: string, material: MaterialKey = 'braidedHose', radialSegs = 14) {
+  function tube(
+    id: string,
+    points: Vec3[],
+    r: number,
+    color: string,
+    material: MaterialKey = 'braidedHose',
+    radialSegs = 14,
+    worldSpace = false,
+  ) {
     const p = smooth(points);
     let cumLen = 0;
     const lengths: number[] = [0];
@@ -1307,6 +1395,10 @@ export function buildCaseGeometry(
       });
     });
     const ringCircum = Math.max(12, 2 * Math.PI * r);
+    const emitTubePoly = (pts: Vec3[], uvs: readonly [number, number][]) => {
+      if (worldSpace) emitPoly(id, pts, color, material, uvs);
+      else poly(id, pts, color, material, uvs);
+    };
     for (let i = 1; i < rings.length; i++) {
       const u0 = lengths[i - 1] / ringCircum;
       const u1 = lengths[i] / ringCircum;
@@ -1314,7 +1406,7 @@ export function buildCaseGeometry(
         const k = (j + 1) % radialSegs;
         const v0 = j / radialSegs;
         const v1 = (j + 1) / radialSegs;
-        poly(id, [rings[i - 1][j], rings[i - 1][k], rings[i][k], rings[i][j]], color, material, [
+        emitTubePoly([rings[i - 1][j], rings[i - 1][k], rings[i][k], rings[i][j]], [
           [u0, v0], [u0, v1], [u1, v1], [u1, v0],
         ]);
       }
@@ -1627,9 +1719,15 @@ export function buildCaseGeometry(
   for (const x of GPU_POWER_X) box('gpu', [x - 7.5, 91, 128], [15, 8, 13], '#161a20', 'chassisAnodized');
   airflow('gpu', [
     [253, 44, 80],
-    [253, 85, 80],
-    [253, 108, 80],
-    [253, 145, 80],
+    [253, 86, 80],
+    [244, 104, 52],
+    [236, 144, 56],
+  ]);
+  airflow('gpu', [
+    [266, 44, 92],
+    [266, 86, 94],
+    [282, 104, 118],
+    [276, 136, 118],
   ]);
   for (const x of [70, 161]) {
     airflow('gpuSide', [
@@ -1652,9 +1750,9 @@ export function buildCaseGeometry(
     [-32, 65, 91],
   ]);
   airflow('warm', [
-    [253, 147, 80],
-    [246, 176, 81],
-    [233, 210, 87],
+    [236, 146, 56],
+    [232, 178, 66],
+    [226, 212, 82],
     [222, 248, 94],
   ]);
 
@@ -1689,13 +1787,23 @@ export function buildCaseGeometry(
   }
   box('board', [240, 173, 12], [16, 40, 8], '#161a20', 'chassisAnodized');
   box('cables', [241, 175, 20], [14, 36, 8], '#232932', 'braidedCable');
+  // Front-edge USB 3.2 19-pin, USB-C Type-E, and lower-edge F_PANEL / F_AUDIO motherboard headers
+  box('board', [240, 114, 12], [14, 24, 7], '#161a20', 'chassisAnodized');
+  box('cables', [241, 116, 19], [12, 20, 9], '#1c2430', 'ioCableJacket');
+  box('board', [242, 146, 12], [11, 14, 7], '#161a20', 'chassisAnodized');
+  box('cables', [243, 147, 19], [9, 12, 8], '#1e2632', 'ioCableJacket');
+  box('board', [228, 30, 12], [18, 8, 6], '#1b2028', 'chassisAnodized');
+  box('board', [42, 30, 12], [16, 8, 6], '#1b2028', 'chassisAnodized');
+
+  // 24-pin ATX harness: sags lower over the front of the GPU Screen Cooling zone before climbing beside the PSU
   cableRibbon(
     [
       [357, 162, 102],
-      [344, 146, 105],
-      [331, 158, 103],
-      [318, 176, 97],
-      [306, 193, 85],
+      [344, 132, 104],
+      [322, 122, 98],
+      [296, 126, 94],
+      [314, 164, 96],
+      [304, 192, 84],
       [286, 200, 63],
       [262, 194, 41],
       [247, 193, 27],
@@ -1708,9 +1816,9 @@ export function buildCaseGeometry(
   cableRibbon(
     [
       [374, 162, 103],
-      [362, 148, 107],
-      [342, 149, 107],
-      [331, 158, 103],
+      [358, 136, 106],
+      [334, 138, 104],
+      [324, 158, 100],
     ],
     4,
     1.9,
@@ -1722,9 +1830,9 @@ export function buildCaseGeometry(
   cableRibbon(
     [
       [366, 162, 62],
-      [350, 147, 76],
-      [330, 162, 92],
-      [315, 182, 91],
+      [348, 138, 76],
+      [328, 152, 86],
+      [324, 182, 84],
       [302, 208, 76],
       [272, 243, 43],
       [238, 259, 19],
@@ -1737,23 +1845,27 @@ export function buildCaseGeometry(
     [0, 0, 1],
     '#2f3641',
   );
-  for (const x of [309, 326]) box('cables', [x, 171, 84], [2, 10, 26], '#5c5347', 'velcroStrap');
-  for (const z of [84, 108]) box('cables', [309, 171, z], [19, 10, 2], '#5c5347', 'velcroStrap');
-  box('cables', [309, 172, 110], [13, 8, 1.5], '#7a7062', 'velcroStrap');
+  // Wide PSU-side Velcro collar binding ATX, EPS, USB, and Audio trunk beside the SP850 V2
+  for (const x of [309, 338]) box('cables', [x, 166, 68], [2, 12, 48], '#5c5347', 'velcroStrap');
+  for (const z of [68, 114]) box('cables', [309, 166, z], [31, 12, 2], '#5c5347', 'velcroStrap');
+  box('cables', [309, 167, 116], [16, 10, 1.5], '#7a7062', 'velcroStrap');
+  // Compact Velcro wrap pinning the GPU-top cable pile over the Screen Cooling cutout
+  box('cables', [258, 100, 82], [10, 14, 24], '#524a3f', 'velcroStrap');
+
+  // Dual 8-pin GPU PCIe leads + folded pigtail slack loops piled across the front/middle GPU backplate
   GPU_POWER_X.forEach((x, i) => {
     box('cables', [x - 6, 99, 132], [12, 7, 11], '#171b22', 'chassisAnodized');
     const socketX = 384 + i * 12;
     const socketZ = 84 + i * 22;
-    const drop = i * 9;
     cableRibbon(
       [
         [x, 104, 135],
-        [x + 14, 114, 147],
-        [263 + i * 8, 109 - drop, 152],
-        [309 + i * 9, 86 - drop, 137],
-        [340 + i * 8, 72 - drop, 116],
-        [365 + i * 8, 112, 102],
-        [socketX, 150, socketZ],
+        [x + 16, 110, 122],
+        [232 + i * 10, 108 - i * 2, 104 - i * 10],
+        [268 + i * 8, 106 - i * 2, 92 - i * 6],
+        [296 + i * 6, 112, 100 + i * 6],
+        [338 + i * 6, 134, 100 + i * 6],
+        [socketX, 152, socketZ],
         [socketX, 162, socketZ],
       ],
       5,
@@ -1761,7 +1873,161 @@ export function buildCaseGeometry(
       [0, 0, 1],
       i ? '#343c47' : '#252b34',
     );
+    // Folded PCIe pigtail / slack loop resting directly on top of the Screen Cooling cutout
+    cableRibbon(
+      [
+        [x + 28, 106 + i * 2, 116 - i * 8],
+        [244 + i * 6, 103 + i * 3, 98 - i * 10],
+        [278 + i * 4, 102 + i * 4, 78 - i * 6],
+        [286 + i * 2, 112 + i * 2, 92 - i * 4],
+        [254 + i * 4, 115 + i * 2, 104 - i * 6],
+        [218 + i * 6, 108 + i * 2, 110 - i * 6],
+      ],
+      4,
+      1.5,
+      [0, 1, 0],
+      i ? '#2e3540' : '#212730',
+    );
   });
+
+  // Slim PWM fan/splitter leads crossing the front GPU backplate toward the PSU-side corridor
+  for (const [zOff, yPeak] of [[70, 110], [108, 116]] as const) {
+    cableRibbon(
+      [
+        [248, 104, zOff],
+        [274, yPeak, zOff - 6],
+        [298, yPeak - 4, zOff + 8],
+        [320, 128, zOff + 10],
+      ],
+      3,
+      1.2,
+      [0, 1, 0],
+      '#222831',
+    );
+  }
+
+  // Case front-I/O cables (USB 3.0 19-pin, USB-C Type-E, HD Audio, F_PANEL) beside PSU and across GPU
+  const routeIoCable = (
+    trunkPts: Vec3[],
+    radius: number,
+    color: string,
+    material: MaterialKey,
+    roofZ: number,
+  ) => {
+    if (isVertical) {
+      tube('cables', trunkPts, radius, color, material, 10);
+      const entryWorld = transformPoint('cables', trunkPts[0]);
+      const innerZ = Math.min(roofZ, 120);
+      tube(
+        'cables',
+        [
+          [296, 382, roofZ],
+          [248, 366, innerZ],
+          [184, 344, innerZ],
+          [136, 320, innerZ],
+          entryWorld,
+        ],
+        radius,
+        color,
+        material,
+        10,
+        true,
+      );
+    } else {
+      tube('cables', [[400, 282, roofZ], [372, 272, roofZ], ...trunkPts], radius, color, material, 10);
+    }
+  };
+
+  // Thick USB 3.0 19-pin cable beside PSU and sweeping across the GPU Screen Cooling cutout
+  routeIoCable(
+    [
+      [336, 252, 106],
+      [326, 198, 100],
+      [324, 138, 100],
+      [302, 106, 94],
+      [276, 103, 76],
+      [252, 104, 60],
+      [236, 112, 42],
+      [246, 124, 24],
+    ],
+    3.6,
+    '#1b2330',
+    'ioCableJacket',
+    122,
+  );
+  // USB-C Type-E cable beside PSU and across Screen Cooling to motherboard Type-E header
+  routeIoCable(
+    [
+      [332, 250, 90],
+      [322, 194, 84],
+      [320, 136, 84],
+      [290, 109, 72],
+      [262, 108, 56],
+      [240, 122, 38],
+      [247, 152, 24],
+    ],
+    2.7,
+    '#1e2634',
+    'ioCableJacket',
+    141,
+  );
+  // HD Audio (F_AUDIO) cable beside PSU, draped across GPU backplate (y = 101 below SSD) to lower-left header
+  routeIoCable(
+    [
+      [338, 248, 74],
+      [326, 192, 68],
+      [322, 132, 66],
+      [286, 102, 62],
+      [254, 101, 52],
+      [220, 102, 52],
+      [192, 102, 46],
+      [162, 101, 36],
+      [110, 101, 20],
+      [54, 101, 16],
+      [10, 99, 15],
+      [10, 42, 15],
+      [48, 35, 16],
+    ],
+    2.3,
+    '#19202b',
+    'ioCableJacket',
+    82,
+  );
+  // F_PANEL harness beside PSU, crossing front GPU corner and dropping past GPU front tip (x > 300)
+  if (isVertical) {
+    tube(
+      'cables',
+      [
+        [296, 382, 96],
+        [244, 364, 90],
+        [180, 340, 76],
+        [132, 316, 66],
+        transformPoint('cables', [329, 246, 60]),
+      ],
+      1.8,
+      '#242a33',
+      'braidedCable',
+      8,
+      true,
+    );
+  }
+  cableRibbon(
+    [
+      ...(isVertical ? [] : [[398, 282, 96] as Vec3, [352, 274, 80] as Vec3, [336, 256, 66] as Vec3]),
+      [329, 246, 60],
+      [318, 188, 54],
+      [316, 132, 52],
+      [282, 103, 50],
+      [318, 98, 44],
+      [318, 62, 26],
+      [296, 38, 20],
+      [236, 36, 18],
+    ],
+    4,
+    1.35,
+    [0, 0, 1],
+    '#242a33',
+  );
   box('cables', [4, 266, 128], [10, 12, 24], '#1a1f26', 'chassisAnodized');
   tube(
     'cables',

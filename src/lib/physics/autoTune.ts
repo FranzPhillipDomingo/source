@@ -15,6 +15,7 @@ import {
 } from '@/lib/fanProfiles';
 import { DRAFT_PROFILE_ID, isFallbackPlumbingCurve } from '@/lib/profileEditor';
 import {
+  DUST_STRESS_MIN_BUILDUP,
   benchmarkStageEnvironment,
   hasSevereThermalOverrun,
   type BenchmarkReading,
@@ -22,30 +23,54 @@ import {
   type BenchmarkStage,
   type BenchmarkSuiteId,
 } from './benchmark';
-import { bankFocusHeadroomC, type RpmSweepSummary } from './autoTuneSweep';
+import { bankFocusHeadroomC, type AutoTuneGoalId, type RpmSweepSummary } from './autoTuneSweep';
+export type { AutoTuneGoalId };
 import { WORKLOAD_PRESETS, type SimulationInputs } from './cfdSolver';
-import { COOLING_TARGETS } from './coolingComparison';
+import {
+  COOLING_TARGETS,
+  hasCustomThermalLimits,
+  resolveThermalLimits,
+  type ThermalLimits,
+  type ThermalLimitsInput,
+} from './coolingComparison';
+
+export interface AutoTunePolicyOptions {
+  ignoreEfficiency?: boolean;
+  thermalLimits?: ThermalLimitsInput;
+}
 
 export type AutoTuneDepthId = 'quick' | 'deep' | 'thorough';
 export type AutoTuneProximityId = 'close' | 'balanced' | 'explore';
-export type AutoTuneGoalId = 'balanced' | 'quiet' | 'cooling';
 export type AutoTuneSearchMode = 'explore' | 'refine' | 'polish' | 'reheat';
 
 export const AUTO_TUNE_GOALS: Record<
   AutoTuneGoalId,
-  { label: string; description: string }
+  { label: string; shortLabel: string; description: string }
 > = {
   balanced: {
     label: 'Balanced Score',
+    shortLabel: 'Balanced',
     description: 'Maximizes overall Benchmarker score with zero raw-score regression.',
   },
-  quiet: {
-    label: 'Quiet & Efficient',
-    description: 'Prioritizes lower dBA & wattage while preserving safe thermal margins.',
+  coolEfficient: {
+    label: 'Cool & Efficient',
+    shortLabel: 'Cool + Eff',
+    description: 'Prioritizes lowest temperatures at the most efficient RPM, stopping right at each bank’s diminishing-returns knee.',
   },
   cooling: {
-    label: 'Max Headroom',
-    description: 'Prioritizes peak thermal & heat-soak headroom under heavy loads.',
+    label: 'Max Cooling',
+    shortLabel: 'Max Cooling',
+    description: 'Prioritizes lowest peak temperatures and maximum thermal & heat-soak headroom under heavy loads.',
+  },
+  efficiency: {
+    label: 'Efficiency',
+    shortLabel: 'Efficiency',
+    description: 'Maximizes heat rejected per fan watt (J/J) and eliminates wasted RPM while preserving safe thermal margins.',
+  },
+  quiet: {
+    label: 'Quiet',
+    shortLabel: 'Quiet',
+    description: 'Minimizes mean and peak dBA acoustic output while preserving safe thermal margins.',
   },
 };
 
@@ -129,9 +154,9 @@ export const AUTO_TUNE_SCREENING_STAGES: readonly BenchmarkStage[] = [
 
   // Scenario 4: Room Warming & Dust
   { workload: 'gaming4k', seconds: 20, category: 'ambientStress', ambientDeltaC: 5, label: 'Screen · Warm 4K', startsScenario: true },
-  { workload: 'gaming4k', seconds: 20, category: 'dustStress', ambientDeltaC: 5, dustBuildup: 0.55, label: 'Screen · Warm + dust 4K' },
-  { workload: 'combined', seconds: 28, category: 'dustStress', ambientDeltaC: 5, dustBuildup: 0.55, label: 'Screen · Warm + dust combined' },
-  { workload: 'idle', seconds: 16, category: 'cooldown', ambientDeltaC: 5, dustBuildup: 0.55, label: 'Screen · Warm + dust cooldown' },
+  { workload: 'gaming4k', seconds: 20, category: 'dustStress', ambientDeltaC: 5, dustBuildup: DUST_STRESS_MIN_BUILDUP, label: 'Screen · Warm + dust 4K' },
+  { workload: 'combined', seconds: 28, category: 'dustStress', ambientDeltaC: 5, dustBuildup: DUST_STRESS_MIN_BUILDUP, label: 'Screen · Warm + dust combined' },
+  { workload: 'idle', seconds: 16, category: 'cooldown', ambientDeltaC: 5, dustBuildup: DUST_STRESS_MIN_BUILDUP, label: 'Screen · Warm + dust cooldown' },
 
   // Scenario 5: Sensor Faults & Fan Stalls
   { workload: 'cpu', seconds: 12, category: 'sensorFault', faults: { loseCpuSensor: true }, label: 'Screen · CPU sensor lost', startsScenario: true },
@@ -262,6 +287,8 @@ export interface AutoTuneFinalResult {
   verifiedOnTargetSuite: boolean;
   targetSuiteId: BenchmarkSuiteId;
   goal?: AutoTuneGoalId;
+  ignoreEfficiency?: boolean;
+  thermalLimits?: ThermalLimits;
   sweepSummary: RpmSweepSummary;
   diff: ProfileDiffEntry[];
   roundLog: AutoTuneRoundLogSummary[];
@@ -376,7 +403,11 @@ export function dutyForTargetRpm(profile: ProfileDefinition, bank: ControlKey, t
   return 100;
 }
 
-export function extractTunableTargets(profile: ProfileDefinition): TunableTargets {
+export function extractTunableTargets(
+  profile: ProfileDefinition,
+  thermalLimits?: ThermalLimitsInput,
+): TunableTargets {
+  const limits = resolveThermalLimits(thermalLimits);
   const byName = new Map(profile.curves.map((c) => [c.name, c]));
   const excludedCurves = new Set<string>();
   const graphBanks = new Map<string, Set<ControlKey>>();
@@ -462,7 +493,7 @@ export function extractTunableTargets(profile: ProfileDefinition): TunableTarget
       sensor: curve.sensor,
       idleAnchorCount: Math.min(idleAnchorCount, Math.max(1, curve.points.length - 1)),
       shelfEndIdx,
-      emergencyLimitT: SENSOR_LIMIT_BY_KEY[curve.sensor] - 5,
+      emergencyLimitT: Math.max(35, limits[curve.sensor] - 5),
       allFlatHigh,
     });
   }
@@ -513,7 +544,11 @@ const SAFETY_SCENARIOS: ReadonlyArray<{
   },
 ];
 
-export function passesStaticSafetyCheck(candidate: ProfileDefinition, original: ProfileDefinition): boolean {
+export function passesStaticSafetyCheck(
+  candidate: ProfileDefinition,
+  original: ProfileDefinition,
+  options?: { ignoreEfficiency?: boolean },
+): boolean {
   const origByName = new Map(original.curves.map((c) => [c.name, c]));
   for (const bank of CONTROL_KEYS) {
     const ctrl = candidate.controls[bank];
@@ -570,7 +605,7 @@ export function passesStaticSafetyCheck(candidate: ProfileDefinition, original: 
     const origOut = origRt.step(original, scenario.readings, 1, true);
     const candOut = candRt.step(candidate, scenario.readings, 1, true);
 
-    if (scenario.idleMax !== undefined) {
+    if (scenario.idleMax !== undefined && !options?.ignoreEfficiency) {
       for (const bank of ['top', 'bottom', 'aerodeck'] as const) {
         const o = origOut[bank];
         const c = candOut[bank];
@@ -654,7 +689,7 @@ export function profileDistance(
 
 const CLEAN_LOAD_CATEGORIES = new Set(['gaming', 'torture', 'compute']);
 
-function stageFocusHeadroom(bank: ControlKey, r: BenchmarkReading): number {
+function stageFocusHeadroom(bank: ControlKey, r: BenchmarkReading, thermalLimits?: ThermalLimitsInput): number {
   return bankFocusHeadroomC(bank, {
     cpu: r.cpuPeakC,
     hotspot: r.hotspotPeakC,
@@ -664,17 +699,21 @@ function stageFocusHeadroom(bank: ControlKey, r: BenchmarkReading): number {
     dimm1: r.dimmPeakC,
     dimm3: r.dimmPeakC,
     coolant: r.coolantPeakC,
-  });
+  }, thermalLimits);
 }
 
 export function evaluateDiminishingReturnsPenalty(
   result: BenchmarkResult,
   stages: readonly BenchmarkStage[],
   sweep: RpmSweepSummary,
+  options?: AutoTunePolicyOptions,
 ): {
   penalty: number;
   overKneeBanks: Array<{ bank: ControlKey; observedDuty: number; kneeDuty: number; headroomC: number }>;
 } {
+  if (options?.ignoreEfficiency) {
+    return { penalty: 0, overKneeBanks: [] };
+  }
   const overKneeBanks: Array<{ bank: ControlKey; observedDuty: number; kneeDuty: number; headroomC: number }> = [];
   let penalty = 0;
 
@@ -701,7 +740,7 @@ export function evaluateDiminishingReturnsPenalty(
 
       const observedDuty = reading.bankDutyMean?.[bankInfo.bank];
       if (observedDuty === undefined) continue;
-      const headroomC = stageFocusHeadroom(bankInfo.bank, reading);
+      const headroomC = stageFocusHeadroom(bankInfo.bank, reading, options?.thermalLimits);
       const headroomGate = clamp((headroomC - 3) / 3, 0, 1);
       const excess = Math.max(0, observedDuty - kneeDuty - 2);
       if (excess > 0 && headroomGate > 0) {
@@ -729,6 +768,31 @@ export function evaluateDiminishingReturnsPenalty(
   return { penalty: clamp(penalty, 0, 2.0), overKneeBanks };
 }
 
+function peakThermalLimitOvershootC(
+  result: BenchmarkResult,
+  thermalLimits?: ThermalLimitsInput,
+): { overshootC: number; minHeadroomC: number } {
+  const limits = resolveThermalLimits(thermalLimits);
+  const checks: Array<[number, number]> = [
+    [result.peakTemps.cpu, limits.cpu],
+    [result.peakTemps.hotspot, limits.hotspot],
+    [result.peakTemps.edge, limits.edge],
+    [result.peakTemps.vram, limits.vram],
+    [result.peakTemps.ssd, limits.ssd],
+    [result.peakTemps.dimm, Math.min(limits.dimm1, limits.dimm3)],
+    [result.peakTemps.coolant, limits.coolant],
+  ];
+  let overshootC = 0;
+  let minHeadroomC = Infinity;
+  for (const [temp, limit] of checks) {
+    if (!Number.isFinite(temp)) continue;
+    const margin = limit - temp;
+    if (margin < minHeadroomC) minHeadroomC = margin;
+    if (temp > limit) overshootC += temp - limit;
+  }
+  return { overshootC, minHeadroomC: Number.isFinite(minHeadroomC) ? minHeadroomC : 0 };
+}
+
 export function scoreAutoTuneCandidate(
   candidate: ProfileDefinition,
   base: ProfileDefinition,
@@ -738,39 +802,69 @@ export function scoreAutoTuneCandidate(
   proximity: AutoTuneProximityId,
   targets: TunableTargets = extractTunableTargets(base),
   goal: AutoTuneGoalId = 'balanced',
+  options?: AutoTunePolicyOptions,
 ): AutoTuneScoreBreakdown {
   const rawScore = result.averageScore;
   const hasCriticalFault = result.unsafeFallbackSec > 0 || result.fanStallSec > 5;
-  const isSevere = hasSevereThermalOverrun(result);
+  const peakCheck = peakThermalLimitOvershootC(result, options?.thermalLimits);
+  const effectiveMinHeadroomC = Math.min(result.minHeadroomC ?? Infinity, peakCheck.minHeadroomC);
+  const isSevere = hasSevereThermalOverrun(result) || peakCheck.overshootC >= 3.0;
   const hardPenalty = hasCriticalFault ? 1000 : isSevere ? 500 : 0;
 
   const { penalty: diminishingReturnsPenalty, overKneeBanks } = evaluateDiminishingReturnsPenalty(
     result,
     stages,
     sweep,
+    options,
   );
 
   const negPa = result.maxNegativePressurePa ?? 0;
+  const peakLimitPenalty = peakCheck.overshootC > 0 ? clamp(2 + peakCheck.overshootC * 6, 0, 40) : 0;
   const softGuardPenalty =
     (result.overTargetSec > 0 ? clamp(0.5 + result.thermalViolationDegSec * 0.15, 0, 12) : 0) +
+    peakLimitPenalty +
     (negPa > 0.01 ? clamp((negPa - 0.01) * 40, 0, 4) : 0) +
     (result.backflowCfmMean > 0.25 ? clamp((result.backflowCfmMean - 0.25) * 4, 0, 3) : 0) +
     ((result.seriesInterferenceSec ?? 0) > 0 ? 1.5 : 0);
 
   const distance = profileDistance(candidate, base, targets);
-  const proximityPenalty = AUTO_TUNE_PROXIMITIES[proximity].weight * distance;
+  const proximityPenalty = (options?.ignoreEfficiency ? 0.005 : AUTO_TUNE_PROXIMITIES[proximity].weight) * distance;
 
   let goalBonus = 0;
-  if (goal === 'quiet') {
+  const eff = clamp(result.efficiency ?? 0, 0, 80);
+  const headroom = clamp(effectiveMinHeadroomC, options?.ignoreEfficiency ? -10 : -5, options?.ignoreEfficiency ? 25 : 20);
+  if (options?.ignoreEfficiency) {
     goalBonus =
-      (0.18 * (result.subScores.acousticPower - 50)) / 10 -
-      0.12 * Math.max(0, result.noiseMeanDba - 26) -
-      0.5 * diminishingReturnsPenalty;
+      (goal === 'cooling' ? 0.50 : 0.30) * (result.subScores.thermal - 75) +
+      (goal === 'cooling' ? 0.18 : 0.10) * (result.subScores.heatSoak - 85) +
+      (goal === 'cooling' ? 0.45 : 0.25) * (headroom - 8);
+  } else if (goal === 'coolEfficient') {
+    goalBonus =
+      0.26 * (result.subScores.thermal - 75) +
+      0.08 * (result.subScores.heatSoak - 85) -
+      0.08 * (result.subScores.acousticPower - 65) +
+      0.25 * (headroom - 8) +
+      0.05 * (eff - 30) -
+      2.0 * diminishingReturnsPenalty;
   } else if (goal === 'cooling') {
     goalBonus =
-      (0.22 * (result.subScores.thermal - 50)) / 10 +
-      (0.12 * (result.subScores.heatSoak - 50)) / 10 +
-      0.15 * clamp(result.minHeadroomC ?? 0, -5, 20);
+      0.42 * (result.subScores.thermal - 75) +
+      0.14 * (result.subScores.heatSoak - 85) -
+      0.18 * (result.subScores.acousticPower - 65) +
+      0.40 * (headroom - 8) +
+      0.75 * diminishingReturnsPenalty;
+  } else if (goal === 'efficiency') {
+    goalBonus =
+      0.12 * (eff - 30) +
+      0.18 * (result.subScores.acousticPower - 65) -
+      2.0 * diminishingReturnsPenalty -
+      0.40 * Math.max(0, 6 - headroom);
+  } else if (goal === 'quiet') {
+    goalBonus =
+      0.14 * (result.subScores.acousticPower - 65) -
+      0.65 * Math.max(0, result.noiseMeanDba - 26) -
+      0.25 * Math.max(0, result.noisePeakDba - 34) -
+      1.0 * diminishingReturnsPenalty;
   }
 
   const objective =
@@ -789,11 +883,12 @@ export function scoreAutoTuneCandidate(
   };
 }
 
-export function hasAutoTuneFaultOrFlaw(r: BenchmarkResult): boolean {
+export function hasAutoTuneFaultOrFlaw(r: BenchmarkResult, thermalLimits?: ThermalLimitsInput): boolean {
   return (
     r.unsafeFallbackSec > 0 ||
     r.fanStallSec > 5 ||
     r.overTargetSec > 0 ||
+    peakThermalLimitOvershootC(r, thermalLimits).overshootC > 0 ||
     (r.maxNegativePressurePa ?? 0) > 0.02 ||
     r.backflowCfmMean > 0.35 ||
     (r.seriesInterferenceSec ?? 0) > 0
@@ -808,8 +903,10 @@ export function selectFinalWinner(
   baseline: EvaluatedCandidate,
   candidates: readonly EvaluatedCandidate[],
   goal: AutoTuneGoalId = 'balanced',
+  options?: AutoTunePolicyOptions,
 ): EvaluatedCandidate {
-  const baselineFlawed = hasAutoTuneFaultOrFlaw(baseline.result);
+  const baselineFlawed = hasAutoTuneFaultOrFlaw(baseline.result, options?.thermalLimits);
+  const baselineOvershoot = peakThermalLimitOvershootC(baseline.result, options?.thermalLimits).overshootC;
   const baselineQuality = qualityOf(baseline.score);
 
   const eligible = candidates.filter((c) => {
@@ -818,11 +915,26 @@ export function selectFinalWinner(
       return false;
     }
     if (c.score.hardPenalty > baseline.score.hardPenalty) return false;
-    if (baselineFlawed && !hasAutoTuneFaultOrFlaw(c.result)) return true;
+    if (baselineFlawed && !hasAutoTuneFaultOrFlaw(c.result, options?.thermalLimits)) return true;
+    if (
+      baselineOvershoot > 0 &&
+      peakThermalLimitOvershootC(c.result, options?.thermalLimits).overshootC < baselineOvershoot - 1e-4
+    ) {
+      return true;
+    }
 
-    if (goal === 'quiet') {
+    if (options?.ignoreEfficiency) {
       return (
-        !hasAutoTuneFaultOrFlaw(c.result) &&
+        !hasAutoTuneFaultOrFlaw(c.result, options?.thermalLimits) &&
+        c.result.overTargetSec <= baseline.result.overTargetSec &&
+        (baseline.result.overTargetSec > 0 || c.result.overTargetSec === 0) &&
+        c.score.objective > baseline.score.objective + 1e-4
+      );
+    }
+
+    if (goal === 'quiet' || goal === 'efficiency') {
+      return (
+        !hasAutoTuneFaultOrFlaw(c.result, options?.thermalLimits) &&
         c.result.overTargetSec <= baseline.result.overTargetSec &&
         (baseline.result.overTargetSec > 0 || c.result.overTargetSec === 0) &&
         (c.result.minHeadroomC ?? 20) >= Math.min(4, baseline.result.minHeadroomC ?? 4) &&
@@ -830,8 +942,13 @@ export function selectFinalWinner(
       );
     }
 
-    if (goal === 'cooling') {
-      return !hasAutoTuneFaultOrFlaw(c.result) && c.score.objective > baseline.score.objective + 1e-4;
+    if (goal === 'coolEfficient' || goal === 'cooling') {
+      return (
+        !hasAutoTuneFaultOrFlaw(c.result, options?.thermalLimits) &&
+        c.result.overTargetSec <= baseline.result.overTargetSec &&
+        (baseline.result.overTargetSec > 0 || c.result.overTargetSec === 0) &&
+        c.score.objective > baseline.score.objective + 1e-4
+      );
     }
 
     const cQuality = qualityOf(c.score);
@@ -842,7 +959,7 @@ export function selectFinalWinner(
       baseline.score.diminishingReturnsPenalty >= 0.25 &&
       c.score.diminishingReturnsPenalty < baseline.score.diminishingReturnsPenalty - 0.1 &&
       c.result.averageScore >= baseline.result.averageScore - 0.15 &&
-      !hasAutoTuneFaultOrFlaw(c.result)
+      !hasAutoTuneFaultOrFlaw(c.result, options?.thermalLimits)
     ) {
       return true;
     }
@@ -870,15 +987,18 @@ export function enforceCurveMonotonicity(
   emergencyLimitT?: number,
   sensor?: SensorKey,
   allFlatHigh = false,
+  ignoreEfficiency = false,
 ): CurvePoint[] {
   const lastIdx = points.length - 1;
   const idleMinT = sensor ? IDLE_MIN_T[sensor] : 40;
+  const effMaxDuty = ignoreEfficiency ? 100 : maxDuty;
   const out: CurvePoint[] = points.map(([t, d], idx) => {
     const [bt, bd] = basePoints[idx] ?? [t, d];
     let nextT = bt;
     if (idx > 0) {
-      const minAllowT =
-        idx <= shelfEndIdx
+      const minAllowT = ignoreEfficiency
+        ? Math.max(25, bt - Math.max(maxTempDelta, 15))
+        : idx <= shelfEndIdx
           ? Math.max(0, bt - maxTempDelta, Math.min(bt, idleMinT))
           : Math.max(0, bt - maxTempDelta);
       const maxAllowT = Math.min(115, bt + maxTempDelta);
@@ -886,11 +1006,14 @@ export function enforceCurveMonotonicity(
     }
 
     const roundedD = Math.abs(d - bd) < 1e-9 ? bd : round1(d);
-    let clampedD = clamp(roundedD, Math.max(minDuty, bd - maxDutyDelta), Math.min(maxDuty, bd + maxDutyDelta));
-    if (idx === 0) {
-      clampedD = allFlatHigh ? Math.min(clampedD, bd) : bd;
-    } else if (idx <= shelfEndIdx) {
-      clampedD = Math.min(clampedD, bd);
+    const upperD = ignoreEfficiency ? effMaxDuty : Math.min(effMaxDuty, bd + maxDutyDelta);
+    let clampedD = clamp(roundedD, Math.max(minDuty, bd - maxDutyDelta), upperD);
+    if (!ignoreEfficiency) {
+      if (idx === 0) {
+        clampedD = allFlatHigh ? Math.min(clampedD, bd) : bd;
+      } else if (idx <= shelfEndIdx) {
+        clampedD = Math.min(clampedD, bd);
+      }
     }
     if (idx === lastIdx && emergencyLimitT !== undefined && bt >= emergencyLimitT && bd >= 90) {
       clampedD = Math.max(clampedD, bd);
@@ -925,6 +1048,7 @@ export function enforceSeriesIntakeLead(
   baseProfile: ProfileDefinition,
   targets: TunableTargets,
   prox: { maxDutyDelta: number; maxTempDelta: number },
+  ignoreEfficiency = false,
 ): void {
   if (candidate.caseLayout !== 'verticalAerodeck') return;
   if (!candidate.controls.aerodeck || !candidate.controls.bottom) return;
@@ -974,6 +1098,7 @@ export function enforceSeriesIntakeLead(
         g.emergencyLimitT,
         g.sensor,
         g.allFlatHigh,
+        ignoreEfficiency,
       );
     }
   }
@@ -1084,18 +1209,21 @@ export function diagnoseIncumbent(
   sweep: RpmSweepSummary,
   stages: readonly BenchmarkStage[],
   checkpointFeedback?: BenchmarkResult | null,
+  options?: AutoTunePolicyOptions,
 ): IncumbentDiagnostics {
   const combined = checkpointFeedback ?? result;
+  const limits = resolveThermalLimits(options?.thermalLimits);
   const hotSensors: SensorKey[] = [];
-  if (combined.peakTemps.cpu >= 89) hotSensors.push('cpu');
-  if (combined.peakTemps.hotspot >= 103) hotSensors.push('hotspot');
-  if (combined.peakTemps.edge >= 77) hotSensors.push('edge');
-  if (combined.peakTemps.vram >= 86) hotSensors.push('vram');
-  if (combined.peakTemps.ssd >= 64) hotSensors.push('ssd');
-  if (combined.peakTemps.dimm >= 79) hotSensors.push('dimm1', 'dimm3');
+  if (combined.peakTemps.cpu >= limits.cpu - 6 || combined.peakTemps.coolant >= limits.coolant - 4) hotSensors.push('cpu');
+  if (combined.peakTemps.hotspot >= limits.hotspot - 7) hotSensors.push('hotspot');
+  if (combined.peakTemps.edge >= limits.edge - 6) hotSensors.push('edge');
+  if (combined.peakTemps.vram >= limits.vram - 6) hotSensors.push('vram');
+  if (combined.peakTemps.ssd >= limits.ssd - 6) hotSensors.push('ssd');
+  if (combined.peakTemps.dimm >= Math.min(limits.dimm1, limits.dimm3) - 6) hotSensors.push('dimm1', 'dimm3');
 
   const needsThermal =
     combined.overTargetSec > 0 ||
+    peakThermalLimitOvershootC(combined, options?.thermalLimits).overshootC > 0 ||
     (combined.minHeadroomC ?? 20) < 5 ||
     combined.subScores.thermal < 74 ||
     hotSensors.length > 0;
@@ -1112,16 +1240,19 @@ export function diagnoseIncumbent(
   }
 
   const noisyBanks: ControlKey[] = [];
-  for (const b of sweep.banks) {
-    if (b.profileExceedsKnee || b.sweetSpotDeltaDuty > 4) noisyBanks.push(b.bank);
+  if (!options?.ignoreEfficiency) {
+    for (const b of sweep.banks) {
+      if (b.profileExceedsKnee || b.sweetSpotDeltaDuty > 4) noisyBanks.push(b.bank);
+    }
+    for (const ok of score.overKneeBanks) {
+      if (!noisyBanks.includes(ok.bank)) noisyBanks.push(ok.bank);
+    }
   }
-  for (const ok of score.overKneeBanks) {
-    if (!noisyBanks.includes(ok.bank)) noisyBanks.push(ok.bank);
-  }
-  const needsQuiet =
+  const needsQuiet = !options?.ignoreEfficiency && (
     combined.noiseMeanDba > 34 ||
     combined.subScores.acousticPower < 72 ||
-    noisyBanks.length > 0;
+    noisyBanks.length > 0
+  );
 
   const needsPressureBalance =
     (combined.maxNegativePressurePa ?? 0) > 0.015 ||
@@ -1149,7 +1280,7 @@ export function diagnoseIncumbent(
   const subs: Array<[keyof BenchmarkResult['subScores'], number]> = [
     ['thermal', combined.subScores.thermal],
     ['heatSoak', combined.subScores.heatSoak],
-    ['acousticPower', combined.subScores.acousticPower],
+    ...(!options?.ignoreEfficiency ? [['acousticPower', combined.subScores.acousticPower] as [keyof BenchmarkResult['subScores'], number]] : []),
     ['airflowDust', combined.subScores.airflowDust],
     ['stability', combined.subScores.stability],
   ];
@@ -1198,7 +1329,7 @@ function profileSignature(profile: ProfileDefinition, targets: TunableTargets): 
   }
   for (const ctrl of targets.controls) {
     const c = profile.controls[ctrl.bank];
-    if (c) parts.push(`${ctrl.bank}:${c.minPercent},${c.stepUp},${c.stepDown}`);
+    if (c) parts.push(`${ctrl.bank}:${c.minPercent},${c.maxPercent},${c.stepUp},${c.stepDown}`);
   }
   return parts.join('|');
 }
@@ -1260,6 +1391,7 @@ function applyBankDutyTargetPull(
   pull: number,
   mode: 'toward' | 'trim-only',
   activeCurves?: ActiveCurveProfile,
+  ignoreEfficiency = false,
 ) {
   for (const g of targets.graphs) {
     if (isDormantCurve(g, targets, activeCurves)) continue;
@@ -1271,14 +1403,16 @@ function applyBankDutyTargetPull(
     if (targetDuty === undefined) continue;
     const limitT = g.emergencyLimitT;
     const minDuty = cand.controls[primaryBank]?.minPercent ?? 0;
-    const maxDuty = cand.controls[primaryBank]?.maxPercent ?? 100;
+    const maxDuty = ignoreEfficiency ? 100 : (cand.controls[primaryBank]?.maxPercent ?? 100);
     const weight = activeCurves ? clamp(0.4 + 0.6 * (activeCurves[g.curveName]?.activityWeight ?? 0.5), 0.3, 1) : 1;
     const effPull = pull * weight;
 
     const nextPts = curve.points.map(([t, d], idx): CurvePoint => {
-      if (idx === 0 || (!g.allFlatHigh && idx <= g.shelfEndIdx) || t >= limitT) return [t, d];
+      if (!ignoreEfficiency && (idx === 0 || (!g.allFlatHigh && idx <= g.shelfEndIdx) || t >= limitT)) return [t, d];
       if (mode === 'trim-only' && d <= targetDuty) return [t, d];
-      const frac = clamp((t - curve.points[0][0]) / Math.max(1, limitT - curve.points[0][0]), 0.25, 1);
+      const frac = ignoreEfficiency
+        ? clamp((t - curve.points[0][0]) / Math.max(1, limitT - curve.points[0][0]), 0.45, 1)
+        : clamp((t - curve.points[0][0]) / Math.max(1, limitT - curve.points[0][0]), 0.25, 1);
       const localTarget = mode === 'trim-only' ? targetDuty : d + (targetDuty - d) * frac;
       return [t, d + (localTarget - d) * effPull];
     });
@@ -1293,6 +1427,7 @@ function applyBankDutyTargetPull(
       g.emergencyLimitT,
       g.sensor,
       g.allFlatHigh,
+      ignoreEfficiency,
     );
   }
 
@@ -1310,7 +1445,8 @@ function applyBankDutyTargetPull(
       if (c?.kind === 'flat' && bc?.kind === 'flat') {
         if (mode === 'trim-only' && c.percent <= pumpTarget) continue;
         const nextPct = round1(c.percent + (pumpTarget - c.percent) * pull);
-        c.percent = clamp(nextPct, Math.max(0, bc.percent - prox.maxDutyDelta), Math.min(100, bc.percent + prox.maxDutyDelta));
+        const upper = ignoreEfficiency ? 100 : Math.min(100, bc.percent + prox.maxDutyDelta);
+        c.percent = clamp(nextPct, Math.max(0, bc.percent - prox.maxDutyDelta), upper);
         cand.controls.pump.minPercent = Math.min(cand.controls.pump.minPercent, c.percent);
       }
     }
@@ -1336,6 +1472,8 @@ export function generateCandidateBatch({
   checkpointFeedback = null,
   pass = 1,
   persistentBaseId,
+  ignoreEfficiency = false,
+  thermalLimits,
 }: {
   round: number;
   batchSize: number;
@@ -1355,6 +1493,8 @@ export function generateCandidateBatch({
   checkpointFeedback?: BenchmarkResult | null;
   pass?: number;
   persistentBaseId?: string;
+  ignoreEfficiency?: boolean;
+  thermalLimits?: ThermalLimitsInput;
 }): CandidateProposal[] {
   const rng = mulberry32(seed + round * 1009);
   const prox = AUTO_TUNE_PROXIMITIES[proximity];
@@ -1362,14 +1502,23 @@ export function generateCandidateBatch({
   const proposals: CandidateProposal[] = [];
   const incumbent = elites[0];
   const diag = incumbent
-    ? diagnoseIncumbent(incumbent.result, incumbent.score, sweep, stages, checkpointFeedback)
+    ? diagnoseIncumbent(incumbent.result, incumbent.score, sweep, stages, checkpointFeedback, { ignoreEfficiency, thermalLimits })
     : null;
 
+  const unlockAllRpmControls = (cand: ProfileDefinition) => {
+    if (!ignoreEfficiency) return;
+    for (const ctrlTarget of targets.controls) {
+      const ctrl = cand.controls[ctrlTarget.bank];
+      if (ctrl) ctrl.maxPercent = 100;
+    }
+  };
+
   const finalize = (cand: ProfileDefinition, changeSummary: string, operator: string): boolean => {
-    enforceSeriesIntakeLead(cand, baseProfile, targets, prox);
+    unlockAllRpmControls(cand);
+    enforceSeriesIntakeLead(cand, baseProfile, targets, prox, ignoreEfficiency);
     const sig = profileSignature(cand, targets);
     if (seenSignatures.has(sig)) return false;
-    if (!passesStaticSafetyCheck(cand, baseProfile)) return false;
+    if (!passesStaticSafetyCheck(cand, baseProfile, { ignoreEfficiency })) return false;
     seenSignatures.add(sig);
     proposals.push({ profile: cand, changeSummary, operator });
     return true;
@@ -1384,55 +1533,95 @@ export function generateCandidateBatch({
     }
 
     // 1 & 2: Sweet-spot aligned seeds (100% and 55% pull)
-    for (const pull of [1.0, 0.55]) {
-      if (proposals.length >= batchSize) break;
+    const seedSweetSpot = (pull: number) => {
+      if (proposals.length >= batchSize) return;
       const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
-      applyBankDutyTargetPull(cand, baseByName, targets, prox, sweetSpotMap, pull, 'toward', activeCurves);
+      applyBankDutyTargetPull(cand, baseByName, targets, prox, sweetSpotMap, pull, 'toward', activeCurves, ignoreEfficiency);
       finalize(cand, `Sweet-spot aligned (${Math.round(pull * 100)}% pull)`, 'sweet-spot-seed');
-    }
+    };
 
     // 2b & 2c: Surgical single-bank seeds (top 2 banks furthest from sweet spot / exceeding knee)
-    const rankedBanks = [...sweep.banks]
-      .filter((b) => Math.abs(b.sweetSpotDeltaDuty) >= 3 || b.profileExceedsKnee)
-      .sort(
-        (a, b) =>
-          Number(b.profileExceedsKnee) - Number(a.profileExceedsKnee) ||
-          Math.abs(b.sweetSpotDeltaDuty) - Math.abs(a.sweetSpotDeltaDuty),
-      );
-    for (const bankInfo of rankedBanks.slice(0, 2)) {
-      if (proposals.length >= batchSize) break;
-      const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
-      const coupled =
-        cand.caseLayout === 'verticalAerodeck' && (bankInfo.bank === 'aerodeck' || bankInfo.bank === 'bottom');
-      const bankSet = new Set<ControlKey>(coupled ? ['aerodeck', 'bottom'] : [bankInfo.bank]);
-      const singleTargetMap: Partial<Record<ControlKey, number>> = {};
-      for (const b of bankSet) {
-        const info = sweep.banks.find((x) => x.bank === b);
-        if (info) singleTargetMap[b] = info.recommendedTargetDuty;
+    const seedSurgicalBanks = () => {
+      const rankedBanks = [...sweep.banks]
+        .filter((b) => Math.abs(b.sweetSpotDeltaDuty) >= 3 || b.profileExceedsKnee)
+        .sort(
+          (a, b) =>
+            Number(b.profileExceedsKnee) - Number(a.profileExceedsKnee) ||
+            Math.abs(b.sweetSpotDeltaDuty) - Math.abs(a.sweetSpotDeltaDuty),
+        );
+      for (const bankInfo of rankedBanks.slice(0, 2)) {
+        if (proposals.length >= batchSize) break;
+        const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
+        const coupled =
+          cand.caseLayout === 'verticalAerodeck' && (bankInfo.bank === 'aerodeck' || bankInfo.bank === 'bottom');
+        const bankSet = new Set<ControlKey>(coupled ? ['aerodeck', 'bottom'] : [bankInfo.bank]);
+        const singleTargetMap: Partial<Record<ControlKey, number>> = {};
+        for (const b of bankSet) {
+          const info = sweep.banks.find((x) => x.bank === b);
+          if (info) singleTargetMap[b] = info.recommendedTargetDuty;
+        }
+        const singleTargets: TunableTargets = {
+          ...targets,
+          graphs: targets.graphs.filter((g) => g.banks.some((b) => bankSet.has(b))),
+          flats: targets.flats.filter((f) => f.banks.some((b) => bankSet.has(b))),
+          controls: targets.controls.filter((c) => bankSet.has(c.bank)),
+        };
+        applyBankDutyTargetPull(cand, baseByName, singleTargets, prox, singleTargetMap, 0.85, 'toward', activeCurves, ignoreEfficiency);
+        finalize(
+          cand,
+          `Surgical ${coupled ? 'aerodeck+bottom' : bankInfo.bank} → ${Math.round(bankInfo.recommendedTargetDuty)}%`,
+          'surgical-bank-seed',
+        );
       }
-      const singleTargets: TunableTargets = {
-        ...targets,
-        graphs: targets.graphs.filter((g) => g.banks.some((b) => bankSet.has(b))),
-        flats: targets.flats.filter((f) => f.banks.some((b) => bankSet.has(b))),
-        controls: targets.controls.filter((c) => bankSet.has(c.bank)),
-      };
-      applyBankDutyTargetPull(cand, baseByName, singleTargets, prox, singleTargetMap, 0.85, 'toward', activeCurves);
-      finalize(
-        cand,
-        `Surgical ${coupled ? 'aerodeck+bottom' : bankInfo.bank} → ${Math.round(bankInfo.recommendedTargetDuty)}%`,
-        'surgical-bank-seed',
-      );
-    }
+    };
 
-    // 3: Knee-trim seed (75% pull on over-knee banks)
-    if (proposals.length < batchSize) {
+    // 3: Knee-ceiling trim seed (75% pull on over-knee banks)
+    const seedKneeTrim = () => {
+      if (proposals.length >= batchSize) return;
       const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
       applyBankDutyTargetPull(cand, baseByName, targets, prox, kneeMap, 0.75, 'trim-only', activeCurves);
       finalize(cand, 'Knee-ceiling trim (75% pull)', 'knee-seed');
-    }
+    };
+
+    // 3b: Cool & Efficient knee seed (pulls toward knee and ramps mid/upper breakpoints earlier without exceeding knee)
+    const seedCoolEfficientKnee = () => {
+      if (proposals.length >= batchSize || targets.graphs.length === 0) return;
+      const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
+      applyBankDutyTargetPull(cand, baseByName, targets, prox, kneeMap, 0.85, 'toward', activeCurves);
+      const shiftT = -Math.min(2.0, prox.maxTempDelta * 0.35);
+      for (const g of targets.graphs) {
+        if (isDormantCurve(g, targets, activeCurves)) continue;
+        const curve = cand.curves.find((c) => c.name === g.curveName);
+        const baseCurve = baseByName.get(g.curveName);
+        if (curve?.kind !== 'graph' || baseCurve?.kind !== 'graph') continue;
+        const bank = g.banks[0];
+        const bankSweep = sweep.banks.find((b) => b.bank === bank);
+        const kneeCap = bankSweep?.badDiminishingReturns && bankSweep.recommendedCeilingDuty < 98
+          ? bankSweep.recommendedCeilingDuty
+          : 100;
+        const nextPts = curve.points.map(([t, d], idx): CurvePoint => {
+          if (idx <= g.shelfEndIdx || t >= g.emergencyLimitT) return [t, d];
+          return [t + shiftT, Math.min(d, Math.max(d, kneeCap))];
+        });
+        curve.points = enforceCurveMonotonicity(
+          nextPts,
+          baseCurve.points,
+          g.shelfEndIdx,
+          cand.controls[bank]?.minPercent ?? 0,
+          cand.controls[bank]?.maxPercent ?? 100,
+          prox.maxDutyDelta,
+          prox.maxTempDelta,
+          g.emergencyLimitT,
+          g.sensor,
+          g.allFlatHigh,
+        );
+      }
+      finalize(cand, 'Cool & Efficient knee-capped ramp', 'cool-efficient-seed');
+    };
 
     // 4: Acoustic mid-band bend seed (trims mid-curve duty on noisy/high-duty banks)
-    if (proposals.length < batchSize && targets.graphs.length > 0) {
+    const seedAcoustic = () => {
+      if (proposals.length >= batchSize || targets.graphs.length === 0) return;
       const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
       const trimDelta = -Math.min(10, prox.maxDutyDelta * 0.45);
       for (const g of targets.graphs) {
@@ -1461,10 +1650,11 @@ export function generateCandidateBatch({
         );
       }
       finalize(cand, 'Acoustic mid-band bend', 'acoustic-seed');
-    }
+    };
 
     // 5: Thermal headroom seed (boosts banks cooling tightest/hot sensors)
-    if (proposals.length < batchSize && targets.graphs.length > 0) {
+    const seedThermal = () => {
+      if (proposals.length >= batchSize || targets.graphs.length === 0) return;
       const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
       const boostDelta = Math.min(14, prox.maxDutyDelta * 0.55);
       const targetBanks = new Set<ControlKey>(diag?.hotBanks.length ? diag.hotBanks : ['radiator', 'bottom', 'aerodeck']);
@@ -1493,10 +1683,11 @@ export function generateCandidateBatch({
         );
       }
       finalize(cand, 'Thermal headroom boost', 'thermal-seed');
-    }
+    };
 
     // 6: Split-guard seed (quieter lower-mid band + steeper upper emergency guard)
-    if (proposals.length < batchSize && targets.graphs.length > 0) {
+    const seedSplitGuard = () => {
+      if (proposals.length >= batchSize || targets.graphs.length === 0) return;
       const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
       for (const g of targets.graphs) {
         if (isDormantCurve(g, targets, activeCurves)) continue;
@@ -1525,11 +1716,12 @@ export function generateCandidateBatch({
         );
       }
       finalize(cand, 'Quiet mid-band + upper guard ramp', 'split-guard-seed');
-    }
+    };
 
     // 7: Pump & dynamics seed
-    const pumpInfo = sweep.banks.find((b) => b.bank === 'pump');
-    if (pumpInfo && proposals.length < batchSize) {
+    const seedPump = () => {
+      const pumpInfo = sweep.banks.find((b) => b.bank === 'pump');
+      if (!pumpInfo || proposals.length >= batchSize) return;
       const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
       const targetPump = goal === 'cooling' ? Math.max(pumpInfo.recommendedTargetDuty, 80) : pumpInfo.recommendedTargetDuty;
       applyBankDutyTargetPull(cand, baseByName, targets, prox, { pump: targetPump }, 1.0, 'toward', activeCurves);
@@ -1543,10 +1735,11 @@ export function generateCandidateBatch({
         }
       }
       finalize(cand, `Pump tuned toward ${Math.round(targetPump)}% sweet spot`, 'pump-seed');
-    }
+    };
 
     // 8: Pressure / series aero balance seed if needed
-    if ((diag?.needsPressureBalance || diag?.needsSeriesFix) && proposals.length < batchSize) {
+    const seedAero = () => {
+      if (!(diag?.needsPressureBalance || diag?.needsSeriesFix) || proposals.length >= batchSize) return;
       const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
       const topDelta = -Math.min(8, prox.maxDutyDelta * 0.4);
       const intakeDelta = Math.min(8, prox.maxDutyDelta * 0.4);
@@ -1576,6 +1769,137 @@ export function generateCandidateBatch({
         );
       }
       finalize(cand, 'Pressure & series intake balance', 'aero-seed');
+    };
+
+    const seedAllRpmRamp = () => {
+      if (proposals.length >= batchSize) return;
+      const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
+      unlockAllRpmControls(cand);
+      for (const g of targets.graphs) {
+        const curve = cand.curves.find((c) => c.name === g.curveName);
+        const baseCurve = baseByName.get(g.curveName);
+        if (curve?.kind !== 'graph' || baseCurve?.kind !== 'graph') continue;
+        const bank = g.banks[0];
+        const nextPts = curve.points.map(([t, d], idx): CurvePoint => {
+          if (idx === 0) return [t, Math.max(d, 45)];
+          const frac = idx / Math.max(1, curve.points.length - 1);
+          return [Math.max(25, t - 4), Math.max(d, 55 + frac * 45)];
+        });
+        curve.points = enforceCurveMonotonicity(
+          nextPts,
+          baseCurve.points,
+          g.shelfEndIdx,
+          cand.controls[bank]?.minPercent ?? 0,
+          100,
+          prox.maxDutyDelta,
+          prox.maxTempDelta,
+          g.emergencyLimitT,
+          g.sensor,
+          g.allFlatHigh,
+          true,
+        );
+      }
+      for (const f of targets.flats) {
+        if (!f.banks.includes('pump')) continue;
+        const c = cand.curves.find((x) => x.name === f.curveName);
+        if (c?.kind === 'flat') c.percent = 100;
+      }
+      if (cand.controls.pump) cand.controls.pump.minPercent = 100;
+      for (const t of targets.triggers) {
+        const c = cand.curves.find((x) => x.name === t.curveName);
+        if (c?.kind === 'trigger') c.loadSpeed = 100;
+      }
+      finalize(cand, 'All-RPM aggressive ramp to 100%', 'all-rpm-ramp-seed');
+    };
+
+    const seedAllRpmMax = () => {
+      if (proposals.length >= batchSize) return;
+      const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
+      unlockAllRpmControls(cand);
+      for (const g of targets.graphs) {
+        const curve = cand.curves.find((c) => c.name === g.curveName);
+        const baseCurve = baseByName.get(g.curveName);
+        if (curve?.kind !== 'graph' || baseCurve?.kind !== 'graph') continue;
+        const bank = g.banks[0];
+        const nextPts = curve.points.map(([t]): CurvePoint => [t, 100]);
+        curve.points = enforceCurveMonotonicity(
+          nextPts,
+          baseCurve.points,
+          g.shelfEndIdx,
+          cand.controls[bank]?.minPercent ?? 0,
+          100,
+          prox.maxDutyDelta,
+          prox.maxTempDelta,
+          g.emergencyLimitT,
+          g.sensor,
+          g.allFlatHigh,
+          true,
+        );
+      }
+      for (const f of targets.flats) {
+        if (!f.banks.includes('pump')) continue;
+        const c = cand.curves.find((x) => x.name === f.curveName);
+        if (c?.kind === 'flat') c.percent = 100;
+      }
+      if (cand.controls.pump) cand.controls.pump.minPercent = 100;
+      for (const t of targets.triggers) {
+        const c = cand.curves.find((x) => x.name === t.curveName);
+        if (c?.kind === 'trigger') {
+          c.idleSpeed = 100;
+          c.loadSpeed = 100;
+        }
+      }
+      finalize(cand, 'All-RPM 100% every fan bank', 'all-rpm-max-seed');
+    };
+
+    const seedThermalLimitGuard = () => {
+      if (proposals.length >= batchSize || (!hasCustomThermalLimits(thermalLimits) && !diag?.needsThermal)) return;
+      const cand = cloneForCandidate(baseProfile, round, proposals.length, baseProfile, pass, persistentBaseId);
+      unlockAllRpmControls(cand);
+      const limits = resolveThermalLimits(thermalLimits);
+      for (const g of targets.graphs) {
+        const curve = cand.curves.find((c) => c.name === g.curveName);
+        const baseCurve = baseByName.get(g.curveName);
+        if (curve?.kind !== 'graph' || baseCurve?.kind !== 'graph') continue;
+        const bank = g.banks[0];
+        const guardT = Math.max(35, limits[g.sensor] - 5);
+        const nextPts = curve.points.map(([t, d], idx): CurvePoint => {
+          if (idx === 0) return [t, d];
+          if (t >= guardT) return [Math.min(t, guardT), 100];
+          return [Math.max(30, t - 3), Math.max(d, d + (ignoreEfficiency ? 25 : Math.min(12, prox.maxDutyDelta * 0.5)))];
+        });
+        curve.points = enforceCurveMonotonicity(
+          nextPts,
+          baseCurve.points,
+          g.shelfEndIdx,
+          cand.controls[bank]?.minPercent ?? 0,
+          ignoreEfficiency ? 100 : (cand.controls[bank]?.maxPercent ?? 100),
+          prox.maxDutyDelta,
+          prox.maxTempDelta,
+          g.emergencyLimitT,
+          g.sensor,
+          g.allFlatHigh,
+          ignoreEfficiency,
+        );
+      }
+      finalize(cand, 'Thermal-limit guard ramp', 'thermal-limit-guard-seed');
+    };
+
+    const seedOrder: Array<() => void> = ignoreEfficiency
+      ? [seedAllRpmRamp, seedAllRpmMax, () => seedSweetSpot(1.0), seedThermalLimitGuard, seedThermal, seedPump, seedAero]
+      : goal === 'coolEfficient'
+        ? [() => seedSweetSpot(1.0), seedCoolEfficientKnee, seedThermalLimitGuard, () => seedSweetSpot(0.55), seedSurgicalBanks, seedPump, seedKneeTrim, seedAero, seedSplitGuard]
+        : goal === 'cooling'
+          ? [() => seedSweetSpot(1.0), seedThermalLimitGuard, seedThermal, () => seedSweetSpot(0.55), seedPump, seedSurgicalBanks, seedAero, seedSplitGuard]
+          : goal === 'efficiency'
+            ? [() => seedSweetSpot(1.0), seedKneeTrim, () => seedSweetSpot(0.55), seedSurgicalBanks, seedSplitGuard, seedAcoustic, seedPump, seedAero]
+            : goal === 'quiet'
+              ? [() => seedSweetSpot(1.0), seedAcoustic, seedSplitGuard, seedKneeTrim, seedSurgicalBanks, () => seedSweetSpot(0.55), seedPump, seedAero]
+              : [() => seedSweetSpot(1.0), seedThermalLimitGuard, () => seedSweetSpot(0.55), seedSurgicalBanks, seedKneeTrim, seedAcoustic, seedThermal, seedSplitGuard, seedPump, seedAero];
+
+    for (const runSeed of seedOrder) {
+      if (proposals.length >= batchSize) break;
+      runSeed();
     }
   }
 
@@ -1682,8 +2006,8 @@ export function generateCandidateBatch({
 
   const computeOpWeights = (): number[] => {
     const baseWeights: Record<(typeof opNames)[number], number> = {
-      'diagnostic-thermal': diag?.needsThermal || goal === 'cooling' ? 1.8 : 0.6,
-      'diagnostic-quiet': diag?.needsQuiet || goal === 'quiet' ? 1.8 : 0.7,
+      'diagnostic-thermal': ignoreEfficiency ? 2.2 : (diag?.needsThermal || goal === 'cooling' || goal === 'coolEfficient' ? 1.8 : 0.6),
+      'diagnostic-quiet': ignoreEfficiency ? 0 : (diag?.needsQuiet || goal === 'quiet' || goal === 'efficiency' ? 1.8 : goal === 'coolEfficient' ? 1.1 : 0.7),
       'diagnostic-stability': diag?.needsStabilityFix || diag?.needsCooldownFix || diag?.needsPressureBalance ? 1.4 : 0.45,
       'diagnostic-aero': diag?.needsPressureBalance || diag?.needsSeriesFix ? 1.7 : 0.0,
       'recombine-crossover': elites.length >= 2 ? (mode === 'reheat' ? 1.8 : 1.1) : 0.0,
@@ -1723,15 +2047,24 @@ export function generateCandidateBatch({
       const bank = bankPool[Math.floor(rng() * Math.max(1, bankPool.length))] ?? 'radiator';
       const boostD = (0.35 + rng() * 0.65) * prox.maxDutyDelta * 0.55 * sigma;
       const shiftT = -(0.3 + rng() * 0.7) * prox.maxTempDelta * 0.4 * sigma;
+      const bankSweep = goal === 'coolEfficient' ? sweep.banks.find((b) => b.bank === bank) : undefined;
+      const kneeCap =
+        bankSweep?.badDiminishingReturns && bankSweep.recommendedCeilingDuty < 98
+          ? bankSweep.recommendedCeilingDuty
+          : 100;
       for (const g of targets.graphs) {
         if (!g.banks.includes(bank)) continue;
         if (isDormantCurve(g, targets, activeCurves) && !diag?.hotSensors.includes(g.sensor)) continue;
         const curve = cand.curves.find((c) => c.name === g.curveName);
         const baseCurve = baseByName.get(g.curveName);
         if (curve?.kind !== 'graph' || baseCurve?.kind !== 'graph') continue;
-        const nextPts = curve.points.map(([t, d], idx): CurvePoint =>
-          idx <= g.shelfEndIdx && !g.allFlatHigh ? [t, d] : [t + shiftT, d + boostD],
-        );
+        const nextPts = curve.points.map(([t, d], idx): CurvePoint => {
+          if (idx <= g.shelfEndIdx && !g.allFlatHigh) return [t, d];
+          const nextD = goal === 'coolEfficient' && t < g.emergencyLimitT
+            ? Math.min(d + boostD, Math.max(d, kneeCap))
+            : d + boostD;
+          return [t + shiftT, nextD];
+        });
         curve.points = enforceCurveMonotonicity(
           nextPts,
           baseCurve.points,
@@ -2062,6 +2395,7 @@ export function describeProfileDiff(base: ProfileDefinition, tuned: ProfileDefin
     if (!bc || !tc) continue;
     const diffs: string[] = [];
     if (bc.minPercent !== tc.minPercent) diffs.push(`min ${bc.minPercent}%→${tc.minPercent}%`);
+    if (bc.maxPercent !== tc.maxPercent) diffs.push(`max ${bc.maxPercent}%→${tc.maxPercent}%`);
     if (bc.stepUp !== tc.stepUp) diffs.push(`stepUp ${bc.stepUp}→${tc.stepUp}`);
     if (bc.stepDown !== tc.stepDown) diffs.push(`stepDown ${bc.stepDown}→${tc.stepDown}`);
     if (diffs.length > 0) {
@@ -2080,9 +2414,14 @@ export function buildAutoTuneMarkdownReport(result: AutoTuneFinalResult, inputs:
   const b = result.baseline.result;
   const w = result.winner.result;
   const goalLabel = result.goal ? AUTO_TUNE_GOALS[result.goal].label : 'Balanced Score';
+  const limits = result.thermalLimits;
+  const customLimitsLine = limits && hasCustomThermalLimits(limits)
+    ? `- **Thermal Limits:** CPU ${limits.cpu}°C · HS ${limits.hotspot}°C · Edge ${limits.edge}°C · VRAM ${limits.vram}°C · SSD ${limits.ssd}°C · DIMM ${limits.dimm1}°C · Coolant ${limits.coolant}°C`
+    : null;
   const lines = [
     `# Auto-Tune Report · ${result.baseProfile.label}`,
-    `- **Goal:** ${goalLabel} · **Suite:** ${result.targetSuiteId} (${result.verifiedOnTargetSuite ? 'verified' : 'screening only'})`,
+    `- **Goal:** ${goalLabel}${result.ignoreEfficiency ? ' · All RPM (Ignore Efficiency)' : ''} · **Suite:** ${result.targetSuiteId} (${result.verifiedOnTargetSuite ? 'verified' : 'screening only'})`,
+    ...(customLimitsLine ? [customLimitsLine] : []),
     `- **Conditions:** ${inputs.ambientC} °C · ${Math.round((inputs.uncertainties.dustBuildup ?? 0) * 100)}% dust · GPU Zero RPM ${inputs.gpuZeroRpm ? 'on' : 'off'}`,
     `- **Search:** ${result.roundsCompleted} rounds · ${result.candidatesEvaluated} candidates · ${(result.wallMs / 1000).toFixed(1)} s · Distance ${(result.winner.score.distance * 100).toFixed(1)}%`,
     '',
@@ -2093,6 +2432,7 @@ export function buildAutoTuneMarkdownReport(result: AutoTuneFinalResult, inputs:
     `| Acoustic & Power / Airflow | ${b.subScores.acousticPower.toFixed(1)} / ${b.subScores.airflowDust.toFixed(1)} | ${w.subScores.acousticPower.toFixed(1)} / ${w.subScores.airflowDust.toFixed(1)} | ${(w.subScores.acousticPower - b.subScores.acousticPower >= 0 ? '+' : '')}${(w.subScores.acousticPower - b.subScores.acousticPower).toFixed(1)} / ${(w.subScores.airflowDust - b.subScores.airflowDust >= 0 ? '+' : '')}${(w.subScores.airflowDust - b.subScores.airflowDust).toFixed(1)} |`,
     `| Stability | ${b.subScores.stability.toFixed(1)} | ${w.subScores.stability.toFixed(1)} | ${(w.subScores.stability - b.subScores.stability >= 0 ? '+' : '')}${(w.subScores.stability - b.subScores.stability).toFixed(1)} |`,
     `| Noise Mean / Peak (dBA) | ${b.noiseMeanDba.toFixed(1)} / ${b.noisePeakDba.toFixed(1)} | ${w.noiseMeanDba.toFixed(1)} / ${w.noisePeakDba.toFixed(1)} | ${(w.noiseMeanDba - b.noiseMeanDba).toFixed(1)} / ${(w.noisePeakDba - b.noisePeakDba).toFixed(1)} |`,
+    `| Cooling Efficiency (J/J) | ${b.efficiency != null ? b.efficiency.toFixed(1) : '—'} | ${w.efficiency != null ? w.efficiency.toFixed(1) : '—'} | ${b.efficiency != null && w.efficiency != null ? `${w.efficiency - b.efficiency >= 0 ? '+' : ''}${(w.efficiency - b.efficiency).toFixed(1)}` : '—'} |`,
     `| Peaks (CPU/Hotspot/Edge/VRAM/SSD/Coolant) | ${b.peakTemps.cpu.toFixed(1)}/${b.peakTemps.hotspot.toFixed(1)}/${b.peakTemps.edge.toFixed(1)}/${b.peakTemps.vram.toFixed(1)}/${b.peakTemps.ssd.toFixed(1)}/${b.peakTemps.coolant.toFixed(1)} °C | ${w.peakTemps.cpu.toFixed(1)}/${w.peakTemps.hotspot.toFixed(1)}/${w.peakTemps.edge.toFixed(1)}/${w.peakTemps.vram.toFixed(1)}/${w.peakTemps.ssd.toFixed(1)}/${w.peakTemps.coolant.toFixed(1)} °C | ${(w.peakTemps.cpu - b.peakTemps.cpu).toFixed(1)}/${(w.peakTemps.hotspot - b.peakTemps.hotspot).toFixed(1)} °C |`,
     `| Tightest Margin / Over Target | ${(b.minHeadroomC ?? 0).toFixed(1)} °C / ${b.overTargetSec.toFixed(1)} s | ${(w.minHeadroomC ?? 0).toFixed(1)} °C / ${w.overTargetSec.toFixed(1)} s | ${((w.minHeadroomC ?? 0) - (b.minHeadroomC ?? 0)).toFixed(1)} °C |`,
     `| Max Neg Pa / Backflow | ${(b.maxNegativePressurePa ?? 0).toFixed(3)} Pa / ${b.backflowCfmMean.toFixed(2)} CFM | ${(w.maxNegativePressurePa ?? 0).toFixed(3)} Pa / ${w.backflowCfmMean.toFixed(2)} CFM | ${((w.maxNegativePressurePa ?? 0) - (b.maxNegativePressurePa ?? 0)).toFixed(3)} Pa |`,

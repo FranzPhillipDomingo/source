@@ -1,0 +1,12 @@
+{
+  "label": "3.0.0 - extreme (Tuned3)",
+  "baseProfileId": "stable300Extreme",
+  "layout": "verticalAerodeck",
+  "category": "Alpha releases",
+  "fans": {
+    "radiator": "arcticP12ProPst",
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

@@ -13,9 +13,17 @@ import {
   type SimulationInputs,
   type WorkloadPresetId,
 } from './cfdSolver';
-import { coolingPerformance, type ScoreSubScores } from './coolingComparison';
+import {
+  coolingPerformance,
+  resolveThermalLimits,
+  type CoolingScoringOptions,
+  type ScoreSubScores,
+  type ThermalLimitsInput,
+} from './coolingComparison';
 
 export const AUTO_TUNE_SWEEP_WORKLOADS: readonly WorkloadPresetId[] = ['gaming', 'combined'];
+
+export type AutoTuneGoalId = 'balanced' | 'coolEfficient' | 'cooling' | 'efficiency' | 'quiet';
 
 export interface RpmSweepPoint {
   duty: number;
@@ -36,6 +44,7 @@ export interface RpmSweepPoint {
   };
   noiseDba: number;
   powerW: number;
+  wattsPerWatt?: number | null;
   negativePressurePa: number;
   backflowCfm: number;
   unfilteredIntakeCfm: number;
@@ -130,6 +139,10 @@ export interface RpmSweepRequest {
   speed?: BenchmarkSpeed;
   useGpu?: boolean;
   gpuPort?: MessagePort;
+  ignoreEfficiency?: boolean;
+  thermalLimits?: ThermalLimitsInput;
+  workerDuty?: number;
+  workerCount?: number;
 }
 
 export type RpmSweepWorkerMessage =
@@ -216,23 +229,25 @@ export function bankFocusTemp(bank: ControlKey, temps: RpmSweepPoint['temps']): 
 export function bankFocusHeadroomC(
   bank: ControlKey,
   temps: Pick<RpmSweepPoint['temps'], 'cpu' | 'hotspot' | 'edge' | 'vram' | 'ssd' | 'dimm1' | 'dimm3' | 'coolant'>,
+  thermalLimits?: ThermalLimitsInput,
 ): number {
+  const limits = resolveThermalLimits(thermalLimits);
   switch (bank) {
     case 'radiator':
     case 'pump':
-      return Math.min(95 - temps.cpu, 50 - temps.coolant);
+      return Math.min(limits.cpu - temps.cpu, limits.coolant - temps.coolant);
     case 'bottom':
     case 'aerodeck':
-      return Math.min(110 - temps.hotspot, 83 - temps.edge, 92 - temps.vram, 70 - temps.ssd);
+      return Math.min(limits.hotspot - temps.hotspot, limits.edge - temps.edge, limits.vram - temps.vram, limits.ssd - temps.ssd);
     case 'top':
       return Math.min(
-        95 - temps.cpu,
-        110 - temps.hotspot,
-        83 - temps.edge,
-        92 - temps.vram,
-        70 - temps.ssd,
-        85 - temps.dimm1,
-        85 - temps.dimm3,
+        limits.cpu - temps.cpu,
+        limits.hotspot - temps.hotspot,
+        limits.edge - temps.edge,
+        limits.vram - temps.vram,
+        limits.ssd - temps.ssd,
+        limits.dimm1 - temps.dimm1,
+        limits.dimm3 - temps.dimm3,
       );
   }
 }
@@ -244,8 +259,9 @@ function toSweepPoint(
   bank: ControlKey | null,
   duty: number,
   faults: SimulationInputs['faults'],
+  scoringOptions?: CoolingScoringOptions,
 ): RpmSweepPoint {
-  const perf = coolingPerformance(metrics, ambientC, faults);
+  const perf = coolingPerformance(metrics, ambientC, faults, scoringOptions);
   const effectiveBank = bank ?? 'radiator';
   const duties: Partial<Record<ControlKey, number>> = {};
   for (const key of CONTROL_KEYS) {
@@ -284,6 +300,7 @@ function toSweepPoint(
     },
     noiseDba: metrics.diagnostics.noiseDba,
     powerW: perf.powerW,
+    wattsPerWatt: perf.wattsPerWatt,
     negativePressurePa: metrics.diagnostics.negativePressurePa,
     backflowCfm: metrics.diagnostics.backflowCfm,
     unfilteredIntakeCfm: metrics.diagnostics.unfilteredIntakeCfm,
@@ -304,6 +321,8 @@ export async function runRpmSweepPoint(
   duty: number,
   baseDuties?: Partial<Record<ControlKey, number>>,
   useGpu = false,
+  scoringOptions?: CoolingScoringOptions,
+  yieldSlice?: () => Promise<void>,
 ): Promise<RpmSweepPoint> {
   registerProfiles([profile]);
   const preset = WORKLOAD_PRESETS[workload];
@@ -330,18 +349,21 @@ export async function runRpmSweepPoint(
   for (let i = 0; i < 8; i++) {
     if (useGpu) await solver.stepAsync(simInputs, 1, { steadyFan: true, fluidSubsteps: 4 });
     else solver.step(simInputs, 1, { steadyFan: true, fluidSubsteps: 4 });
+    if (yieldSlice) await yieldSlice();
   }
   for (let i = 0; i < 3; i++) {
     if (useGpu) await solver.stepThermalMacroAsync(simInputs, 30, 2);
     else solver.stepThermalMacro(simInputs, 30, 2);
+    if (yieldSlice) await yieldSlice();
   }
   let metrics = solver.getMetrics();
   for (let i = 0; i < 4; i++) {
     metrics = useGpu
       ? await solver.stepAsync(simInputs, 1, { steadyFan: true, fluidSubsteps: 2 })
       : solver.step(simInputs, 1, { steadyFan: true, fluidSubsteps: 2 });
+    if (yieldSlice) await yieldSlice();
   }
-  return toSweepPoint(profile, metrics, simInputs.ambientC, bank, duty, simInputs.faults);
+  return toSweepPoint(profile, metrics, simInputs.ambientC, bank, duty, simInputs.faults, scoringOptions);
 }
 
 export function analyzeBankWorkloadSweep(
@@ -349,6 +371,8 @@ export function analyzeBankWorkloadSweep(
   workload: WorkloadPresetId,
   points: readonly RpmSweepPoint[],
   baselineDuty: number,
+  goal: AutoTuneGoalId = 'balanced',
+  options?: { ignoreEfficiency?: boolean; thermalLimits?: ThermalLimitsInput },
 ): BankWorkloadSweep {
   if (points.length === 0) {
     return {
@@ -386,7 +410,7 @@ export function analyzeBankWorkloadSweep(
     const tempDropPer100Rpm = deltaRpm > 5 ? (deltaTempC / deltaRpm) * 100 : 0;
     const tempDropPerDba = deltaDba > 0.05 ? deltaTempC / deltaDba : deltaTempC > 0 ? 10 : 0;
     const tempDropPerWatt = deltaWatts > 0.05 ? deltaTempC / deltaWatts : deltaTempC > 0 ? 10 : 0;
-    const focusHeadroomBeforeC = bankFocusHeadroomC(bank, prev.temps);
+    const focusHeadroomBeforeC = bankFocusHeadroomC(bank, prev.temps, options?.thermalLimits);
 
     const negPressureOnset = prev.negativePressurePa <= 0.02 && curr.negativePressurePa > 0.02;
     const backflowOnset = prev.backflowCfm <= 0.35 && curr.backflowCfm > 0.35;
@@ -399,7 +423,7 @@ export function analyzeBankWorkloadSweep(
     const aeroFault = (negPressureOnset || backflowOnset || seriesInterferenceOnset) && deltaScore < 0;
 
     const isBadDiminishingReturn =
-      focusHeadroomBeforeC >= 4 && (flatCooling || poorMarginalGain || aeroFault);
+      !options?.ignoreEfficiency && focusHeadroomBeforeC >= 4 && (flatCooling || poorMarginalGain || aeroFault);
 
     let reason = 'Productive cooling gain';
     if (focusHeadroomBeforeC < 4) {
@@ -439,31 +463,34 @@ export function analyzeBankWorkloadSweep(
   }
 
   let kneeIndex = sorted.length - 1;
-  const aeroIdx = steps.findIndex(
-    (s) =>
-      s.focusHeadroomBeforeC >= 4 &&
-      s.deltaScore < 0 &&
-      (s.negPressureOnset || s.backflowOnset || s.seriesInterferenceOnset),
-  );
-  if (aeroIdx >= 0) {
-    kneeIndex = aeroIdx;
-  } else {
-    let foundConsecutive = false;
-    for (let i = 0; i < steps.length - 1; i++) {
-      if (steps[i].isBadDiminishingReturn && steps[i + 1].isBadDiminishingReturn) {
-        kneeIndex = i;
-        foundConsecutive = true;
-        break;
+  if (!options?.ignoreEfficiency) {
+    const aeroIdx = steps.findIndex(
+      (s) =>
+        s.focusHeadroomBeforeC >= 4 &&
+        s.deltaScore < 0 &&
+        (s.negPressureOnset || s.backflowOnset || s.seriesInterferenceOnset),
+    );
+    if (aeroIdx >= 0) {
+      kneeIndex = aeroIdx;
+    } else {
+      let foundConsecutive = false;
+      for (let i = 0; i < steps.length - 1; i++) {
+        if (steps[i].isBadDiminishingReturn && steps[i + 1].isBadDiminishingReturn) {
+          kneeIndex = i;
+          foundConsecutive = true;
+          break;
+        }
       }
-    }
-    if (!foundConsecutive && steps.length > 0 && steps[steps.length - 1].isBadDiminishingReturn) {
-      kneeIndex = sorted.length - 2;
+      if (!foundConsecutive && steps.length > 0 && steps[steps.length - 1].isBadDiminishingReturn) {
+        kneeIndex = sorted.length - 2;
+      }
     }
   }
 
   const kneePoint = sorted[kneeIndex];
 
-  // Score-optimal sweet spot: prefer safe headroom + clean airflow, tie-break near-equal scores toward quieter/lower duty.
+  // Goal-aware sweet spot: prefer safe headroom + clean airflow, then optimize for the selected tuning priority.
+  const focusTemps = sorted.map((p) => bankFocusTemp(bank, p.temps));
   const allIndices = sorted.map((_, idx) => idx);
   const tierA = allIndices.filter(
     (idx) =>
@@ -473,10 +500,82 @@ export function analyzeBankWorkloadSweep(
   );
   const tierB = allIndices.filter((idx) => sorted[idx].minHeadroomC >= 0);
   const candidateIndices = tierA.length > 0 ? tierA : tierB.length > 0 ? tierB : allIndices;
-  const maxTierScore = Math.max(...candidateIndices.map((idx) => sorted[idx].score));
-  const nearMax = candidateIndices.filter((idx) => sorted[idx].score >= maxTierScore - 0.05);
-  nearMax.sort((a, b) => sorted[a].duty - sorted[b].duty || sorted[a].noiseDba - sorted[b].noiseDba || sorted[b].score - sorted[a].score);
-  const optimalIndex = nearMax[0] ?? 0;
+
+  let optimalIndex = candidateIndices[0] ?? 0;
+  if (options?.ignoreEfficiency) {
+    const safePool = tierB.length > 0 ? tierB : allIndices;
+    if (goal === 'cooling') {
+      const minFocusT = Math.min(...safePool.map((idx) => focusTemps[idx]));
+      const nearMin = safePool.filter((idx) => focusTemps[idx] <= minFocusT + 0.05);
+      nearMin.sort(
+        (a, b) =>
+          sorted[b].score - sorted[a].score ||
+          sorted[b].minHeadroomC - sorted[a].minHeadroomC ||
+          sorted[b].duty - sorted[a].duty,
+      );
+      optimalIndex = nearMin[0] ?? optimalIndex;
+    } else {
+      const maxScore = Math.max(...safePool.map((idx) => sorted[idx].score));
+      const nearMax = safePool.filter((idx) => sorted[idx].score >= maxScore - 0.05);
+      nearMax.sort(
+        (a, b) =>
+          focusTemps[a] - focusTemps[b] ||
+          sorted[b].minHeadroomC - sorted[a].minHeadroomC ||
+          sorted[b].duty - sorted[a].duty,
+      );
+      optimalIndex = nearMax[0] ?? optimalIndex;
+    }
+  } else if (goal === 'coolEfficient') {
+    const kneePool = candidateIndices.filter((idx) => idx <= kneeIndex);
+    const pool = kneePool.length > 0 ? kneePool : candidateIndices;
+    const minFocusT = Math.min(...pool.map((idx) => focusTemps[idx]));
+    const nearCoolest = pool.filter((idx) => focusTemps[idx] <= minFocusT + 0.15);
+    nearCoolest.sort(
+      (a, b) =>
+        sorted[a].duty - sorted[b].duty ||
+        sorted[a].powerW - sorted[b].powerW ||
+        sorted[b].score - sorted[a].score,
+    );
+    optimalIndex = nearCoolest[0] ?? optimalIndex;
+  } else if (goal === 'cooling') {
+    const minFocusT = Math.min(...candidateIndices.map((idx) => focusTemps[idx]));
+    const nearMin = candidateIndices.filter((idx) => focusTemps[idx] <= minFocusT + 0.08);
+    nearMin.sort((a, b) => sorted[a].duty - sorted[b].duty || sorted[b].score - sorted[a].score);
+    optimalIndex = nearMin[0] ?? optimalIndex;
+  } else if (goal === 'efficiency') {
+    const kneePool = candidateIndices.filter((idx) => idx <= kneeIndex);
+    const margin5 = kneePool.filter((idx) => sorted[idx].minHeadroomC >= 5);
+    const margin4 = kneePool.filter((idx) => sorted[idx].minHeadroomC >= 4);
+    const pool = margin5.length > 0 ? margin5 : margin4.length > 0 ? margin4 : kneePool.length > 0 ? kneePool : candidateIndices;
+    const effScore = (idx: number) =>
+      sorted[idx].score +
+      0.25 * sorted[idx].subScores.acousticPower -
+      0.55 * sorted[idx].powerW +
+      (sorted[idx].wattsPerWatt != null ? 0.08 * Math.min(80, sorted[idx].wattsPerWatt!) : 0);
+    const maxEffScore = Math.max(...pool.map(effScore));
+    const nearEff = pool.filter((idx) => effScore(idx) >= maxEffScore - 0.15);
+    nearEff.sort(
+      (a, b) =>
+        sorted[a].powerW - sorted[b].powerW ||
+        sorted[a].duty - sorted[b].duty ||
+        sorted[b].score - sorted[a].score,
+    );
+    optimalIndex = nearEff[0] ?? optimalIndex;
+  } else if (goal === 'quiet') {
+    const kneePool = candidateIndices.filter((idx) => idx <= kneeIndex);
+    const margin6 = kneePool.filter((idx) => sorted[idx].minHeadroomC >= 6);
+    const margin4 = kneePool.filter((idx) => sorted[idx].minHeadroomC >= 4);
+    const pool = margin6.length > 0 ? margin6 : margin4.length > 0 ? margin4 : kneePool.length > 0 ? kneePool : candidateIndices;
+    const minNoise = Math.min(...pool.map((idx) => sorted[idx].noiseDba));
+    const nearQuiet = pool.filter((idx) => sorted[idx].noiseDba <= minNoise + 0.3);
+    nearQuiet.sort((a, b) => sorted[b].score - sorted[a].score || sorted[a].duty - sorted[b].duty);
+    optimalIndex = nearQuiet[0] ?? optimalIndex;
+  } else {
+    const maxTierScore = Math.max(...candidateIndices.map((idx) => sorted[idx].score));
+    const nearMax = candidateIndices.filter((idx) => sorted[idx].score >= maxTierScore - 0.05);
+    nearMax.sort((a, b) => sorted[a].duty - sorted[b].duty || sorted[a].noiseDba - sorted[b].noiseDba || sorted[b].score - sorted[a].score);
+    optimalIndex = nearMax[0] ?? optimalIndex;
+  }
   const optimalPoint = sorted[optimalIndex];
 
   let baselineFocusTempC = bankFocusTemp(bank, sorted[0].temps);
@@ -496,11 +595,13 @@ export function analyzeBankWorkloadSweep(
     }
   }
 
-  const hasBadDiminishingReturns = steps.some((s) => s.isBadDiminishingReturn);
+  const hasBadDiminishingReturns = !options?.ignoreEfficiency && steps.some((s) => s.isBadDiminishingReturn);
   const exceedsKnee = hasBadDiminishingReturns && baselineDuty > kneePoint.duty + 2;
-  const summary = hasBadDiminishingReturns
-    ? `Sweet spot ${optimalPoint.duty}% (${Math.round(optimalPoint.rpm)} RPM), knee ${kneePoint.duty}% (${Math.round(kneePoint.rpm)} RPM) — ${steps[kneeIndex]?.reason ?? 'diminishing returns above this'}`
-    : `Sweet spot ${optimalPoint.duty}% (${Math.round(optimalPoint.rpm)} RPM), healthy up to ${kneePoint.duty}%`;
+  const summary = options?.ignoreEfficiency
+    ? `All-RPM mode: target ${optimalPoint.duty}% (${Math.round(optimalPoint.rpm)} RPM), efficiency/knee limits disabled`
+    : hasBadDiminishingReturns
+      ? `Sweet spot ${optimalPoint.duty}% (${Math.round(optimalPoint.rpm)} RPM), knee ${kneePoint.duty}% (${Math.round(kneePoint.rpm)} RPM) — ${steps[kneeIndex]?.reason ?? 'diminishing returns above this'}`
+      : `Sweet spot ${optimalPoint.duty}% (${Math.round(optimalPoint.rpm)} RPM), healthy up to ${kneePoint.duty}%`;
 
   return {
     bank,
@@ -526,6 +627,8 @@ export function analyzeRpmSweep(
   profile: ProfileDefinition,
   sweeps: readonly BankWorkloadSweep[],
   baseDutiesByWorkload: RpmSweepSummary['baseDutiesByWorkload'],
+  goal: AutoTuneGoalId = 'balanced',
+  options?: { ignoreEfficiency?: boolean },
 ): RpmSweepSummary {
   const banks: BankRpmAnalysis[] = [];
   for (const bank of CONTROL_KEYS) {
@@ -543,16 +646,19 @@ export function analyzeRpmSweep(
     const gamingOptimalRpm = gamingSweep?.optimalRpm ?? 0;
     const combinedOptimalDuty = combinedSweep?.optimalDuty ?? profileCombinedDuty;
     const combinedOptimalRpm = combinedSweep?.optimalRpm ?? 0;
-    const recommendedCeilingDuty = combinedSweep ? combinedKneeDuty : gamingKneeDuty;
-    const badDiminishingReturns = Boolean(
-      gamingSweep?.hasBadDiminishingReturns || combinedSweep?.hasBadDiminishingReturns,
-    );
+    const recommendedCeilingDuty = options?.ignoreEfficiency ? 100 : (combinedSweep ? combinedKneeDuty : gamingKneeDuty);
+    const badDiminishingReturns = options?.ignoreEfficiency
+      ? false
+      : Boolean(gamingSweep?.hasBadDiminishingReturns || combinedSweep?.hasBadDiminishingReturns);
     const rawTargetDuty = combinedSweep ? combinedOptimalDuty : gamingOptimalDuty;
-    const recommendedTargetDuty = badDiminishingReturns
-      ? Math.min(rawTargetDuty, recommendedCeilingDuty)
-      : rawTargetDuty;
+    const recommendedTargetDuty =
+      !options?.ignoreEfficiency && badDiminishingReturns && goal !== 'cooling'
+        ? Math.min(rawTargetDuty, recommendedCeilingDuty)
+        : rawTargetDuty;
     const sweetSpotDeltaDuty = profileMaxDuty - recommendedTargetDuty;
-    const profileExceedsKnee = Boolean(gamingSweep?.exceedsKnee || combinedSweep?.exceedsKnee);
+    const profileExceedsKnee = options?.ignoreEfficiency
+      ? false
+      : Boolean(gamingSweep?.exceedsKnee || combinedSweep?.exceedsKnee);
 
     const status: BankRpmAnalysis['status'] = profileExceedsKnee
       ? 'excessive'
@@ -565,11 +671,13 @@ export function analyzeRpmSweep(
       ? ` (${badStep.tempDropPer100Rpm.toFixed(2)} °C/100 RPM, +${badStep.deltaDba.toFixed(1)} dBA, +${badStep.deltaWatts.toFixed(1)} W)`
       : '';
 
-    const verdict = profileExceedsKnee
-      ? `Baseline (${Math.round(profileMaxDuty)}%) exceeds knee (${gamingKneeDuty}% gaming / ${combinedKneeDuty}% combined); sweet spot ~${recommendedTargetDuty}%${marginalDetail}.`
-      : badDiminishingReturns
-        ? `Sweet spot ~${gamingOptimalDuty}% gaming / ${combinedOptimalDuty}% combined; knee at ${gamingKneeDuty}% / ${combinedKneeDuty}%${marginalDetail}.`
-        : `Sweet spot ~${gamingOptimalDuty}% gaming / ${combinedOptimalDuty}% combined; healthy up to 100%.`;
+    const verdict = options?.ignoreEfficiency
+      ? `All-RPM mode: target ~${gamingOptimalDuty}% gaming / ${combinedOptimalDuty}% combined (efficiency & knee limits disabled).`
+      : profileExceedsKnee
+        ? `Baseline (${Math.round(profileMaxDuty)}%) exceeds knee (${gamingKneeDuty}% gaming / ${combinedKneeDuty}% combined); sweet spot ~${recommendedTargetDuty}%${marginalDetail}.`
+        : badDiminishingReturns
+          ? `Sweet spot ~${gamingOptimalDuty}% gaming / ${combinedOptimalDuty}% combined; knee at ${gamingKneeDuty}% / ${combinedKneeDuty}%${marginalDetail}.`
+          : `Sweet spot ~${gamingOptimalDuty}% gaming / ${combinedOptimalDuty}% combined; healthy up to 100%.`;
 
     banks.push({
       bank,

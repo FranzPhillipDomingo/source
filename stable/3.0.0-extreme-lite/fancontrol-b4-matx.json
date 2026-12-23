@@ -1,0 +1,1010 @@
+{
+  "__VERSION__": "290",
+  "FanControl": {
+    "Controls": [
+      {
+        "NickName": "Side Intake - ARCTIC P12 Pro PST",
+        "Identifier": "/lpc/it8696e/control/0",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "P12 Pro PST radiator intake"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/0",
+          "Mode": 1
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 8,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 8,
+        "ManualControlValue": 100,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            5,
+            600,
+            false
+          ],
+          [
+            10,
+            650,
+            false
+          ],
+          [
+            20,
+            925,
+            false
+          ],
+          [
+            30,
+            1170,
+            false
+          ],
+          [
+            40,
+            1450,
+            false
+          ],
+          [
+            50,
+            1720,
+            false
+          ],
+          [
+            60,
+            1980,
+            false
+          ],
+          [
+            70,
+            2250,
+            false
+          ],
+          [
+            80,
+            2520,
+            false
+          ],
+          [
+            90,
+            2775,
+            false
+          ],
+          [
+            100,
+            3000,
+            false
+          ]
+        ]
+      },
+      {
+        "NickName": "Back Exhaust - Lian Li B4 Stock Slim Fans",
+        "Identifier": "/lpc/it8696e/control/1",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "B4 top exhaust"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/1",
+          "Mode": 1
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 10,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 13,
+        "ManualControlValue": 100,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            10,
+            277,
+            false
+          ],
+          [
+            20,
+            577,
+            false
+          ],
+          [
+            30,
+            840,
+            false
+          ],
+          [
+            40,
+            1070,
+            false
+          ],
+          [
+            50,
+            1256,
+            false
+          ],
+          [
+            60,
+            1438,
+            false
+          ],
+          [
+            70,
+            1600,
+            false
+          ],
+          [
+            80,
+            1745,
+            false
+          ],
+          [
+            90,
+            1872,
+            false
+          ],
+          [
+            100,
+            2009,
+            false
+          ]
+        ]
+      },
+      {
+        "NickName": "Inner Front Intake - ARCTIC P12 Pro Reverse",
+        "Identifier": "/lpc/it8696e/control/2",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "GPU · telemetry fallback"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/2",
+          "Mode": 1
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 5,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 3,
+        "ManualControlValue": 100,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            10,
+            594,
+            false
+          ],
+          [
+            20,
+            864,
+            false
+          ],
+          [
+            30,
+            1135,
+            false
+          ],
+          [
+            40,
+            1407,
+            false
+          ],
+          [
+            50,
+            1668,
+            false
+          ],
+          [
+            60,
+            1938,
+            false
+          ],
+          [
+            70,
+            2195,
+            false
+          ],
+          [
+            80,
+            2466,
+            false
+          ],
+          [
+            90,
+            2736,
+            false
+          ],
+          [
+            100,
+            3013,
+            false
+          ]
+        ]
+      },
+      {
+        "NickName": "Vertical AeroDeck Intake - ARCTIC P12 Pro PST CO",
+        "Identifier": "/lpc/it8696e/control/3",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "Vertical AeroDeck intake"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/3",
+          "Mode": 1
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 8,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 3,
+        "ManualControlValue": 100,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            1,
+            0,
+            false
+          ],
+          [
+            10,
+            607,
+            false
+          ],
+          [
+            20,
+            885,
+            false
+          ],
+          [
+            30,
+            1146,
+            false
+          ],
+          [
+            40,
+            1410,
+            false
+          ],
+          [
+            50,
+            1670,
+            false
+          ],
+          [
+            60,
+            1938,
+            false
+          ],
+          [
+            70,
+            2199,
+            false
+          ],
+          [
+            80,
+            2468,
+            false
+          ],
+          [
+            90,
+            2730,
+            false
+          ],
+          [
+            100,
+            3000,
+            false
+          ]
+        ]
+      },
+      {
+        "NickName": "AIO Pump - Nautilus 360 RS",
+        "Identifier": "/lpc/it8696e/control/4",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": {
+          "Name": "Nautilus pump"
+        },
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "/lpc/it8696e/fan/4",
+          "Mode": 1
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 0,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 100,
+        "SelectedCommandStepDown": 4,
+        "ManualControlValue": 100,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            0,
+            1554,
+            false
+          ],
+          [
+            1,
+            1574,
+            false
+          ],
+          [
+            10,
+            1720,
+            false
+          ],
+          [
+            20,
+            1896,
+            false
+          ],
+          [
+            30,
+            2052,
+            false
+          ],
+          [
+            40,
+            2215,
+            false
+          ],
+          [
+            50,
+            2377,
+            false
+          ],
+          [
+            60,
+            2516,
+            false
+          ],
+          [
+            70,
+            2671,
+            false
+          ],
+          [
+            80,
+            2833,
+            false
+          ],
+          [
+            90,
+            3030,
+            false
+          ],
+          [
+            100,
+            3184,
+            false
+          ]
+        ]
+      },
+      {
+        "NickName": "Unassigned ITE Control 5",
+        "Identifier": "/lpc/it8696e/control/5",
+        "IsHidden": true,
+        "Enable": false,
+        "SelectedFanCurve": null,
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": null,
+          "Mode": 0
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 0,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 8,
+        "SelectedCommandStepDown": 8,
+        "ManualControlValue": 50,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": []
+      },
+      {
+        "NickName": "GPU Fans - RX 9070 GRE",
+        "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/control",
+        "IsHidden": false,
+        "Enable": true,
+        "SelectedFanCurve": null,
+        "SelectedOffset": 0,
+        "PairedFanSensor": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/fan",
+          "Mode": 1
+        },
+        "SelectedStart": 0,
+        "SelectedStop": 0,
+        "MinimumPercent": 0,
+        "MaximumPercent": 100,
+        "SelectedCommandStepUp": 30,
+        "SelectedCommandStepDown": 6,
+        "ManualControlValue": 100,
+        "ManualControl": false,
+        "ForceApply": false,
+        "Calibration": [
+          [
+            0,
+            0,
+            false
+          ],
+          [
+            1,
+            1062,
+            false
+          ],
+          [
+            10,
+            1062,
+            false
+          ],
+          [
+            20,
+            1062,
+            false
+          ],
+          [
+            30,
+            1489,
+            false
+          ],
+          [
+            40,
+            1919,
+            false
+          ],
+          [
+            50,
+            2240,
+            false
+          ],
+          [
+            60,
+            2621,
+            false
+          ],
+          [
+            70,
+            2935,
+            false
+          ],
+          [
+            80,
+            3176,
+            false
+          ],
+          [
+            90,
+            3448,
+            false
+          ],
+          [
+            100,
+            3843,
+            false
+          ]
+        ]
+      }
+    ],
+    "CustomSensors": [
+      {
+        "NickName": "Overall Temperature (Avg)",
+        "Identifier": "Mix/Overall Temperature (Avg)",
+        "IsHidden": false,
+        "AllowMissingSensor": false,
+        "SelectedMixFunction": 0,
+        "SelectedSensors": [
+          {
+            "Identifier": "/amdcpu/0/temperature/2"
+          },
+          {
+            "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/GPU"
+          },
+          {
+            "Identifier": "/nvme/0/temperature/0"
+          },
+          {
+            "Identifier": "/memory/dimm/1/temperature/0"
+          },
+          {
+            "Identifier": "/memory/dimm/3/temperature/0"
+          }
+        ]
+      }
+    ],
+    "FanCurves": [
+      {
+        "Name": "P12 Pro PST radiator intake · CPU",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,8",
+          "60,8",
+          "64,16",
+          "74,22",
+          "78,28",
+          "86,48",
+          "91.5,62",
+          "93.8,72",
+          "95,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 5,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.80000000000000004,
+          "HysteresisValueDown": 1.2,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "P12 Pro PST radiator intake · high-temp guard",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,8",
+          "89.5,8",
+          "91,42",
+          "92.5,58",
+          "94,72",
+          "94.6,80",
+          "95,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 2,
+          "HysteresisValueUp": 0.40000000000000002,
+          "HysteresisValueDown": 1.2,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "P12 Pro PST radiator intake · SSD assist",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/nvme/0/temperature/0"
+        },
+        "Points": [
+          "25,8",
+          "52,8",
+          "56,18",
+          "61,32",
+          "66,58",
+          "69.5,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 6,
+          "HysteresisValueUp": 0.80000000000000004,
+          "HysteresisValueDown": 1.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Vertical AeroDeck intake · GPU hotspot",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "Points": [
+          "25,8",
+          "70,8",
+          "72,21.5",
+          "79,29.4",
+          "85,35",
+          "89,37",
+          "98.5,43.4",
+          "108,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 3,
+          "HysteresisValueUp": 0.20000000000000001,
+          "HysteresisValueDown": 0.5,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "Nautilus pump · CPU boost",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "25,0",
+          "74,0",
+          "76.5,45",
+          "80,75",
+          "88,90",
+          "94,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 4,
+          "ResponseTimeDown": 4,
+          "HysteresisValueUp": 0.59999999999999998,
+          "HysteresisValueDown": 0.80000000000000004,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "CPU · fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 100
+      },
+      {
+        "Name": "CPU · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/amdcpu/0/temperature/2"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,100",
+          "120,100"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "CPU · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "CPU · fallback duty"
+          },
+          {
+            "Name": "CPU · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "Radiator · CPU fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 60
+      },
+      {
+        "Name": "Radiator · CPU telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "CPU · telemetry fallback"
+          },
+          {
+            "Name": "Radiator · CPU fallback duty"
+          }
+        ],
+        "SelectedMixFunction": 3
+      },
+      {
+        "Name": "GPU · fallback duty",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "Percent": 45
+      },
+      {
+        "Name": "GPU hotspot · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/temp/Hotspot"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,45",
+          "120,45"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "GPU · telemetry fallback",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "GPU · fallback duty"
+          },
+          {
+            "Name": "GPU hotspot · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "SSD · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/nvme/0/temperature/0"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,45",
+          "120,45"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "DIMM · reading present",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedTempSource": {
+          "Identifier": "/memory/dimm/1/temperature/0"
+        },
+        "Points": [
+          "0,0",
+          "4,0",
+          "12,55",
+          "120,55"
+        ],
+        "MaximumTemperature": 120,
+        "MinimumTemperature": 0,
+        "MaximumCommand": 100,
+        "HysteresisConfig": {
+          "ResponseTimeUp": 0,
+          "ResponseTimeDown": 0,
+          "HysteresisValueUp": 0,
+          "HysteresisValueDown": 0,
+          "IgnoreHysteresisAtLimits": false
+        }
+      },
+      {
+        "Name": "SSD & DIMM · telemetry fallback",
+        "IsHidden": true,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "CPU · fallback duty"
+          },
+          {
+            "Name": "SSD · reading present"
+          },
+          {
+            "Name": "DIMM · reading present"
+          }
+        ],
+        "SelectedMixFunction": 4
+      },
+      {
+        "Name": "P12 Pro PST radiator intake",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "P12 Pro PST radiator intake · CPU"
+          },
+          {
+            "Name": "P12 Pro PST radiator intake · high-temp guard"
+          },
+          {
+            "Name": "P12 Pro PST radiator intake · SSD assist"
+          },
+          {
+            "Name": "Radiator · CPU telemetry fallback"
+          }
+        ],
+        "SelectedMixFunction": 0
+      },
+      {
+        "Name": "B4 top exhaust",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "Radiator · CPU telemetry fallback"
+          },
+          {
+            "Name": "GPU · telemetry fallback"
+          },
+          {
+            "Name": "SSD & DIMM · telemetry fallback"
+          }
+        ],
+        "SelectedMixFunction": 0
+      },
+      {
+        "Name": "Vertical AeroDeck intake",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "Vertical AeroDeck intake · GPU hotspot"
+          },
+          {
+            "Name": "GPU · telemetry fallback"
+          }
+        ],
+        "SelectedMixFunction": 0
+      },
+      {
+        "Name": "Nautilus pump",
+        "IsHidden": false,
+        "CommandMode": 0,
+        "SelectedFanCurves": [
+          {
+            "Name": "Nautilus pump · CPU boost"
+          },
+          {
+            "Name": "CPU · telemetry fallback"
+          }
+        ],
+        "SelectedMixFunction": 0
+      }
+    ],
+    "FanSensors": [
+      {
+        "Identifier": "/lpc/it8696e/fan/0",
+        "IsHidden": false,
+        "NickName": "Side Intake - ARCTIC P12 Pro PST RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/1",
+        "IsHidden": false,
+        "NickName": "Back Exhaust - Lian Li B4 Stock Slim Fans RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/2",
+        "IsHidden": false,
+        "NickName": "Bottom Intake - ARCTIC P12 Pro Reverse RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/3",
+        "IsHidden": false,
+        "NickName": "Vertical AeroDeck 3x P12 Pro PST CO RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/4",
+        "IsHidden": false,
+        "NickName": "AIO Pump - Nautilus 360 RS RPM"
+      },
+      {
+        "Identifier": "/lpc/it8696e/fan/5",
+        "IsHidden": true,
+        "NickName": "Unassigned ITE Control 5 RPM"
+      },
+      {
+        "Identifier": "ADLX/AMD Radeon RX 9070 GRE/768/fan",
+        "IsHidden": false,
+        "NickName": "GPU Fans - RX 9070 GRE RPM"
+      }
+    ],
+    "TemperatureSensors": []
+  },
+  "Sensors": {
+    "AdlxWrapperSettings": {
+      "Enabled": true
+    },
+    "DisabledPlugins": [
+      "HWInfo"
+    ],
+    "DisableStorageSensors": false,
+    "LibreHardwareMonitorSettings": {
+      "Controller": false,
+      "CPU": true,
+      "EmbeddedEC": false,
+      "ExcludeUsbStorage": false,
+      "GPU": true,
+      "Memory": true,
+      "Motherboard": true,
+      "PowerMonitor": true,
+      "PSU": false,
+      "SelectedDriver": 1,
+      "Storage": true,
+      "StorageUpdateInterval": "00:00:05",
+      "ZeroRPMOverride": false
+    },
+    "NvAPIWrapperSettings": {
+      "Enabled": false,
+      "ZeroRPMOverride": false
+    }
+  },
+  "MainWindow": {
+    "Fahrenheit": false,
+    "HideCalibration": false,
+    "HorizontalUIOrientation": false,
+    "PrimaryColor": "#FF000000",
+    "SecondaryColor": "#FFFFFFFF",
+    "SelectedTheme": "",
+    "ShowHiddenCards": false,
+    "SyncThemeWithWindows": true,
+    "SyncTrayIconColorWithWindows": true,
+    "TrayIconColor": null,
+    "TrayIcons": [
+      {
+        "SensorId": {
+          "Identifier": "Mix/Overall Temperature (Avg)"
+        },
+        "Color": "#FFFFFFFF"
+      }
+    ]
+  }
+}

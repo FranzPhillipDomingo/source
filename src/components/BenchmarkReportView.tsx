@@ -156,6 +156,7 @@ export interface BenchmarkReportViewProps {
   profiles: readonly ProfileDefinition[];
   savedHistoryId: string | null;
   stagesOverride?: readonly BenchmarkStage[];
+  ignoreEfficiency?: boolean;
   toolbar?: React.ReactNode;
   leaderboardSlot?: React.ReactNode;
 }
@@ -170,6 +171,7 @@ export function BenchmarkReportView({
   profiles,
   savedHistoryId,
   stagesOverride,
+  ignoreEfficiency,
   toolbar,
   leaderboardSlot,
 }: BenchmarkReportViewProps) {
@@ -186,7 +188,7 @@ export function BenchmarkReportView({
   const bestLabels = winning.map(({ profileId }) => profileShortLabel(profileId)).join(' + ');
   const scenarios = useMemo(() => partitionBenchmarkScenarios(stages), [stages]);
   const runInLeaderboard = suiteId === 'full' && inputs.ambientC === 30
-    && Math.round((inputs.uncertainties.dustBuildup ?? 0) * 100) === 5;
+    && Math.round((inputs.uncertainties.dustBuildup ?? 0) * 100) === 5 && !ignoreEfficiency;
 
   useEffect(() => {
     setScenarioFilter('all');
@@ -317,6 +319,7 @@ export function BenchmarkReportView({
             <div className="wb-winner-meta">
               <GradeBadge grade={winning[0].grade} />
               <span>{formatPreciseMetric(winning[0].averageScore, allScores, 2, 5)} / 100</span>
+              {ignoreEfficiency && <span className="wb-run-time-pill">All RPM · Ignore Efficiency</span>}
               {savedHistoryId && <span className="wb-run-time-pill">History · {savedHistoryId}</span>}
               {fromCache ? <span className="wb-run-time-pill">Cached match</span> : wallMs !== null && (
                 <span className="wb-run-time-pill">

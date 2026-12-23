@@ -1,0 +1,12 @@
+{
+  "label": "2.7.0 - extreme (P12 Pro PST Rad)",
+  "baseProfileId": "stable270Extreme",
+  "layout": "verticalAerodeck",
+  "category": "Stable releases",
+  "fans": {
+    "radiator": "arcticP12ProPst",
+    "top": "lianLiB4StockSlim",
+    "bottom": "arcticP12ProReverse",
+    "aerodeck": "arcticP12ProPstCo"
+  }
+}

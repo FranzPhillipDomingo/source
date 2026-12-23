@@ -488,18 +488,22 @@ export function SubScoreRadarChart({
 export function PeakTempHeadroomChart({
   baseline,
   tuned,
+  thermalLimits,
 }: {
   baseline: EvaluatedCandidate;
   tuned: EvaluatedCandidate;
+  thermalLimits?: Partial<Record<keyof typeof SENSOR_LIMIT_BY_KEY | 'coolant', number>>;
 }) {
+  const lim = (key: keyof typeof SENSOR_LIMIT_BY_KEY | 'coolant', fallback: number) =>
+    thermalLimits?.[key] ?? fallback;
   const rows: Array<{ key: string; label: string; limit: number; orig: number; next: number }> = [
-    { key: 'cpu', label: 'CPU', limit: SENSOR_LIMIT_BY_KEY.cpu, orig: baseline.result.peakTemps.cpu, next: tuned.result.peakTemps.cpu },
-    { key: 'hotspot', label: 'GPU Hotspot', limit: SENSOR_LIMIT_BY_KEY.hotspot, orig: baseline.result.peakTemps.hotspot, next: tuned.result.peakTemps.hotspot },
-    { key: 'edge', label: 'GPU Edge', limit: SENSOR_LIMIT_BY_KEY.edge, orig: baseline.result.peakTemps.edge, next: tuned.result.peakTemps.edge },
-    { key: 'vram', label: 'GPU VRAM', limit: SENSOR_LIMIT_BY_KEY.vram, orig: baseline.result.peakTemps.vram, next: tuned.result.peakTemps.vram },
-    { key: 'ssd', label: 'SSD', limit: SENSOR_LIMIT_BY_KEY.ssd, orig: baseline.result.peakTemps.ssd, next: tuned.result.peakTemps.ssd },
-    { key: 'dimm', label: 'DIMM', limit: SENSOR_LIMIT_BY_KEY.dimm1, orig: baseline.result.peakTemps.dimm, next: tuned.result.peakTemps.dimm },
-    { key: 'coolant', label: 'AIO Coolant', limit: COOLING_COOLANT_LIMIT_C, orig: baseline.result.peakTemps.coolant, next: tuned.result.peakTemps.coolant },
+    { key: 'cpu', label: 'CPU', limit: lim('cpu', SENSOR_LIMIT_BY_KEY.cpu), orig: baseline.result.peakTemps.cpu, next: tuned.result.peakTemps.cpu },
+    { key: 'hotspot', label: 'GPU Hotspot', limit: lim('hotspot', SENSOR_LIMIT_BY_KEY.hotspot), orig: baseline.result.peakTemps.hotspot, next: tuned.result.peakTemps.hotspot },
+    { key: 'edge', label: 'GPU Edge', limit: lim('edge', SENSOR_LIMIT_BY_KEY.edge), orig: baseline.result.peakTemps.edge, next: tuned.result.peakTemps.edge },
+    { key: 'vram', label: 'GPU VRAM', limit: lim('vram', SENSOR_LIMIT_BY_KEY.vram), orig: baseline.result.peakTemps.vram, next: tuned.result.peakTemps.vram },
+    { key: 'ssd', label: 'SSD', limit: lim('ssd', SENSOR_LIMIT_BY_KEY.ssd), orig: baseline.result.peakTemps.ssd, next: tuned.result.peakTemps.ssd },
+    { key: 'dimm', label: 'DIMM', limit: lim('dimm1', SENSOR_LIMIT_BY_KEY.dimm1), orig: baseline.result.peakTemps.dimm, next: tuned.result.peakTemps.dimm },
+    { key: 'coolant', label: 'AIO Coolant', limit: lim('coolant', COOLING_COOLANT_LIMIT_C), orig: baseline.result.peakTemps.coolant, next: tuned.result.peakTemps.coolant },
   ];
 
   return (

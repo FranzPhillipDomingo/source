@@ -44,6 +44,7 @@ export class PressureProjector {
   private readonly direction = new Float32Array(MAX_GRID_TOTAL + 2 * MAX_GRID_SLAB);
   private readonly pPadded = new Float32Array(MAX_GRID_TOTAL + 1);
   private readonly residual = new Float32Array(MAX_GRID_TOTAL);
+  private readonly precond = new Float32Array(MAX_GRID_TOTAL);
   private readonly product = new Float32Array(MAX_GRID_TOTAL);
   private readonly sCells = new Uint32Array(MAX_GRID_TOTAL);
   private readonly faceX = new Uint32Array(MAX_GRID_TOTAL);
@@ -144,7 +145,7 @@ export class PressureProjector {
     const nx = this.nx;
     const slab = this.slab;
     const pressure = this.pressure, direction = this.direction;
-    const residual = this.residual, product = this.product;
+    const residual = this.residual, precond = this.precond, product = this.product;
     const diag = this.diag, inverse = this.inverse, w = this.weights;
     const sCells = this.sCells, faceX = this.faceX, faceY = this.faceY;
     const u = field.u, v = field.v, fW = field.w;
@@ -189,12 +190,14 @@ export class PressureProjector {
         pressure[s] += alpha * direction[s];
         const r = residual[index] - alpha * product[index];
         residual[index] = r;
-        next += r * r * inverse[index];
+        const z = r * inverse[index];
+        precond[index] = z;
+        next += r * z;
       }
       const beta = next / rr;
       for (let index = 0; index < cellCount; index++) {
         const s = sCells[index];
-        direction[s] = residual[index] * inverse[index] + beta * direction[s];
+        direction[s] = precond[index] + beta * direction[s];
       }
       rr = next;
     }

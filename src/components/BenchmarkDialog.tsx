@@ -2,6 +2,13 @@
 
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  clearRunCheckpoint,
+  formatCheckpointAge,
+  loadRunCheckpoint,
+  saveRunCheckpoint,
+  type BenchmarkSavedCheckpoint,
+} from '@/lib/runCheckpoints';
+import {
   buildBenchmarkReport,
   extractHardwareConfigFromProfile,
   extractProfileStatsFromResult,
@@ -23,6 +30,7 @@ import { DEFAULT_UNCERTAINTIES, WORKLOAD_PRESETS, type SimulationInputs } from '
 import {
   COOLING_SCORE_WEIGHTS,
   COOLING_TARGETS,
+  IGNORE_EFFICIENCY_SCORE_WEIGHTS,
   SCORE_TIE_POINTS,
   type CoolingIssue,
   type ScoreGrade,
@@ -62,6 +70,7 @@ import {
   createBenchmarkRun,
   type BenchmarkRunProgress,
 } from '@/lib/physics/benchmarkQueue';
+import { MAX_GPU_SLOTS } from '@/lib/physics/gpuThermalSolver';
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -104,6 +113,7 @@ function BenchmarkResults({
   historyEntries,
   onSaveToHistory,
   stagesOverride,
+  ignoreEfficiency,
 }: {
   results: BenchmarkResult[];
   suiteId: BenchmarkSuiteId;
@@ -116,6 +126,7 @@ function BenchmarkResults({
   historyEntries: BenchmarkHistorySummary[];
   onSaveToHistory: () => Promise<void>;
   stagesOverride?: readonly BenchmarkStage[];
+  ignoreEfficiency?: boolean;
 }) {
   const [copyStatus, setCopyStatus] = useState('');
   const [manualCopyText, setManualCopyText] = useState('');
@@ -280,6 +291,7 @@ function BenchmarkResults({
       profiles={profiles}
       savedHistoryId={savedHistoryId}
       stagesOverride={stagesOverride}
+      ignoreEfficiency={ignoreEfficiency}
       toolbar={toolbar}
       leaderboardSlot={<FdsLeaderboard variant="embedded" entries={leaderboardEntries} currentProfileIds={currentProfileIds} />}
     />
@@ -356,12 +368,33 @@ export function BenchmarkDialog({
   const effectiveThreadLimit = threadLimit === 'auto'
     ? autoWorkerLimit
     : benchmarkWorkerLimit(logicalProcessors, threadLimit);
-  const [useGpu, setUseGpu] = useState(false);
+  const [useGpu, setUseGpu] = useState(true);
+  const [ignoreEfficiency, setIgnoreEfficiency] = useState(false);
+  const [runIgnoreEfficiency, setRunIgnoreEfficiency] = useState(false);
 
   const [viewMode, setViewMode] = useState<ModalViewMode>('benchmark');
   const [setupExpanded, setSetupExpanded] = useState(true);
   const [progress, setProgress] = useState<BenchmarkRunProgress | null>(null);
   const [safetyPausedMsg, setSafetyPausedMsg] = useState('');
+  const [savedCheckpoint, setSavedCheckpoint] = useState<BenchmarkSavedCheckpoint | null>(null);
+
+  const refreshCheckpoint = useCallback(() => {
+    void loadRunCheckpoint('benchmark').then(setSavedCheckpoint);
+  }, []);
+
+  useEffect(() => {
+    refreshCheckpoint();
+  }, [refreshCheckpoint]);
+
+  useEffect(() => {
+    if (!progress) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [progress]);
   const [results, setResults] = useState<BenchmarkResult[] | null>(null);
   const [runInputs, setRunInputs] = useState<SimulationInputs | null>(null);
   const [runSuiteId, setRunSuiteId] = useState<BenchmarkSuiteId>('full');
@@ -417,25 +450,50 @@ export function BenchmarkDialog({
     runRef.current = null;
   }, []);
 
-  function start() {
+  function start(resumeCheckpoint?: BenchmarkSavedCheckpoint) {
     if (runRef.current) return;
     const runProfiles = available.filter(({ id }) => selected.includes(id));
-    if (runProfiles.length < 1) return;
+    if (!resumeCheckpoint && runProfiles.length < 1) return;
 
-    const { ambientC, gpuZeroRpm, uncertainties, faults } = inputs;
-    const cacheKey = JSON.stringify([suiteId, ambientC, gpuZeroRpm, uncertainties, faults, runProfiles]);
+    const requestPayload = resumeCheckpoint
+      ? resumeCheckpoint.request
+      : {
+          inputs,
+          profiles: runProfiles.map(({ id }) => id),
+          customProfiles: runProfiles,
+          suiteId,
+          speed,
+          useGpu,
+          ignoreEfficiency,
+        };
+
+    const cacheKey = JSON.stringify([
+      requestPayload.suiteId ?? suiteId,
+      requestPayload.inputs.ambientC,
+      requestPayload.inputs.gpuZeroRpm,
+      requestPayload.inputs.uncertainties,
+      requestPayload.inputs.faults,
+      Boolean(requestPayload.ignoreEfficiency),
+      requestPayload.customProfiles ?? runProfiles,
+    ]);
     const cached = lastReportRef.current;
-    const useCached = speed === 'instant' && cached?.key === cacheKey;
+    const useCached = !resumeCheckpoint && speed === 'instant' && cached?.key === cacheKey;
     const startedAt = performance.now();
+
+    if (!resumeCheckpoint) {
+      void clearRunCheckpoint('benchmark');
+    }
+    setSavedCheckpoint(null);
 
     setViewMode('benchmark');
     setSetupExpanded(false);
     setSavedHistoryId(null);
-    setMessage('Benchmark running…');
+    setMessage(resumeCheckpoint ? 'Resuming benchmark from checkpoint…' : 'Benchmark running…');
     setSafetyPausedMsg('');
-    setRunInputs(inputs);
-    setRunSuiteId(suiteId);
-    setRunSpeed(speed);
+    setRunInputs(requestPayload.inputs);
+    setRunSuiteId(requestPayload.suiteId ?? suiteId);
+    setRunSpeed(requestPayload.speed ?? speed);
+    setRunIgnoreEfficiency(Boolean(requestPayload.ignoreEfficiency));
     setFromCache(useCached);
     setWallMs(null);
     setHistoryStages(null);
@@ -447,21 +505,25 @@ export function BenchmarkDialog({
 
     setResults(null);
     const run = createBenchmarkRun({
-      request: {
-        inputs,
-        profiles: runProfiles.map(({ id }) => id),
-        customProfiles: runProfiles,
-        suiteId,
-        speed,
-        useGpu,
-      },
+      request: requestPayload,
       logicalProcessors,
       workerLimit: threadLimit === 'auto' ? undefined : threadLimit,
       createWorker: () => new Worker(new URL('../lib/physics/benchmark.worker.ts', import.meta.url)),
       createGpuWorker: () => new Worker(new URL('../lib/physics/benchmarkGpu.worker.ts', import.meta.url)),
+      initialCheckpoint: resumeCheckpoint?.progress,
       onProgress: setProgress,
+      onCheckpoint: (cp) => {
+        saveRunCheckpoint('benchmark', {
+          version: 1,
+          savedAt: new Date().toISOString(),
+          request: requestPayload,
+          progress: cp,
+        });
+      },
       onComplete: (completedResults) => {
         lastReportRef.current = { key: cacheKey, results: completedResults };
+        void clearRunCheckpoint('benchmark');
+        setSavedCheckpoint(null);
         stopRun();
         setMessage('Benchmark complete. Results are ready.');
         setWallMs(performance.now() - startedAt);
@@ -472,6 +534,7 @@ export function BenchmarkDialog({
       onError: (errMsg) => {
         stopRun();
         setMessage(errMsg);
+        refreshCheckpoint();
       },
     });
     runRef.current = run;
@@ -489,6 +552,7 @@ export function BenchmarkDialog({
       fromCache,
       profileName: profileShortLabel,
       profiles: available,
+      ignoreEfficiency: runIgnoreEfficiency,
     });
     const res = await fetch('/api/benchmark-history', {
       method: 'POST',
@@ -516,6 +580,7 @@ export function BenchmarkDialog({
       setRunInputs(entry.inputs);
       setRunSuiteId(entry.suite.id);
       setRunSpeed(entry.speed);
+      setRunIgnoreEfficiency(Boolean(entry.ignoreEfficiency));
       setWallMs(entry.wallTimeMs);
       setFromCache(entry.reusedMatchingBenchmark);
       setResults(entry.results);
@@ -554,6 +619,7 @@ export function BenchmarkDialog({
         dialogRef.current?.showModal();
         onOpenChange(true);
       }
+      refreshCheckpoint();
       void fetchHistory();
     },
   }));
@@ -707,11 +773,50 @@ export function BenchmarkDialog({
               </section>
             ) : (
               <>
+                {savedCheckpoint && !running && (() => {
+                  const partialCount = Object.values(savedCheckpoint.progress.partialReadings ?? {}).reduce(
+                    (sum, arr) => sum + (Array.isArray(arr) ? arr.filter(Boolean).length : 0),
+                    0,
+                  );
+                  const suiteLabel = BENCHMARK_SUITES[savedCheckpoint.request.suiteId ?? 'full'].label;
+                  return (
+                    <div className="wb-bench-summary-bar" style={{ marginBottom: 12 }} role="region" aria-label="Interrupted benchmark">
+                      <div className="wb-bench-summary-meta">
+                        <strong>Interrupted benchmark found</strong>
+                        <span>
+                          {savedCheckpoint.progress.completedResults.length}/{savedCheckpoint.request.profiles.length} profiles
+                          {partialCount > 0 ? ` (+${partialCount} stages)` : ''}
+                        </span>
+                        <span>{suiteLabel}</span>
+                        <span>saved {formatCheckpointAge(savedCheckpoint.savedAt)}</span>
+                      </div>
+                      <div className="wb-bench-summary-actions">
+                        <button
+                          type="button"
+                          className="wb-btn wb-primary"
+                          onClick={() => start(savedCheckpoint)}
+                        >
+                          Resume
+                        </button>
+                        <button
+                          type="button"
+                          className="wb-btn"
+                          onClick={() => {
+                            void clearRunCheckpoint('benchmark');
+                            setSavedCheckpoint(null);
+                          }}
+                        >
+                          Discard
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
                 {(running || results !== null) && (
                   <div className="wb-bench-summary-bar">
                     <div className="wb-bench-summary-meta">
                       <strong>{BENCHMARK_SUITES[runSuiteId].label}</strong>
-                      <span>{results ? results.length : selected.length} profiles</span>
+                      <span>{progress ? progress.profileCount : results ? results.length : selected.length} profiles</span>
                       <span>{(runInputs ?? inputs).ambientC} °C · {Math.round(((runInputs ?? inputs).uncertainties.dustBuildup ?? 0) * 100)}% dust</span>
                       <span>{BENCHMARK_SPEEDS[runSpeed].shortLabel}</span>
                     </div>
@@ -733,12 +838,13 @@ export function BenchmarkDialog({
                           onClick={() => {
                             stopRun();
                             setMessage('Benchmark canceled.');
+                            refreshCheckpoint();
                           }}
                         >
                           Cancel run
                         </button>
                       ) : (
-                        <button type="button" className="wb-btn wb-primary" disabled={selected.length === 0} onClick={start}>
+                        <button type="button" className="wb-btn wb-primary" disabled={selected.length === 0} onClick={() => start()}>
                           <GaugeIcon size={14} />
                           <span>Run again</span>
                         </button>
@@ -793,10 +899,38 @@ export function BenchmarkDialog({
                         </p>
                         {benchmarkSupportsGpu(suiteId, speed) && (
                           <label className="wb-check-label" style={{ marginTop: 8 }}>
-                            <input type="checkbox" checked={useGpu} onChange={(e) => setUseGpu(e.target.checked)} />
+                            <input type="checkbox" disabled={running} checked={useGpu} onChange={(e) => setUseGpu(e.target.checked)} />
                             WebGPU thermal assist across all workers (auto-fallback to CPU)
                           </label>
                         )}
+                        <div style={{ marginTop: 10 }}>
+                          <span className="wb-setup-label">Scoring mode</span>
+                          <div className="wb-segmented" role="group" aria-label="Scoring mode">
+                            <button
+                              type="button"
+                              disabled={running}
+                              aria-pressed={!ignoreEfficiency}
+                              className={`wb-btn ${!ignoreEfficiency ? 'active' : ''}`}
+                              onClick={() => setIgnoreEfficiency(false)}
+                            >
+                              Standard
+                            </button>
+                            <button
+                              type="button"
+                              disabled={running}
+                              aria-pressed={ignoreEfficiency}
+                              className={`wb-btn ${ignoreEfficiency ? 'active' : ''}`}
+                              onClick={() => setIgnoreEfficiency(true)}
+                            >
+                              All RPM (Ignore Efficiency)
+                            </button>
+                          </div>
+                          <p className="wb-setup-hint">
+                            {ignoreEfficiency
+                              ? 'Ignores fan noise, wattage, idle-ramp & burst-RPM penalties; weights thermal (48%) and heat-soak (20%) higher.'
+                              : 'Standard FDS rubric (required for FDS Leaderboard eligibility).'}
+                          </p>
+                        </div>
                       </div>
 
                       <div className="wb-setup-block">
@@ -846,11 +980,14 @@ export function BenchmarkDialog({
                         </div>
                         <p className="wb-setup-hint">
                           {threadLimit === 'auto'
-                            ? `Allows up to ${autoWorkerLimit} worker ${autoWorkerLimit === 1 ? 'thread' : 'threads'} (75% of ${logicalProcessors} available)`
+                            ? `Allows up to ${autoWorkerLimit} worker ${autoWorkerLimit === 1 ? 'thread' : 'threads'} (50% of ${logicalProcessors} available)`
                             : `Allows up to ${effectiveThreadLimit} worker ${effectiveThreadLimit === 1 ? 'thread' : 'threads'} (max ${maxWorkers})`}
                           {suiteScenarioCount > 1
                             ? `; runs up to ${maxConcurrentWorkers} active across ${suiteScenarioCount} scenarios per profile.`
                             : `; runs up to ${maxConcurrentWorkers} active (1 per profile for single-scenario suites).`}
+                          {effectiveThreadLimit > autoWorkerLimit
+                            ? ` · Auto-paces high thread counts and caps WebGPU to ${MAX_GPU_SLOTS} slots for browser stability.`
+                            : ''}
                         </p>
                       </div>
                     </div>
@@ -941,7 +1078,7 @@ export function BenchmarkDialog({
                       </fieldset>
 
                       <div className="wb-benchmark-actions">
-                        <button type="button" className="wb-btn wb-primary" disabled={selected.length === 0} onClick={start}>
+                        <button type="button" className="wb-btn wb-primary" disabled={selected.length === 0} onClick={() => start()}>
                           <GaugeIcon size={15} />
                           <span>Run benchmark ({BENCHMARK_SPEEDS[speed].shortLabel})</span>
                         </button>
@@ -971,7 +1108,7 @@ export function BenchmarkDialog({
                         <strong>Ranking</strong> places critical faults (unsafe sensor fallbacks or &gt; 5 s stalls) and severe sustained thermal runaway behind healthy profiles, then sorts by overall score. Thermal targets are {COOLING_TARGETS.map(([, l, t]) => `${l} ${t} °C`).join(', ')}.
                       </p>
                       <p>
-                        <strong>Overall score</strong> weights each scenario equally ({activeScenarios.length >= 2 ? `1/${activeScenarios.length}` : '100%'}) using simulated stage seconds. Sub-scores contribute {Math.round(COOLING_SCORE_WEIGHTS.thermal * 100)}% thermal protection, {Math.round(COOLING_SCORE_WEIGHTS.heatSoak * 100)}% heat-up soak, {Math.round(COOLING_SCORE_WEIGHTS.acousticPower * 100)}% acoustics &amp; power, {Math.round(COOLING_SCORE_WEIGHTS.airflowDust * 100)}% airflow &amp; dust, and {Math.round(COOLING_SCORE_WEIGHTS.stability * 100)}% stability, with continuous degree-second deductions for overruns.
+                        <strong>Overall score</strong> weights each scenario equally ({activeScenarios.length >= 2 ? `1/${activeScenarios.length}` : '100%'}) using simulated stage seconds. Sub-scores contribute {Math.round((ignoreEfficiency ? IGNORE_EFFICIENCY_SCORE_WEIGHTS : COOLING_SCORE_WEIGHTS).thermal * 100)}% thermal protection, {Math.round((ignoreEfficiency ? IGNORE_EFFICIENCY_SCORE_WEIGHTS : COOLING_SCORE_WEIGHTS).heatSoak * 100)}% heat-up soak, {Math.round((ignoreEfficiency ? IGNORE_EFFICIENCY_SCORE_WEIGHTS : COOLING_SCORE_WEIGHTS).acousticPower * 100)}% acoustics &amp; power, {Math.round((ignoreEfficiency ? IGNORE_EFFICIENCY_SCORE_WEIGHTS : COOLING_SCORE_WEIGHTS).airflowDust * 100)}% airflow &amp; dust, and {Math.round((ignoreEfficiency ? IGNORE_EFFICIENCY_SCORE_WEIGHTS : COOLING_SCORE_WEIGHTS).stability * 100)}% stability, with continuous degree-second deductions for overruns.
                       </p>
                     </details>
                   </div>
@@ -1063,6 +1200,7 @@ export function BenchmarkDialog({
                     activeNodes={progress.active}
                     stages={activeStages}
                     inputs={runInputs}
+                    ignoreEfficiency={runIgnoreEfficiency}
                   />
                 )}
 
@@ -1080,6 +1218,7 @@ export function BenchmarkDialog({
                       historyEntries={historyEntries}
                       onSaveToHistory={saveCurrentReport}
                       stagesOverride={historyStages ?? undefined}
+                      ignoreEfficiency={runIgnoreEfficiency}
                     />
                   </div>
                 )}

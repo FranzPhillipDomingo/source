@@ -1,5 +1,13 @@
 'use client';
 
+import {
+  clearRunCheckpoint,
+  formatCheckpointAge,
+  loadRunCheckpoint,
+  saveRunCheckpoint,
+  type AutoTuneSavedCheckpoint,
+} from '@/lib/runCheckpoints';
+
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { getAllProfiles, type ProfileDefinition, type ProfileId } from '@/lib/fanProfiles';
 import {
@@ -31,12 +39,20 @@ import {
   type BenchmarkSuiteId,
 } from '@/lib/physics/benchmark';
 import {
+  BENCHMARK_THREAD_SHARE,
   benchmarkMaxWorkers,
   benchmarkSupportsGpu,
   benchmarkWorkerLimit,
   benchmarkWorkerOptions,
 } from '@/lib/physics/benchmarkQueue';
+import { MAX_GPU_SLOTS } from '@/lib/physics/gpuThermalSolver';
 import type { SimulationInputs } from '@/lib/physics/cfdSolver';
+import {
+  DEFAULT_THERMAL_LIMITS,
+  hasCustomThermalLimits,
+  resolveThermalLimits,
+  type ThermalLimits,
+} from '@/lib/physics/coolingComparison';
 import { BenchmarkConditions } from './BenchmarkConditions';
 import {
   CandidateParetoChart,
@@ -233,7 +249,9 @@ export function AutoTuneDialog({
   const [speed, setSpeed] = useState<BenchmarkSpeed>('4x');
   const [threadLimit, setThreadLimit] = useState<number | 'auto'>('auto');
   const [threadDraft, setThreadDraft] = useState<string | null>(null);
-  const [useGpu, setUseGpu] = useState(false);
+  const [useGpu, setUseGpu] = useState(true);
+  const [ignoreEfficiency, setIgnoreEfficiency] = useState(false);
+  const [thermalLimits, setThermalLimits] = useState<ThermalLimits>({ ...DEFAULT_THERMAL_LIMITS });
 
   const logicalProcessors = useSyncExternalStore(subscribeHardwareThreads, getHardwareThreads, getServerHardwareThreads);
   const workerOptions = benchmarkWorkerOptions(logicalProcessors);
@@ -254,11 +272,30 @@ export function AutoTuneDialog({
   const [result, setResult] = useState<AutoTuneFinalResult | null>(null);
   const [runInputs, setRunInputs] = useState<SimulationInputs | null>(null);
   const [safetyPausedMsg, setSafetyPausedMsg] = useState('');
+  const [savedCheckpoint, setSavedCheckpoint] = useState<AutoTuneSavedCheckpoint | null>(null);
+
+  function refreshCheckpoint() {
+    void loadRunCheckpoint('autotune').then(setSavedCheckpoint);
+  }
+
+  useEffect(() => {
+    refreshCheckpoint();
+  }, []);
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
 
   const selectedProfile = available.find((p) => p.id === startProfileId) ?? available[0];
   const running = progress !== null || verifyPct !== null;
+
+  useEffect(() => {
+    if (!running) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [running]);
 
   const compareOptions = useMemo<SelectableProfileOption[]>(() => {
     const opts: SelectableProfileOption[] = [];
@@ -333,44 +370,60 @@ export function AutoTuneDialog({
         dialogRef.current?.showModal();
         onOpenChange(true);
       }
+      refreshCheckpoint();
     },
   }));
 
-  function start() {
-    if (running || !selectedProfile) return;
+  function start(resumeCheckpoint?: AutoTuneSavedCheckpoint) {
+    if (running || (!resumeCheckpoint && !selectedProfile)) return;
+    if (!resumeCheckpoint) {
+      void clearRunCheckpoint('autotune');
+    }
+    setSavedCheckpoint(null);
     setResult(null);
     setCopied(false);
     setSafetyPausedMsg('');
-    setRunInputs(inputs);
-    setMessage('Auto-Tune running…');
+    const requestPayload = resumeCheckpoint
+      ? resumeCheckpoint.request
+      : {
+          baseProfile: selectedProfile!,
+          inputs,
+          depth,
+          proximity,
+          goal,
+          ignoreEfficiency,
+          thermalLimits: hasCustomThermalLimits(thermalLimits) ? resolveThermalLimits(thermalLimits) : undefined,
+          targetSuiteId,
+          speed,
+          useGpu,
+          iterateUntilBest,
+          maxPasses,
+        };
+    setRunInputs(requestPayload.inputs);
+    setMessage(resumeCheckpoint ? 'Resuming Auto-Tune from checkpoint…' : 'Auto-Tune running…');
 
     const handle = createAutoTuneRun({
-      request: {
-        baseProfile: selectedProfile,
-        inputs,
-        depth,
-        proximity,
-        goal,
-        targetSuiteId,
-        speed,
-        useGpu,
-        iterateUntilBest,
-        maxPasses,
-      },
+      request: requestPayload,
       logicalProcessors,
       workerLimit: threadLimit === 'auto' ? undefined : threadLimit,
       createWorker: () => new Worker(new URL('../lib/physics/benchmark.worker.ts', import.meta.url)),
       createGpuWorker: () => new Worker(new URL('../lib/physics/benchmarkGpu.worker.ts', import.meta.url)),
+      initialCheckpoint: resumeCheckpoint,
       onProgress: setProgress,
+      onCheckpoint: (cp) => {
+        saveRunCheckpoint('autotune', cp);
+      },
       onPassComplete: (record: AutoTunePassRecord) => {
         if (record.promoted) {
-          onApplyDraft(record.profile, { sourceProfileId: selectedProfile.id, silent: true });
+          onApplyDraft(record.profile, { sourceProfileId: requestPayload.baseProfile.id, silent: true });
           setMessage(
             `Pass ${record.pass} improved (${record.deltaFromOriginal >= 0 ? '+' : ''}${record.deltaFromOriginal.toFixed(2)}) — loaded new tuned profile into Draft, starting Pass ${record.pass + 1}…`,
           );
         }
       },
       onComplete: (finalResult) => {
+        void clearRunCheckpoint('autotune');
+        setSavedCheckpoint(null);
         runRef.current = null;
         setProgress(null);
         setSafetyPausedMsg('');
@@ -393,6 +446,7 @@ export function AutoTuneDialog({
       onError: (errMsg) => {
         stopAll();
         setMessage(errMsg);
+        refreshCheckpoint();
       },
     });
     runRef.current = handle;
@@ -416,6 +470,8 @@ export function AutoTuneDialog({
       sweepSummary: result.sweepSummary,
       proximity,
       goal: result.goal ?? goal,
+      ignoreEfficiency: result.ignoreEfficiency ?? ignoreEfficiency,
+      thermalLimits: result.thermalLimits,
       priorRoundLog: result.roundLog,
       priorRoundsCompleted: result.roundsCompleted,
       priorCandidatesEvaluated: result.candidatesEvaluated,
@@ -487,6 +543,7 @@ export function AutoTuneDialog({
           if (running) {
             stopAll();
             setMessage('Auto-Tune canceled.');
+            refreshCheckpoint();
           }
           onOpenChange(false);
           openerRef.current?.focus();
@@ -544,6 +601,42 @@ export function AutoTuneDialog({
                   setCompareIdB(compareEntryA.id);
                 }}
               />
+            )}
+
+            {dialogMode === 'optimizer' && savedCheckpoint && !running && (
+              <div className="wb-bench-summary-bar" style={{ marginBottom: 12 }} role="region" aria-label="Interrupted Auto-Tune">
+                <div className="wb-bench-summary-meta">
+                  <strong>Interrupted Auto-Tune found</strong>
+                  <span>{savedCheckpoint.request.baseProfile.label}</span>
+                  <span>
+                    Pass {savedCheckpoint.pass} ·{' '}
+                    {savedCheckpoint.nextStep.kind === 'search'
+                      ? `Round ${savedCheckpoint.nextStep.nextRound}`
+                      : savedCheckpoint.nextStep.kind}
+                  </span>
+                  <span>{savedCheckpoint.totalCandidatesEvaluated} candidates evaluated</span>
+                  <span>saved {formatCheckpointAge(savedCheckpoint.savedAt)}</span>
+                </div>
+                <div className="wb-bench-summary-actions">
+                  <button
+                    type="button"
+                    className="wb-btn wb-primary"
+                    onClick={() => start(savedCheckpoint)}
+                  >
+                    Resume
+                  </button>
+                  <button
+                    type="button"
+                    className="wb-btn"
+                    onClick={() => {
+                      void clearRunCheckpoint('autotune');
+                      setSavedCheckpoint(null);
+                    }}
+                  >
+                    Discard
+                  </button>
+                </div>
+              </div>
             )}
 
             {dialogMode === 'optimizer' && !running && !result && (
@@ -610,13 +703,28 @@ export function AutoTuneDialog({
                           type="button"
                           aria-pressed={goal === id}
                           className={`wb-btn ${goal === id ? 'active' : ''}`}
-                          onClick={() => setGoal(id)}
+                          onClick={() => {
+                            setGoal(id);
+                            if (id === 'cooling') setIgnoreEfficiency(true);
+                            else if (id === 'coolEfficient' || id === 'efficiency' || id === 'quiet') setIgnoreEfficiency(false);
+                          }}
                         >
                           {AUTO_TUNE_GOALS[id].label}
                         </button>
                       ))}
                     </div>
                     <p className="wb-setup-hint">{AUTO_TUNE_GOALS[goal].description}</p>
+                    <label className="wb-check-label" style={{ marginTop: 8 }}>
+                      <input
+                        type="checkbox"
+                        checked={ignoreEfficiency}
+                        onChange={(e) => setIgnoreEfficiency(e.target.checked)}
+                      />
+                      Use all RPM for every fan (ignore efficiency, noise &amp; power)
+                    </label>
+                    <p className="wb-setup-hint">
+                      Unlocks 0–100% RPM across every fan bank (radiator, top, bottom, AeroDeck, pump) and disables noise, power, idle-ramp &amp; diminishing-returns limits.
+                    </p>
                   </div>
 
                   <div className="wb-setup-block">
@@ -740,11 +848,68 @@ export function AutoTuneDialog({
                     </div>
                     <p className="wb-setup-hint">
                       {threadLimit === 'auto'
-                        ? `Auto: up to ${autoWorkerLimit} threads (75% of ${logicalProcessors} logical cores)`
+                        ? `Auto: up to ${autoWorkerLimit} threads (${Math.round(BENCHMARK_THREAD_SHARE * 100)}% of ${logicalProcessors} logical cores)`
                         : `Manual: up to ${effectiveThreadLimit} threads`}
+                      {effectiveThreadLimit > autoWorkerLimit
+                        ? ` · Auto-paces high thread counts and caps WebGPU to ${MAX_GPU_SLOTS} slots for browser stability.`
+                        : ''}
                     </p>
                   </div>
                 </div>
+
+                <details className="wb-setup-block wb-disclosure" style={{ marginTop: 10 }}>
+                  <summary>
+                    <span>Thermal limits (Max °C)</span>
+                    <span>
+                      {hasCustomThermalLimits(thermalLimits)
+                        ? `Custom limits active (${thermalLimits.cpu}/${thermalLimits.hotspot}/${thermalLimits.coolant} °C)`
+                        : `Hardware max defaults (${DEFAULT_THERMAL_LIMITS.cpu}/${DEFAULT_THERMAL_LIMITS.hotspot}/${DEFAULT_THERMAL_LIMITS.edge}/${DEFAULT_THERMAL_LIMITS.vram}/${DEFAULT_THERMAL_LIMITS.ssd}/${DEFAULT_THERMAL_LIMITS.dimm1}/${DEFAULT_THERMAL_LIMITS.coolant} °C)`}
+                    </span>
+                  </summary>
+                  <div className="wb-setup-row" style={{ marginTop: 10 }}>
+                    {(
+                      [
+                        ['cpu', 'CPU (°C)', DEFAULT_THERMAL_LIMITS.cpu],
+                        ['hotspot', 'GPU Hotspot (°C)', DEFAULT_THERMAL_LIMITS.hotspot],
+                        ['edge', 'GPU Edge (°C)', DEFAULT_THERMAL_LIMITS.edge],
+                        ['vram', 'GPU VRAM (°C)', DEFAULT_THERMAL_LIMITS.vram],
+                        ['ssd', 'SSD (°C)', DEFAULT_THERMAL_LIMITS.ssd],
+                        ['dimm1', 'DIMM (°C)', DEFAULT_THERMAL_LIMITS.dimm1],
+                        ['coolant', 'AIO Coolant (°C)', DEFAULT_THERMAL_LIMITS.coolant],
+                      ] as const
+                    ).map(([key, label, maxLimit]) => (
+                      <label key={key} className="wb-thread-custom" style={{ minWidth: 130 }}>
+                        <span>{label}</span>
+                        <input
+                          type="number"
+                          className="wb-input"
+                          min={35}
+                          max={maxLimit}
+                          value={thermalLimits[key]}
+                          onChange={(e) => {
+                            const parsed = Number.parseFloat(e.target.value);
+                            if (!Number.isFinite(parsed)) return;
+                            const clamped = Math.max(35, Math.min(maxLimit, parsed));
+                            setThermalLimits((prev) =>
+                              key === 'dimm1'
+                                ? { ...prev, dimm1: clamped, dimm3: clamped }
+                                : { ...prev, [key]: clamped },
+                            );
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <div style={{ marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className="wb-btn"
+                      onClick={() => setThermalLimits({ ...DEFAULT_THERMAL_LIMITS })}
+                    >
+                      Reset to hardware max
+                    </button>
+                  </div>
+                </details>
 
                 <BenchmarkConditions
                   inputs={inputs}
@@ -756,7 +921,7 @@ export function AutoTuneDialog({
                 />
 
                 <div className="wb-benchmark-actions">
-                  <button type="button" className="wb-btn wb-primary" disabled={!selectedProfile} onClick={start}>
+                  <button type="button" className="wb-btn wb-primary" disabled={!selectedProfile} onClick={() => start()}>
                     <SlidersIcon size={15} />
                     <span>Start Auto-Tune</span>
                   </button>
@@ -792,6 +957,9 @@ export function AutoTuneDialog({
                       <span>3. Verify</span>
                     </div>
                     <div className="wb-autotune-stepper-meta">
+                      <span className="wb-run-time-pill">{AUTO_TUNE_GOALS[progress.goal].shortLabel}</span>
+                      {progress.ignoreEfficiency && <span className="wb-run-time-pill">All RPM</span>}
+                      {hasCustomThermalLimits(progress.thermalLimits) && <span className="wb-run-time-pill">Custom Limits</span>}
                       <span className="wb-run-time-pill">{passLabel}</span>
                       {progress.mode && <span className="wb-run-time-pill">{MODE_LABELS[progress.mode]}</span>}
                       <span className="wb-run-time-pill">
@@ -906,6 +1074,8 @@ export function AutoTuneDialog({
                       className="wb-btn danger active"
                       onClick={() => {
                         stopAll();
+                        setMessage('Auto-Tune canceled.');
+                        refreshCheckpoint();
                         setMessage('Auto-Tune canceled.');
                       }}
                     >
@@ -1235,6 +1405,7 @@ export function AutoTuneDialog({
                           <PeakTempHeadroomChart
                             baseline={progress.originalBaseline}
                             tuned={progress.bestSoFar}
+                            thermalLimits={progress.thermalLimits}
                           />
                         </div>
                       ) : (
@@ -1311,6 +1482,10 @@ export function AutoTuneDialog({
                   <div className="wb-bench-summary-meta">
                     <strong>{result.baseProfile.label} → Auto-Tuned</strong>
                     <span>
+                      {AUTO_TUNE_GOALS[result.goal ?? goal].label}
+                      {result.ignoreEfficiency ? ' · All RPM (Ignore Efficiency)' : ''}
+                      {hasCustomThermalLimits(result.thermalLimits) ? ' · Custom Thermal Limits' : ''}
+                      {' · '}
                       {result.verifiedOnTargetSuite ? `Verified on ${BENCHMARK_SUITES[result.targetSuiteId].label}` : 'Screening suite only (stopped early)'}
                     </span>
                     <span>
@@ -1467,6 +1642,16 @@ export function AutoTuneDialog({
                         <td>{result.baseline.result.noiseMeanDba.toFixed(1)} / {result.baseline.result.noisePeakDba.toFixed(1)}</td>
                         <td>{result.winner.result.noiseMeanDba.toFixed(1)} / {result.winner.result.noisePeakDba.toFixed(1)}</td>
                         <td>{(result.winner.result.noiseMeanDba - result.baseline.result.noiseMeanDba).toFixed(1)} / {(result.winner.result.noisePeakDba - result.baseline.result.noisePeakDba).toFixed(1)} dBA</td>
+                      </tr>
+                      <tr>
+                        <th>Cooling Efficiency (J/J)</th>
+                        <td>{result.baseline.result.efficiency != null ? result.baseline.result.efficiency.toFixed(1) : '—'}</td>
+                        <td>{result.winner.result.efficiency != null ? result.winner.result.efficiency.toFixed(1) : '—'}</td>
+                        <td>
+                          {result.baseline.result.efficiency != null && result.winner.result.efficiency != null
+                            ? `${result.winner.result.efficiency - result.baseline.result.efficiency >= 0 ? '+' : ''}${(result.winner.result.efficiency - result.baseline.result.efficiency).toFixed(1)} J/J`
+                            : '—'}
+                        </td>
                       </tr>
                       <tr>
                         <th>Peak CPU / GPU Hotspot / Edge</th>

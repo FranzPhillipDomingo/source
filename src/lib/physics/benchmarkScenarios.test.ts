@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BENCHMARK_STAGES,
   BENCHMARK_SUITES,
+  DUST_STRESS_MIN_BUILDUP,
+  ENVIRONMENT_BENCHMARK_STAGES,
+  FULL_BENCHMARK_STAGES,
   benchmarkSteps,
   estimateStageSliceWork,
   hasSevereThermalOverrun,
@@ -12,6 +16,7 @@ import {
   type BenchmarkProgress,
   type BenchmarkReading,
 } from './benchmark';
+import { AUTO_TUNE_SCREENING_STAGES } from './autoTune';
 import { B4CFDSolver, DEFAULT_FAULTS, DEFAULT_UNCERTAINTIES, WORKLOAD_PRESETS } from './cfdSolver';
 import { coolingPerformance } from './coolingComparison';
 
@@ -196,6 +201,52 @@ describe('Full diagnostic suite scenario partitioning & summaries', () => {
       work: estimateStageSliceWork(sc.indices.map((i) => BENCHMARK_SUITES.full.stages[i])),
     }));
     works.sort((a, b) => b.work - a.work);
-    expect(works[0].id).toBe('sustained');
+    expect(works[0].id).toBe('gamingMarathon1080p');
+    expect(works[0].work).toBeGreaterThanOrEqual(works[1].work);
+    const sustainedWork = works.find((w) => w.id === 'sustained')?.work ?? Infinity;
+    expect(sustainedWork).toBeLessThan(1500);
+  });
+
+  it('caps all FDS, environment, stress, and auto-tune dust-stress floors at 20% (0.20)', () => {
+    expect(DUST_STRESS_MIN_BUILDUP).toBe(0.2);
+    const stageLists = [
+      FULL_BENCHMARK_STAGES,
+      ENVIRONMENT_BENCHMARK_STAGES,
+      STRESS_BENCHMARK_STAGES,
+      BENCHMARK_STAGES,
+      AUTO_TUNE_SCREENING_STAGES,
+    ];
+    for (const list of stageLists) {
+      const dustStages = list.filter((s) => s.dustBuildup !== undefined);
+      expect(dustStages.length).toBeGreaterThan(0);
+      for (const s of dustStages) {
+        expect(s.dustBuildup).toBe(0.2);
+        expect(s.dustBuildup).toBeGreaterThanOrEqual(0.15);
+        expect(s.dustBuildup).toBeLessThanOrEqual(0.2);
+      }
+    }
+  });
+
+  it('supports ignoreEfficiency scoring and custom thermalLimits in runBenchmark', () => {
+    const base = {
+      profileId: 'stable' as const,
+      ambientC: 30,
+      ...WORKLOAD_PRESETS.gaming,
+      gpuZeroRpm: false,
+      uncertainties: DEFAULT_UNCERTAINTIES,
+      faults: DEFAULT_FAULTS,
+    };
+    const fastStages = [{ workload: 'gaming' as const, seconds: 6, category: 'gaming' as const }];
+    const [std] = runBenchmark({ inputs: base, profiles: ['stable'] }, () => {}, fastStages);
+    const [allRpm] = runBenchmark({ inputs: base, profiles: ['stable'], ignoreEfficiency: true }, () => {}, fastStages);
+    expect(allRpm.averageScore).toBeGreaterThanOrEqual(std.averageScore);
+
+    const [strict] = runBenchmark(
+      { inputs: base, profiles: ['stable'], thermalLimits: { cpu: 50, coolant: 30 } },
+      () => {},
+      fastStages,
+    );
+    expect(strict.overTargetSec).toBeGreaterThan(0);
+    expect(strict.minHeadroomC).toBeLessThan(0);
   });
 });

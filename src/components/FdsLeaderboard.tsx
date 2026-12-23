@@ -13,11 +13,13 @@ import {
   type BenchmarkHistoryReport,
   type BenchmarkHistorySummary,
   type LeaderboardAchievement,
+  type LeaderboardChampionEntry,
 } from '@/lib/benchmarkHistory';
 import { BenchmarkReportView } from './BenchmarkReportView';
 import type { CurvePoint, ProfileId } from '@/lib/fanProfiles';
 import { COOLING_COOLANT_LIMIT_C, COOLING_TARGETS, type ScoreGrade } from '@/lib/physics/coolingComparison';
 import {
+  ActivityIcon,
   AlertTriangleIcon,
   ArrowRightIcon,
   AwardIcon,
@@ -26,6 +28,7 @@ import {
   CompareIcon,
   CopyIcon,
   DustIcon,
+  FaultIcon,
   GaugeIcon,
   HistoryIcon,
   RefreshIcon,
@@ -33,6 +36,7 @@ import {
   ThermometerIcon,
   TrophyIcon,
   VolumeIcon,
+  WindIcon,
 } from './Icons';
 
 type LeaderboardSortKey = 'score' | 'cpu' | 'gpu' | 'noise' | 'dust' | 'efficiency' | 'overTarget';
@@ -53,6 +57,83 @@ function tempStatusClass(tempC: number, targetC: number): string {
   if (tempC >= targetC) return 'wb-disadvantage';
   if (targetC - tempC < 4) return 'wb-warn-text';
   return 'wb-advantage';
+}
+
+function headroomStatusClass(marginC: number): string {
+  if (marginC < 0) return 'wb-disadvantage';
+  if (marginC < 4) return 'wb-warn-text';
+  return 'wb-advantage';
+}
+
+function formatRunnerUp(entry: LeaderboardChampionEntry, formatValue: (v: number) => string): string | null {
+  if (entry.tiedCount === 1 && entry.runnerUp) {
+    return `Tied w/ ${entry.runnerUp.profile}`;
+  }
+  if (entry.tiedCount >= 2) {
+    return `+${entry.tiedCount} tied`;
+  }
+  if (entry.runnerUp && entry.runnerUpValue !== null) {
+    return `#2 ${entry.runnerUp.profile} (${formatValue(entry.runnerUpValue)})`;
+  }
+  return null;
+}
+
+type ChampionTab = 'temps' | 'diagnostics' | 'scenarios' | 'all';
+
+function ChampionCard({
+  title,
+  icon,
+  entry,
+  valueText,
+  valueClass,
+  subText,
+  metaText,
+  gradeOverride,
+  compact = false,
+  onSelect,
+}: {
+  title: string;
+  icon: React.ReactNode;
+  entry: LeaderboardChampionEntry;
+  valueText: string;
+  valueClass?: string;
+  subText: string;
+  metaText?: string | null;
+  gradeOverride?: ScoreGrade;
+  compact?: boolean;
+  onSelect: (profileId: ProfileId) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={compact ? 'wb-lb-cat-card wb-lb-cat-card-compact' : 'wb-lb-cat-card'}
+      onClick={() => onSelect(entry.leader.profileId)}
+    >
+      <div className="wb-lb-cat-top">
+        <span className="wb-lb-cat-label">
+          {icon} {title}
+        </span>
+        <span className="wb-lb-cat-badges">
+          <span className="wb-lb-rank-pill wb-lb-rank-sm" data-rank={entry.leader.rank}>
+            #{entry.leader.rank}
+          </span>
+          <GradeBadge grade={gradeOverride ?? entry.leader.bestGrade} />
+        </span>
+      </div>
+      <strong className="wb-lb-cat-profile" title={entry.leader.profile}>
+        {entry.leader.profile}
+      </strong>
+      <span className={valueClass ? `wb-lb-cat-val ${valueClass}` : 'wb-lb-cat-val'}>
+        {valueText}
+      </span>
+      <span className="wb-lb-cat-sub">{subText}</span>
+      {metaText && (
+        <span className="wb-lb-cat-meta" title={metaText}>
+          {metaText}
+        </span>
+      )}
+    </button>
+  );
 }
 
 function formatRecordedTime(iso: string): string {
@@ -800,6 +881,7 @@ export function FdsLeaderboard({
   const [sortBy, setSortBy] = useState<LeaderboardSortKey>('score');
   const [filterMode, setFilterMode] = useState<LeaderboardFilterMode>('all');
   const [tempMode, setTempMode] = useState<LeaderboardTempMode>('peak');
+  const [championTab, setChampionTab] = useState<ChampionTab>('temps');
   const [comparedIds, setComparedIds] = useState<ProfileId[]>([]);
   const [expandedIds, setExpandedIds] = useState<Set<ProfileId>>(() =>
     initialExpandedProfileId ? new Set([initialExpandedProfileId]) : new Set(),
@@ -1030,6 +1112,27 @@ export function FdsLeaderboard({
             <p>
               {rows.length} ranked profile{rows.length === 1 ? '' : 's'} across {fullRunCount} saved FDS report{fullRunCount === 1 ? '' : 's'}. Best FDS run per profile, with temperatures, diagnostics, and achievement marks.
             </p>
+            {rows.length > 0 && (
+              <div className="wb-lb-header-summary" aria-label="Field summary">
+                {(['S', 'A', 'B', 'C', 'D', 'F'] as const)
+                  .filter((grade) => champions.fieldSummary.gradeCounts[grade] > 0)
+                  .map((grade) => (
+                    <span key={grade} className="wb-lb-summary-pill">
+                      {champions.fieldSummary.gradeCounts[grade]} {grade}
+                    </span>
+                  ))}
+                {champions.fieldSummary.withStatsCount > 0 && (
+                  <span className="wb-lb-summary-pill">
+                    {champions.fieldSummary.zeroOverrunCount} zero-overrun
+                  </span>
+                )}
+                {champions.fieldSummary.averageScore !== null && (
+                  <span className="wb-lb-summary-pill">
+                    Avg {champions.fieldSummary.averageScore.toFixed(1)} / 100
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <div className="wb-lb-header-actions">
             {onRefresh && (
@@ -1100,6 +1203,13 @@ export function FdsLeaderboard({
                     <span>{champions.overall.bestStats.noiseMeanDba.toFixed(1)} dBA</span>
                     <span>{champions.overall.bestStats.dustIngressMg.toFixed(2)} mg</span>
                     <span>{champions.overall.bestStats.overTargetSec.toFixed(1)} s over</span>
+                    {champions.overall.bestStats.efficiency !== null && (
+                      <span>{champions.overall.bestStats.efficiency.toFixed(1)} J/J</span>
+                    )}
+                    <span className={headroomStatusClass(champions.overall.bestStats.minHeadroomC)}>
+                      Margin {champions.overall.bestStats.minHeadroomC >= 0 ? '+' : ''}
+                      {champions.overall.bestStats.minHeadroomC.toFixed(1)} °C ({champions.overall.bestStats.mostLimitedSensor})
+                    </span>
                   </div>
                 )}
                 <div className="wb-lb-meta-line">
@@ -1116,6 +1226,35 @@ export function FdsLeaderboard({
                     {champions.overall.achievements.map((ach) => (
                       <AchievementPill key={ach.id} achievement={ach} />
                     ))}
+                  </div>
+                )}
+                {champions.podium.length > 1 && (
+                  <div className="wb-lb-hero-podium" aria-label="Overall runners-up">
+                    {champions.podium.slice(1).map((runner) => {
+                      const delta = runner.bestScore - champions.overall!.bestScore;
+                      const deltaText =
+                        Math.abs(delta) < 1e-4
+                          ? 'Tied'
+                          : `−${Math.abs(delta).toFixed(Math.abs(delta) < 0.05 ? 3 : 2)}`;
+                      return (
+                        <button
+                          key={runner.profileId}
+                          type="button"
+                          className="wb-lb-podium-btn"
+                          onClick={() => focusChampion(runner.profileId)}
+                        >
+                          <span className="wb-lb-rank-pill wb-lb-rank-sm" data-rank={runner.rank}>
+                            #{runner.rank}
+                          </span>
+                          <span className="wb-lb-podium-name" title={runner.profile}>
+                            {runner.profile}
+                          </span>
+                          <span className="wb-lb-podium-score">
+                            {formatPreciseMetric(runner.bestScore, bestScores, 2, 4)} ({deltaText})
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
                 <div className="wb-lb-hero-actions">
@@ -1143,54 +1282,514 @@ export function FdsLeaderboard({
 
               <div className="wb-lb-cat-grid">
                 {[
-                  {
+                  champions.entries.cpuPeak && {
                     title: 'Coolest CPU',
                     icon: <ThermometerIcon size={13} />,
-                    row: champions.coolestCpu,
-                    value: (s: BenchmarkHistoryProfileStats) => `${s.peakTemps.cpu.toFixed(1)} °C`,
-                    sub: (s: BenchmarkHistoryProfileStats) => `Coolant ${s.peakTemps.coolant.toFixed(1)} °C`,
+                    entry: champions.entries.cpuPeak,
+                    valueText: `${champions.entries.cpuPeak.value.toFixed(1)} °C`,
+                    valueClass: tempStatusClass(champions.entries.cpuPeak.value, TARGET_BY_SENSOR.cpu),
+                    subText: (() => {
+                      const s = champions.entries.cpuPeak.leader.bestStats!;
+                      const margin = TARGET_BY_SENSOR.cpu - champions.entries.cpuPeak.value;
+                      return `Coolant ${s.peakTemps.coolant.toFixed(1)} °C · ${margin >= 0 ? '+' : ''}${margin.toFixed(1)}° margin`;
+                    })(),
+                    metaText: [
+                      formatRunnerUp(champions.entries.cpuPeak, (v) => `${v.toFixed(1)} °C`),
+                      `avg ${champions.entries.cpuPeak.fieldAverage.toFixed(1)} °C`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
                   },
-                  {
+                  champions.entries.gpuHotspot && {
                     title: 'Coolest GPU',
                     icon: <ThermometerIcon size={13} />,
-                    row: champions.coolestGpu,
-                    value: (s: BenchmarkHistoryProfileStats) => `${s.peakTemps.hotspot.toFixed(1)} °C`,
-                    sub: (s: BenchmarkHistoryProfileStats) => `Edge ${s.peakTemps.edge.toFixed(1)} °C`,
+                    entry: champions.entries.gpuHotspot,
+                    valueText: `${champions.entries.gpuHotspot.value.toFixed(1)} °C`,
+                    valueClass: tempStatusClass(champions.entries.gpuHotspot.value, TARGET_BY_SENSOR.hotspot),
+                    subText: (() => {
+                      const s = champions.entries.gpuHotspot.leader.bestStats!;
+                      return `Edge ${s.peakTemps.edge.toFixed(1)} °C · VRAM ${s.peakTemps.vram.toFixed(1)} °C`;
+                    })(),
+                    metaText: [
+                      formatRunnerUp(champions.entries.gpuHotspot, (v) => `${v.toFixed(1)} °C`),
+                      `avg ${champions.entries.gpuHotspot.fieldAverage.toFixed(1)} °C`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
                   },
-                  {
+                  champions.entries.quietestMean && {
                     title: 'Quietest Acoustics',
                     icon: <VolumeIcon size={13} />,
-                    row: champions.quietest,
-                    value: (s: BenchmarkHistoryProfileStats) => `${s.noiseMeanDba.toFixed(1)} dBA`,
-                    sub: (s: BenchmarkHistoryProfileStats) => `Peak ${s.noisePeakDba.toFixed(1)} dBA`,
+                    entry: champions.entries.quietestMean,
+                    valueText: `${champions.entries.quietestMean.value.toFixed(1)} dBA`,
+                    subText: `Peak ${champions.entries.quietestMean.leader.bestStats!.noisePeakDba.toFixed(1)} dBA`,
+                    metaText: [
+                      formatRunnerUp(champions.entries.quietestMean, (v) => `${v.toFixed(1)} dBA`),
+                      `avg ${champions.entries.quietestMean.fieldAverage.toFixed(1)} dBA`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
                   },
-                  {
+                  champions.entries.cleanestDust && {
                     title: 'Cleanest Dust',
                     icon: <DustIcon size={13} />,
-                    row: champions.cleanestDust,
-                    value: (s: BenchmarkHistoryProfileStats) => `${s.dustIngressMg.toFixed(2)} mg`,
-                    sub: (s: BenchmarkHistoryProfileStats) => `${s.unfilteredIntakeCfmMean.toFixed(1)} CFM unfilt`,
+                    entry: champions.entries.cleanestDust,
+                    valueText: `${champions.entries.cleanestDust.value.toFixed(2)} mg`,
+                    subText: `${champions.entries.cleanestDust.leader.bestStats!.unfilteredIntakeCfmMean.toFixed(1)} CFM unfilt`,
+                    metaText: [
+                      formatRunnerUp(champions.entries.cleanestDust, (v) => `${v.toFixed(2)} mg`),
+                      `avg ${champions.entries.cleanestDust.fieldAverage.toFixed(2)} mg`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
                   },
-                ].map(({ title, icon, row, value, sub }) =>
-                  row && row.bestStats ? (
-                    <button
-                      key={title}
-                      type="button"
-                      className="wb-lb-cat-card"
-                      onClick={() => focusChampion(row.profileId)}
-                    >
-                      <span className="wb-lb-cat-label">
-                        {icon} {title}
-                      </span>
-                      <strong className="wb-lb-cat-profile">{row.profile}</strong>
-                      <span className="wb-lb-cat-val">{value(row.bestStats)}</span>
-                      <span className="wb-lb-cat-sub">{sub(row.bestStats)}</span>
-                    </button>
-                  ) : null,
-                )}
+                  champions.entries.mostEfficient && {
+                    title: 'Best Efficiency',
+                    icon: <GaugeIcon size={13} />,
+                    entry: champions.entries.mostEfficient,
+                    valueText: `${champions.entries.mostEfficient.value.toFixed(1)} J/J`,
+                    subText: (() => {
+                      const s = champions.entries.mostEfficient.leader.bestStats!;
+                      return `${s.noiseMeanDba.toFixed(1)} dBA · CPU ${s.peakTemps.cpu.toFixed(1)} °C`;
+                    })(),
+                    metaText: [
+                      formatRunnerUp(champions.entries.mostEfficient, (v) => `${v.toFixed(1)} J/J`),
+                      `avg ${champions.entries.mostEfficient.fieldAverage.toFixed(1)} J/J`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
+                  },
+                  champions.entries.thermalHeadroom && {
+                    title: 'Best Thermal Margin',
+                    icon: <ShieldCheckIcon size={13} />,
+                    entry: champions.entries.thermalHeadroom,
+                    valueText: `${champions.entries.thermalHeadroom.value >= 0 ? '+' : ''}${champions.entries.thermalHeadroom.value.toFixed(1)} °C`,
+                    valueClass: headroomStatusClass(champions.entries.thermalHeadroom.value),
+                    subText: (() => {
+                      const s = champions.entries.thermalHeadroom.leader.bestStats!;
+                      return `Tightest: ${s.mostLimitedSensor} · ${s.overTargetSec.toFixed(1)} s over`;
+                    })(),
+                    metaText: [
+                      formatRunnerUp(
+                        champions.entries.thermalHeadroom,
+                        (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} °C`,
+                      ),
+                      `avg ${champions.entries.thermalHeadroom.fieldAverage >= 0 ? '+' : ''}${champions.entries.thermalHeadroom.fieldAverage.toFixed(1)} °C`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
+                  },
+                ]
+                  .filter((card): card is NonNullable<typeof card> => Boolean(card))
+                  .map((card) => (
+                    <ChampionCard
+                      key={card.title}
+                      title={card.title}
+                      icon={card.icon}
+                      entry={card.entry}
+                      valueText={card.valueText}
+                      valueClass={card.valueClass}
+                      subText={card.subText}
+                      metaText={card.metaText}
+                      onSelect={focusChampion}
+                    />
+                  ))}
               </div>
             </section>
           )}
+
+          {variant === 'page' && champions.overall && (() => {
+            const tempCards = [
+              champions.entries.gamingCpu && {
+                title: 'Clean Gaming CPU',
+                icon: <ThermometerIcon size={13} />,
+                entry: champions.entries.gamingCpu,
+                valueText: `${champions.entries.gamingCpu.value.toFixed(1)} °C`,
+                valueClass: tempStatusClass(champions.entries.gamingCpu.value, TARGET_BY_SENSOR.cpu),
+                subText: `FDS peak ${champions.entries.gamingCpu.leader.bestStats!.peakTemps.cpu.toFixed(1)} °C`,
+                metaText: [
+                  formatRunnerUp(champions.entries.gamingCpu, (v) => `${v.toFixed(1)} °C`),
+                  `avg ${champions.entries.gamingCpu.fieldAverage.toFixed(1)} °C`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.gamingGpu && {
+                title: 'Clean Gaming GPU HS',
+                icon: <ThermometerIcon size={13} />,
+                entry: champions.entries.gamingGpu,
+                valueText: `${champions.entries.gamingGpu.value.toFixed(1)} °C`,
+                valueClass: tempStatusClass(champions.entries.gamingGpu.value, TARGET_BY_SENSOR.hotspot),
+                subText: (() => {
+                  const g = champions.entries.gamingGpu.leader.bestStats!.gamingTemps!;
+                  return `Edge ${g.edgePeakC.toFixed(1)} °C · VRAM ${g.vramPeakC.toFixed(1)} °C`;
+                })(),
+                metaText: [
+                  formatRunnerUp(champions.entries.gamingGpu, (v) => `${v.toFixed(1)} °C`),
+                  `avg ${champions.entries.gamingGpu.fieldAverage.toFixed(1)} °C`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.coolant && {
+                title: 'Coolest Coolant',
+                icon: <ThermometerIcon size={13} />,
+                entry: champions.entries.coolant,
+                valueText: `${champions.entries.coolant.value.toFixed(1)} °C`,
+                valueClass: tempStatusClass(champions.entries.coolant.value, TARGET_BY_SENSOR.coolant),
+                subText: `Limit ${TARGET_BY_SENSOR.coolant} °C · CPU ${champions.entries.coolant.leader.bestStats!.peakTemps.cpu.toFixed(1)} °C`,
+                metaText: [
+                  formatRunnerUp(champions.entries.coolant, (v) => `${v.toFixed(1)} °C`),
+                  `avg ${champions.entries.coolant.fieldAverage.toFixed(1)} °C`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.gpuVram && {
+                title: 'Coolest GPU VRAM',
+                icon: <ThermometerIcon size={13} />,
+                entry: champions.entries.gpuVram,
+                valueText: `${champions.entries.gpuVram.value.toFixed(1)} °C`,
+                valueClass: tempStatusClass(champions.entries.gpuVram.value, TARGET_BY_SENSOR.vram),
+                subText: `Edge ${champions.entries.gpuVram.leader.bestStats!.peakTemps.edge.toFixed(1)} °C · Limit ${TARGET_BY_SENSOR.vram} °C`,
+                metaText: [
+                  formatRunnerUp(champions.entries.gpuVram, (v) => `${v.toFixed(1)} °C`),
+                  `avg ${champions.entries.gpuVram.fieldAverage.toFixed(1)} °C`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.ssd && {
+                title: 'Coolest SSD (NVMe)',
+                icon: <ThermometerIcon size={13} />,
+                entry: champions.entries.ssd,
+                valueText: `${champions.entries.ssd.value.toFixed(1)} °C`,
+                valueClass: tempStatusClass(champions.entries.ssd.value, TARGET_BY_SENSOR.ssd),
+                subText: (() => {
+                  const margin = TARGET_BY_SENSOR.ssd - champions.entries.ssd.value;
+                  return `Limit ${TARGET_BY_SENSOR.ssd} °C · ${margin >= 0 ? '+' : ''}${margin.toFixed(1)}° margin`;
+                })(),
+                metaText: [
+                  formatRunnerUp(champions.entries.ssd, (v) => `${v.toFixed(1)} °C`),
+                  `avg ${champions.entries.ssd.fieldAverage.toFixed(1)} °C`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.dimm && {
+                title: 'Coolest DIMM (RAM)',
+                icon: <ThermometerIcon size={13} />,
+                entry: champions.entries.dimm,
+                valueText: `${champions.entries.dimm.value.toFixed(1)} °C`,
+                valueClass: tempStatusClass(champions.entries.dimm.value, TARGET_BY_SENSOR.dimm),
+                subText: (() => {
+                  const margin = TARGET_BY_SENSOR.dimm - champions.entries.dimm.value;
+                  return `Limit ${TARGET_BY_SENSOR.dimm} °C · ${margin >= 0 ? '+' : ''}${margin.toFixed(1)}° margin`;
+                })(),
+                metaText: [
+                  formatRunnerUp(champions.entries.dimm, (v) => `${v.toFixed(1)} °C`),
+                  `avg ${champions.entries.dimm.fieldAverage.toFixed(1)} °C`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.caseAir && {
+                title: 'Coolest Case Air',
+                icon: <WindIcon size={13} />,
+                entry: champions.entries.caseAir,
+                valueText: `${champions.entries.caseAir.value.toFixed(1)} °C`,
+                subText: `Mean rise +${champions.entries.caseAir.leader.bestStats!.caseAirRiseMeanC.toFixed(1)} °C`,
+                metaText: [
+                  formatRunnerUp(champions.entries.caseAir, (v) => `${v.toFixed(1)} °C`),
+                  `avg ${champions.entries.caseAir.fieldAverage.toFixed(1)} °C`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.psu && {
+                title: 'Coolest PSU',
+                icon: <ThermometerIcon size={13} />,
+                entry: champions.entries.psu,
+                valueText: `${champions.entries.psu.value.toFixed(1)} °C`,
+                subText: (() => {
+                  const ca = champions.entries.psu.leader.bestStats!.peakTemps.caseAir;
+                  return `Case air ${ca !== undefined ? `${ca.toFixed(1)} °C` : '—'}`;
+                })(),
+                metaText: [
+                  formatRunnerUp(champions.entries.psu, (v) => `${v.toFixed(1)} °C`),
+                  `avg ${champions.entries.psu.fieldAverage.toFixed(1)} °C`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+            ].filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+            const diagnosticCards = [
+              champions.entries.quietestPeak && {
+                title: 'Quietest Peak Noise',
+                icon: <VolumeIcon size={13} />,
+                entry: champions.entries.quietestPeak,
+                valueText: `${champions.entries.quietestPeak.value.toFixed(1)} dBA`,
+                subText: `Mean ${champions.entries.quietestPeak.leader.bestStats!.noiseMeanDba.toFixed(1)} dBA`,
+                metaText: [
+                  formatRunnerUp(champions.entries.quietestPeak, (v) => `${v.toFixed(1)} dBA`),
+                  `avg ${champions.entries.quietestPeak.fieldAverage.toFixed(1)} dBA`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.leastOverrun && {
+                title: 'Least Overrun',
+                icon: <ShieldCheckIcon size={13} />,
+                entry: champions.entries.leastOverrun,
+                valueText: `${champions.entries.leastOverrun.value.toFixed(1)} s`,
+                valueClass:
+                  champions.entries.leastOverrun.value === 0
+                    ? 'wb-advantage'
+                    : champions.entries.leastOverrun.value <= 65
+                      ? 'wb-warn-text'
+                      : 'wb-disadvantage',
+                subText: `Violation ${champions.entries.leastOverrun.leader.bestStats!.thermalViolationDegSec.toFixed(1)} °C·s`,
+                metaText: [
+                  formatRunnerUp(champions.entries.leastOverrun, (v) => `${v.toFixed(1)} s`),
+                  `avg ${champions.entries.leastOverrun.fieldAverage.toFixed(1)} s`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.bestThermalScore && {
+                title: 'Best Thermal Score',
+                icon: <GaugeIcon size={13} />,
+                entry: champions.entries.bestThermalScore,
+                valueText: `${champions.entries.bestThermalScore.value.toFixed(1)} / 100`,
+                subText: (() => {
+                  const s = champions.entries.bestThermalScore.leader.bestStats!;
+                  return `CPU ${s.peakTemps.cpu.toFixed(1)} °C · GPU ${s.peakTemps.hotspot.toFixed(1)} °C`;
+                })(),
+                metaText: [
+                  formatRunnerUp(champions.entries.bestThermalScore, (v) => v.toFixed(1)),
+                  `avg ${champions.entries.bestThermalScore.fieldAverage.toFixed(1)}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.bestHeatSoak && {
+                title: 'Best Heat-Soak',
+                icon: <ThermometerIcon size={13} />,
+                entry: champions.entries.bestHeatSoak,
+                valueText: `${champions.entries.bestHeatSoak.value.toFixed(1)} / 100`,
+                subText: `Soak climb +${champions.entries.bestHeatSoak.leader.bestStats!.heatSoakClimbC.toFixed(1)} °C`,
+                metaText: [
+                  formatRunnerUp(champions.entries.bestHeatSoak, (v) => v.toFixed(1)),
+                  `avg ${champions.entries.bestHeatSoak.fieldAverage.toFixed(1)}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.bestFaultGuard && {
+                title: 'Best Fault Guard',
+                icon: <FaultIcon size={13} />,
+                entry: champions.entries.bestFaultGuard,
+                valueText: `${champions.entries.bestFaultGuard.value.toFixed(1)} / 100`,
+                subText: (() => {
+                  const s = champions.entries.bestFaultGuard.leader.bestStats!;
+                  return `${s.unsafeFallbackSec.toFixed(1)} s unsafe · ${s.fanStallSec.toFixed(1)} s stall`;
+                })(),
+                metaText: [
+                  formatRunnerUp(champions.entries.bestFaultGuard, (v) => v.toFixed(1)),
+                  `avg ${champions.entries.bestFaultGuard.fieldAverage.toFixed(1)}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.bestDustStress && {
+                title: 'Best Dust Stress',
+                icon: <DustIcon size={13} />,
+                entry: champions.entries.bestDustStress,
+                valueText: `${champions.entries.bestDustStress.value.toFixed(1)} / 100`,
+                subText: `Dust ${champions.entries.bestDustStress.leader.bestStats!.dustIngressMg.toFixed(2)} mg`,
+                metaText: [
+                  formatRunnerUp(champions.entries.bestDustStress, (v) => v.toFixed(1)),
+                  `avg ${champions.entries.bestDustStress.fieldAverage.toFixed(1)}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.mostStable && {
+                title: 'Most Stable Control',
+                icon: <ActivityIcon size={13} />,
+                entry: champions.entries.mostStable,
+                valueText: `${champions.entries.mostStable.value.toFixed(1)} / 100`,
+                subText: (() => {
+                  const s = champions.entries.mostStable.leader.bestStats!;
+                  return `${s.rpmReversals} reversals · ${s.rpmJitterPerMin.toFixed(2)}/m jitter`;
+                })(),
+                metaText: [
+                  formatRunnerUp(champions.entries.mostStable, (v) => v.toFixed(1)),
+                  `avg ${champions.entries.mostStable.fieldAverage.toFixed(1)}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+              champions.entries.lowestUnfiltered && {
+                title: 'Lowest Unfiltered Air',
+                icon: <WindIcon size={13} />,
+                entry: champions.entries.lowestUnfiltered,
+                valueText: `${champions.entries.lowestUnfiltered.value.toFixed(2)} CFM`,
+                subText: (() => {
+                  const s = champions.entries.lowestUnfiltered.leader.bestStats!;
+                  return `Dust ${s.dustIngressMg.toFixed(2)} mg · Airflow ${s.subScores.airflowDust.toFixed(1)}`;
+                })(),
+                metaText: [
+                  formatRunnerUp(champions.entries.lowestUnfiltered, (v) => `${v.toFixed(2)} CFM`),
+                  `avg ${champions.entries.lowestUnfiltered.fieldAverage.toFixed(2)} CFM`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+            ].filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+            const scenarioCount = champions.scenarios.length;
+            const totalExtendedCount = tempCards.length + diagnosticCards.length + scenarioCount;
+            if (totalExtendedCount === 0) return null;
+
+            const effectiveTab: ChampionTab =
+              championTab === 'temps' && tempCards.length === 0
+                ? diagnosticCards.length > 0
+                  ? 'diagnostics'
+                  : 'scenarios'
+                : championTab === 'diagnostics' && diagnosticCards.length === 0
+                  ? tempCards.length > 0
+                    ? 'temps'
+                    : 'scenarios'
+                  : championTab === 'scenarios' && scenarioCount === 0
+                    ? tempCards.length > 0
+                      ? 'temps'
+                      : 'diagnostics'
+                    : championTab;
+
+            return (
+              <section className="wb-lb-champions-board" aria-label="Additional FDS sensor and diagnostic leaders">
+                <div className="wb-lb-champions-head">
+                  <div>
+                    <h3>More Category &amp; Sensor Leaders</h3>
+                    <p>Click any champion card to jump to that profile&apos;s full telemetry row.</p>
+                  </div>
+                  <div className="wb-segmented" role="group" aria-label="Category leader groups">
+                    {tempCards.length > 0 && (
+                      <button
+                        type="button"
+                        aria-pressed={effectiveTab === 'temps'}
+                        className={`wb-btn ${effectiveTab === 'temps' ? 'active' : ''}`}
+                        onClick={() => setChampionTab('temps')}
+                      >
+                        Temperatures ({tempCards.length})
+                      </button>
+                    )}
+                    {diagnosticCards.length > 0 && (
+                      <button
+                        type="button"
+                        aria-pressed={effectiveTab === 'diagnostics'}
+                        className={`wb-btn ${effectiveTab === 'diagnostics' ? 'active' : ''}`}
+                        onClick={() => setChampionTab('diagnostics')}
+                      >
+                        Diagnostics ({diagnosticCards.length})
+                      </button>
+                    )}
+                    {scenarioCount > 0 && (
+                      <button
+                        type="button"
+                        aria-pressed={effectiveTab === 'scenarios'}
+                        className={`wb-btn ${effectiveTab === 'scenarios' ? 'active' : ''}`}
+                        onClick={() => setChampionTab('scenarios')}
+                      >
+                        {scenarioCount} Scenarios ({scenarioCount})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-pressed={effectiveTab === 'all'}
+                      className={`wb-btn ${effectiveTab === 'all' ? 'active' : ''}`}
+                      onClick={() => setChampionTab('all')}
+                    >
+                      All ({totalExtendedCount})
+                    </button>
+                  </div>
+                </div>
+
+                {(effectiveTab === 'temps' || effectiveTab === 'all') && tempCards.length > 0 && (
+                  <div className="wb-lb-champions-group">
+                    {effectiveTab === 'all' && <h4>Temperatures &amp; Sensors</h4>}
+                    <div className="wb-lb-mini-cat-grid">
+                      {tempCards.map((card) => (
+                        <ChampionCard
+                          key={card.title}
+                          title={card.title}
+                          icon={card.icon}
+                          entry={card.entry}
+                          valueText={card.valueText}
+                          valueClass={card.valueClass}
+                          subText={card.subText}
+                          metaText={card.metaText}
+                          compact
+                          onSelect={focusChampion}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(effectiveTab === 'diagnostics' || effectiveTab === 'all') && diagnosticCards.length > 0 && (
+                  <div className="wb-lb-champions-group">
+                    {effectiveTab === 'all' && <h4>Diagnostics &amp; Resilience</h4>}
+                    <div className="wb-lb-mini-cat-grid">
+                      {diagnosticCards.map((card) => (
+                        <ChampionCard
+                          key={card.title}
+                          title={card.title}
+                          icon={card.icon}
+                          entry={card.entry}
+                          valueText={card.valueText}
+                          valueClass={card.valueClass}
+                          subText={card.subText}
+                          metaText={card.metaText}
+                          compact
+                          onSelect={focusChampion}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(effectiveTab === 'scenarios' || effectiveTab === 'all') && scenarioCount > 0 && (
+                  <div className="wb-lb-champions-group">
+                    {effectiveTab === 'all' && <h4>{scenarioCount} FDS Scenarios</h4>}
+                    <div className="wb-lb-mini-cat-grid">
+                      {champions.scenarios.map((sc) => (
+                        <ChampionCard
+                          key={sc.scenarioId}
+                          title={sc.scenarioLabel}
+                          icon={<GaugeIcon size={13} />}
+                          entry={sc}
+                          gradeOverride={sc.leaderGrade}
+                          valueText={`${sc.value.toFixed(1)} / 100`}
+                          subText={`Overall #${sc.leader.rank} (${sc.leader.bestGrade})`}
+                          metaText={[
+                            formatRunnerUp(sc, (v) => v.toFixed(1)),
+                            `avg ${sc.fieldAverage.toFixed(1)}`,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                          compact
+                          onSelect={focusChampion}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })()}
 
           <div className="wb-lb-controls">
             <div className="wb-lb-control-group">

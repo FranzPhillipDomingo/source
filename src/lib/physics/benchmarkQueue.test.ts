@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { benchmarkMaxWorkers, benchmarkWorkerLimit, benchmarkWorkerOptions, createBenchmarkRun, type BenchmarkRunProgress } from './benchmarkQueue';
+import { benchmarkMaxWorkers, benchmarkWorkerLimit, benchmarkWorkerOptions, createBenchmarkRun, effectiveWorkerDuty, type BenchmarkRunProgress } from './benchmarkQueue';
+import { MAX_GPU_SLOTS } from './gpuThermalSolver';
 import { BENCHMARK_SUITES, partitionBenchmarkScenarios, STANDARD_BENCHMARK_STAGES, totalBenchmarkSeconds, type BenchmarkMessage, type BenchmarkProgress, type BenchmarkReading, type BenchmarkRequest, type BenchmarkResult } from './benchmark';
 import { DEFAULT_UNCERTAINTIES, type CFDMetrics } from './cfdSolver';
 
@@ -117,11 +118,11 @@ describe('benchmark workers', () => {
 
   it.each([
     ['gamingMarathon', '4x', 2, 1],
-    ['gamingMarathon1080p', '4x', 8, 6],
-    ['gamingMarathon', '4x', 16, 12],
-    ['full', '4x', 16, 12],
-    ['standard', 'instant', 16, 12],
-  ] as const)('defaults %s (%s) on %i threads to 75%% (%i workers)', (suiteId, speed, logicalProcessors, expected) => {
+    ['gamingMarathon1080p', '4x', 8, 4],
+    ['gamingMarathon', '4x', 16, 8],
+    ['full', '4x', 16, 8],
+    ['standard', 'instant', 16, 8],
+  ] as const)('defaults %s (%s) on %i threads to 50%% (%i workers)', (suiteId, speed, logicalProcessors, expected) => {
     const profiles = Array.from({ length: 16 }, (_, index) => `profile-${index}`);
     const { run, workers } = setup({ suiteId, speed, logicalProcessors, profiles });
     run.start();
@@ -132,12 +133,12 @@ describe('benchmark workers', () => {
     expect(workers.every((worker) => worker.terminate.mock.calls.length === 1)).toBe(true);
   });
 
-  it('rounds the 75% auto budget down with at least one worker and caps explicit limits', () => {
-    expect([16, 8, 7, 4, 3, 2, 1, 0, NaN].map((threads) => benchmarkWorkerLimit(threads))).toEqual([12, 6, 5, 3, 2, 1, 1, 1, 1]);
+  it('rounds the 50% auto budget down with at least one worker and caps explicit limits', () => {
+    expect([16, 8, 7, 4, 3, 2, 1, 0, NaN].map((threads) => benchmarkWorkerLimit(threads))).toEqual([8, 4, 3, 2, 1, 1, 1, 1, 1]);
     expect([16, 8, 7, 4, 3, 2, 1, 0, NaN].map(benchmarkMaxWorkers)).toEqual([15, 15, 15, 15, 15, 15, 15, 1, 1]);
     expect(benchmarkWorkerLimit(16, 999)).toBe(15);
     expect(benchmarkWorkerLimit(16, 2.8)).toBe(2);
-    expect(benchmarkWorkerLimit(16, NaN)).toBe(12);
+    expect(benchmarkWorkerLimit(16, NaN)).toBe(8);
     expect(benchmarkWorkerLimit(8, 15)).toBe(15);
   });
 
@@ -435,11 +436,11 @@ describe('benchmark workers', () => {
     expect(workers).toHaveLength(6);
 
     const fullScenarios = partitionBenchmarkScenarios(BENCHMARK_SUITES.full.stages);
-    const sustained = fullScenarios.find((s) => s.id === 'sustained')!;
-    const sustainedRange: [number, number] = [sustained.indices[0], sustained.indices.at(-1)! + 1];
-    // The first two workers must pick up the heavy sustained scenario for each profile.
-    expect(workers[0].postMessage.mock.calls[0][0]).toMatchObject({ profiles: ['alpha4'], stageRange: sustainedRange });
-    expect(workers[1].postMessage.mock.calls[0][0]).toMatchObject({ profiles: ['main'], stageRange: sustainedRange });
+    const heaviest = fullScenarios.find((s) => s.id === 'gamingMarathon1080p')!;
+    const heaviestRange: [number, number] = [heaviest.indices[0], heaviest.indices.at(-1)! + 1];
+    // The first two workers must pick up the heaviest scenario for each profile.
+    expect(workers[0].postMessage.mock.calls[0][0]).toMatchObject({ profiles: ['alpha4'], stageRange: heaviestRange });
+    expect(workers[1].postMessage.mock.calls[0][0]).toMatchObject({ profiles: ['main'], stageRange: heaviestRange });
 
     const totalFullSec = 2 * totalBenchmarkSeconds(BENCHMARK_SUITES.full.stages);
     let lastElapsed = 0;
@@ -557,5 +558,298 @@ describe('benchmark workers', () => {
     const nextSnap = report(1, { stageElapsedSec: 20 });
     expect(onProgress.mock.lastCall?.[0].telemetry[0].snapshot).toEqual(nextSnap);
     run.cancel();
+  });
+
+  it('scales effectiveWorkerDuty down for 12+ workers and oversubscribed systems', () => {
+    expect(effectiveWorkerDuty('instant', 1, 16)).toBe(0.78);
+    expect(effectiveWorkerDuty('instant', 8, 16)).toBe(0.78);
+    expect(effectiveWorkerDuty('instant', 12, 16)).toBeCloseTo(8 / 12, 5);
+    expect(effectiveWorkerDuty('instant', 15, 16)).toBeCloseTo(8 / 15, 5);
+    expect(effectiveWorkerDuty('instant', 12, 8)).toBeCloseTo(4 / 12, 5);
+    expect(effectiveWorkerDuty('instant', 15, 4)).toBe(0.2);
+  });
+
+  it('caps WebGPU slots at MAX_GPU_SLOTS and keeps overflow workers on CPU', () => {
+    const gpuHubs: ReturnType<typeof fakeWorker>[] = [];
+    const profiles = Array.from({ length: 12 }, (_, i) => `profile-${i}`);
+    const { run, workers } = setup({
+      logicalProcessors: 16,
+      workerLimit: 12,
+      profiles,
+      speed: 'instant',
+      useGpu: true,
+      createGpuWorker: () => {
+        const hub = fakeWorker();
+        gpuHubs.push(hub);
+        return hub;
+      },
+    });
+    run.start();
+    vi.advanceTimersByTime(4_000);
+
+    expect(gpuHubs).toHaveLength(1);
+    expect(workers).toHaveLength(12);
+    const hubCalls = gpuHubs[0].postMessage.mock.calls.map(([m]) => m as unknown as { kind: string; maxSlots?: number });
+    expect(hubCalls[0]).toEqual({ kind: 'init', maxSlots: MAX_GPU_SLOTS });
+    expect(hubCalls.filter((c) => c.kind === 'attach')).toHaveLength(MAX_GPU_SLOTS);
+
+    const gpuWorkers = workers.filter((w) => w.postMessage.mock.calls[0][0].useGpu === true);
+    const cpuWorkers = workers.filter((w) => w.postMessage.mock.calls[0][0].useGpu === false);
+    expect(gpuWorkers).toHaveLength(MAX_GPU_SLOTS);
+    expect(cpuWorkers).toHaveLength(12 - MAX_GPU_SLOTS);
+    for (const w of gpuWorkers) expect(w.postMessage.mock.calls[0][0].gpuPort).toBeDefined();
+    for (const w of cpuWorkers) expect(w.postMessage.mock.calls[0][0].gpuPort).toBeUndefined();
+    run.cancel();
+  });
+
+  it('disposes the GPU hub gracefully on cancel and terminates after ack or timeout', () => {
+    const gpuHubs: ReturnType<typeof fakeWorker>[] = [];
+    const { run } = setup({
+      logicalProcessors: 8,
+      workerLimit: 2,
+      useGpu: true,
+      createGpuWorker: () => {
+        const hub = fakeWorker();
+        gpuHubs.push(hub);
+        return hub;
+      },
+    });
+    run.start();
+    run.cancel();
+    expect(gpuHubs[0].postMessage).toHaveBeenCalledWith({ kind: 'dispose' });
+    expect(gpuHubs[0].terminate).not.toHaveBeenCalled();
+    gpuHubs[0].onmessage?.call(gpuHubs[0] as unknown as Worker, { data: { kind: 'disposed' } } as MessageEvent);
+    expect(gpuHubs[0].terminate).toHaveBeenCalledOnce();
+  });
+
+  it('broadcasts adaptive throttle messages on fair and serious pressure without pausing', () => {
+    type PressureCallback = (records: { source: 'cpu'; state: 'nominal' | 'fair' | 'serious' | 'critical' }[]) => void;
+    let pressure: PressureCallback;
+    vi.stubGlobal('PressureObserver', class {
+      constructor(callback: PressureCallback) { pressure = callback; }
+      observe = async () => {};
+      disconnect = vi.fn();
+    });
+    const onSafetyPause = vi.fn();
+    const { run, workers } = setup({ speed: 'instant', onSafetyPause });
+    run.start();
+    vi.advanceTimersByTime(1_600);
+    expect(workers.length).toBeGreaterThanOrEqual(1);
+
+    pressure!([{ source: 'cpu', state: 'fair' }]);
+    expect(onSafetyPause).not.toHaveBeenCalled();
+    expect(workers[0].postMessage.mock.lastCall?.[0]).toEqual({ kind: 'throttle', scale: 0.7 });
+
+    pressure!([{ source: 'cpu', state: 'serious' }]);
+    expect(onSafetyPause).not.toHaveBeenCalled();
+    expect(workers[0].postMessage.mock.lastCall?.[0]).toEqual({ kind: 'throttle', scale: 0.45 });
+    run.cancel();
+  });
+
+  it('emits checkpoints and resumes without re-running completed profiles', () => {
+    const checkpoints: Parameters<NonNullable<Parameters<typeof createBenchmarkRun>[0]['onCheckpoint']>>[0][] = [];
+    const workers2: ReturnType<typeof fakeWorker>[] = [];
+    const onComplete2 = vi.fn();
+    const request = {
+      inputs: {
+        profileId: 'main' as const,
+        ambientC: 25,
+        cpuWatts: 76,
+        gpuWatts: 235,
+        gpuZeroRpm: true,
+        uncertainties: DEFAULT_UNCERTAINTIES,
+        faults: {
+          loseCpuSensor: false,
+          loseGpuSensor: false,
+          stallTopFans: false,
+          stallBottomFans: false,
+          burstActive: false,
+        },
+      },
+      profiles: ['main', 'alpha4'] as ('main' | 'alpha4')[],
+      suiteId: 'sustained' as const,
+      speed: 'instant' as const,
+    };
+    const makeStubResult = (profileId: 'main' | 'alpha4') => ({
+      profileId,
+      readings: [],
+      averageScore: 80,
+      peakCpuC: 70,
+      peakGpuC: 70,
+      peakCoolantC: 40,
+      averageNoiseDba: 35,
+      efficiencyScore: 80,
+      thermalSafety: 'safe' as const,
+      warnings: [],
+    });
+    const run2 = createBenchmarkRun({
+      request,
+      logicalProcessors: 8,
+      workerLimit: 1,
+      createWorker: (() => {
+        const w = fakeWorker();
+        workers2.push(w);
+        return w;
+      }) as unknown as () => Worker,
+      onProgress: vi.fn(),
+      onCheckpoint: (cp) => {
+        checkpoints.push(cp);
+      },
+      onComplete: onComplete2,
+      onFallback: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    run2.start();
+    vi.advanceTimersByTime(100);
+    expect(workers2).toHaveLength(1);
+    const firstProfile = workers2[0].postMessage.mock.calls[0][0].profiles[0] as 'main' | 'alpha4';
+    workers2[0].onmessage?.call(workers2[0] as unknown as Worker, {
+      data: { kind: 'result', results: [makeStubResult(firstProfile)] },
+    } as MessageEvent);
+
+    expect(checkpoints).toHaveLength(1);
+    expect(checkpoints[0].completedResults.map((r) => r.profileId)).toEqual([firstProfile]);
+    run2.cancel();
+    expect(onComplete2).not.toHaveBeenCalled();
+
+    // Resume from checkpoint
+    const workers3: ReturnType<typeof fakeWorker>[] = [];
+    const onComplete3 = vi.fn();
+    const run3 = createBenchmarkRun({
+      request,
+      logicalProcessors: 8,
+      workerLimit: 1,
+      createWorker: (() => {
+        const w = fakeWorker();
+        workers3.push(w);
+        return w;
+      }) as unknown as () => Worker,
+      initialCheckpoint: checkpoints[0],
+      onProgress: vi.fn(),
+      onComplete: onComplete3,
+      onFallback: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    run3.start();
+    vi.advanceTimersByTime(100);
+    expect(workers3).toHaveLength(1);
+    const remainingProfile = workers3[0].postMessage.mock.calls[0][0].profiles[0] as 'main' | 'alpha4';
+    expect(remainingProfile).not.toBe(firstProfile);
+    workers3[0].onmessage?.call(workers3[0] as unknown as Worker, {
+      data: { kind: 'result', results: [makeStubResult(remainingProfile)] },
+    } as MessageEvent);
+
+    expect(onComplete3).toHaveBeenCalledTimes(1);
+    expect(onComplete3.mock.calls[0][0].map((r: { profileId: string }) => r.profileId)).toEqual(['main', 'alpha4']);
+  });
+
+  it('resumes partial scenario slices on full suite without re-running completed slices', () => {
+    const checkpoints: Parameters<NonNullable<Parameters<typeof createBenchmarkRun>[0]['onCheckpoint']>>[0][] = [];
+    const workers1: ReturnType<typeof fakeWorker>[] = [];
+    const request = {
+      inputs: {
+        profileId: 'main' as const,
+        ambientC: 25,
+        cpuWatts: 76,
+        gpuWatts: 235,
+        gpuZeroRpm: true,
+        uncertainties: DEFAULT_UNCERTAINTIES,
+        faults: {
+          loseCpuSensor: false,
+          loseGpuSensor: false,
+          stallTopFans: false,
+          stallBottomFans: false,
+          burstActive: false,
+        },
+      },
+      profiles: ['main'] as ['main'],
+      suiteId: 'full' as const,
+      speed: '4x' as const,
+    };
+
+    const run1 = createBenchmarkRun({
+      request,
+      logicalProcessors: 8,
+      workerLimit: 1,
+      createWorker: (() => {
+        const w = fakeWorker();
+        workers1.push(w);
+        return w;
+      }) as unknown as () => Worker,
+      onProgress: vi.fn(),
+      onCheckpoint: (cp) => checkpoints.push(cp),
+      onComplete: vi.fn(),
+      onFallback: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    run1.start();
+    vi.advanceTimersByTime(100);
+    const firstJob = workers1[0].postMessage.mock.calls[0][0];
+    const [startIdx, endIdx] = firstJob.stageRange!;
+    const sliceReadings = Array.from({ length: endIdx - startIdx }, (_, i) => ({
+      stageIndex: startIdx + i,
+      stageLabel: `Stage ${startIdx + i}`,
+      workload: 'gaming' as const,
+      ambientC: 25,
+      cpuPeakC: 70,
+      gpuPeakC: 70,
+      coolantPeakC: 40,
+      noiseMeanDba: 35,
+      cpuScore: 80,
+      gpuScore: 80,
+      efficiencyScore: 80,
+      overTargetSec: 0,
+      thermalSafety: 'safe' as const,
+    }));
+
+    workers1[0].onmessage?.call(workers1[0] as unknown as Worker, {
+      data: {
+        kind: 'result',
+        results: [{
+          profileId: 'main',
+          readings: sliceReadings,
+          averageScore: 80,
+          peakCpuC: 70,
+          peakGpuC: 70,
+          peakCoolantC: 40,
+          averageNoiseDba: 35,
+          efficiencyScore: 80,
+          thermalSafety: 'safe',
+          warnings: [],
+        }],
+      },
+    } as MessageEvent);
+    run1.cancel();
+
+    expect(checkpoints).toHaveLength(1);
+    expect(checkpoints[0].completedResults).toHaveLength(0);
+    expect(checkpoints[0].partialReadings?.main).toBeDefined();
+
+    const workers2: ReturnType<typeof fakeWorker>[] = [];
+    const onComplete2 = vi.fn();
+    const run2 = createBenchmarkRun({
+      request,
+      logicalProcessors: 8,
+      workerLimit: 1,
+      createWorker: (() => {
+        const w = fakeWorker();
+        workers2.push(w);
+        return w;
+      }) as unknown as () => Worker,
+      initialCheckpoint: checkpoints[0],
+      onProgress: vi.fn(),
+      onComplete: onComplete2,
+      onFallback: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    run2.start();
+    vi.advanceTimersByTime(100);
+    const resumedJob = workers2[0].postMessage.mock.calls[0][0];
+    expect(resumedJob.stageRange).not.toEqual([startIdx, endIdx]);
+    run2.cancel();
   });
 });

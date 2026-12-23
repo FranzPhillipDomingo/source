@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildHistoryLeaderboard,
+  buildLeaderboardCategoryChampions,
   buildLeaderboardComparisonMarkdown,
   computeLeaderboardAchievements,
   extractHardwareConfigFromProfile,
@@ -219,5 +220,199 @@ describe('buildHistoryLeaderboard', () => {
     expect(md).toContain('2026-12-09T08:13:05.780Z');
     expect(md).toContain('Sustained thermal loads');
     expect(md).toContain('11 fans');
+  });
+});
+
+describe('buildLeaderboardCategoryChampions', () => {
+  const baseStats = (overrides: Partial<BenchmarkHistoryProfileStats> = {}): BenchmarkHistoryProfileStats => ({
+    subScores: {
+      thermal: 72,
+      heatSoak: 86,
+      acousticPower: 60,
+      airflowDust: 96,
+      stability: 98,
+      faultResilience: 70,
+      dustResilience: 60,
+    },
+    peakTemps: {
+      cpu: 93,
+      hotspot: 86,
+      edge: 70,
+      vram: 72,
+      ssd: 58,
+      dimm: 48,
+      coolant: 43,
+      caseAir: 38,
+      psu: 53,
+    },
+    noiseMeanDba: 36,
+    noisePeakDba: 45,
+    dustIngressMg: 33,
+    unfilteredIntakeCfmMean: 6.0,
+    overTargetSec: 10,
+    thermalViolationDegSec: 15,
+    lowMarginSec: 100,
+    efficiency: 45,
+    minHeadroomC: 2.0,
+    mostLimitedSensor: 'CPU',
+    caseAirRiseMeanC: 2.0,
+    heatSoakClimbC: 2.0,
+    stagnantHotPctMean: 0.2,
+    recirculationMeanC: 1.5,
+    backflowCfmMean: 0.05,
+    rpmReversals: 3,
+    rpmJitterPerMin: 0.02,
+    unsafeFallbackSec: 0,
+    fanStallSec: 0,
+    flawCount: 2,
+    criticalFlawCount: 0,
+    flawTitles: [],
+    stageCount: 41,
+    ...overrides,
+  });
+
+  it('computes sensor, diagnostic, scenario champions, runner-up ties, and fieldSummary', () => {
+    const rows = buildHistoryLeaderboard([
+      {
+        id: 'run.json',
+        savedAt: '2026-12-17T00:00:00.000Z',
+        suiteId: 'full',
+        ambientC: 30,
+        dustPct: 5,
+        profiles: [
+          {
+            profileId: 'leader',
+            profile: 'Overall Leader',
+            score: 82,
+            grade: 'A',
+            stats: baseStats({
+              overTargetSec: 0,
+              thermalViolationDegSec: 0,
+              subScores: { thermal: 72, heatSoak: 86, acousticPower: 64, airflowDust: 97, stability: 99, faultResilience: 78, dustResilience: 62 },
+              scenarioScores: [
+                { id: 'standard', label: 'Clean Sweep', score: 84, grade: 'A' },
+                { id: 'stress', label: 'Fault Stress', score: 80, grade: 'A' },
+              ],
+            }),
+          },
+          {
+            profileId: 'coolCpu',
+            profile: 'Cool CPU Rig',
+            score: 79,
+            grade: 'B',
+            stats: baseStats({
+              peakTemps: { cpu: 90.5, hotspot: 85, edge: 69, vram: 71, ssd: 56, dimm: 44, coolant: 40.5, caseAir: 36.2, psu: 51.4 },
+              gamingTemps: { cpuPeakC: 64.5, hotspotPeakC: 75, edgePeakC: 62, vramPeakC: 64, ssdPeakC: 48 },
+              minHeadroomC: 4.5,
+              overTargetSec: 0,
+              thermalViolationDegSec: 2,
+              subScores: { thermal: 74, heatSoak: 91, acousticPower: 58, airflowDust: 97, stability: 99, faultResilience: 70, dustResilience: 68 },
+              rpmReversals: 1,
+              scenarioScores: [
+                { id: 'standard', label: 'Clean Sweep', score: 86, grade: 'A' },
+                { id: 'stress', label: 'Fault Stress', score: 74, grade: 'B' },
+              ],
+            }),
+          },
+          {
+            profileId: 'quietDust',
+            profile: 'Quiet & Clean',
+            score: 74,
+            grade: 'C',
+            stats: baseStats({
+              peakTemps: { cpu: 94, hotspot: 81.2, edge: 65.8, vram: 67.5, ssd: 50.1, dimm: 46, coolant: 42, caseAir: 37, psu: 52 },
+              gamingTemps: { cpuPeakC: 66, hotspotPeakC: 73.2, edgePeakC: 60, vramPeakC: 62, ssdPeakC: 47 },
+              noiseMeanDba: 32.1,
+              noisePeakDba: 41.4,
+              dustIngressMg: 29.8,
+              unfilteredIntakeCfmMean: 4.6,
+              efficiency: 54.8,
+              subScores: { thermal: 77, heatSoak: 88, acousticPower: 65, airflowDust: 98, stability: 97, faultResilience: 68, dustResilience: 64 },
+            }),
+          },
+        ],
+      },
+    ]);
+
+    const champs = buildLeaderboardCategoryChampions(rows);
+    expect(champs.overall?.profileId).toBe('leader');
+    expect(champs.podium.map((r) => r.profileId)).toEqual(['leader', 'coolCpu', 'quietDust']);
+
+    // Backward-compatible shortcuts
+    expect(champs.coolestCpu?.profileId).toBe('coolCpu');
+    expect(champs.coolestGpu?.profileId).toBe('quietDust');
+    expect(champs.quietest?.profileId).toBe('quietDust');
+    expect(champs.cleanestDust?.profileId).toBe('quietDust');
+    expect(champs.mostEfficient?.profileId).toBe('quietDust');
+
+    // Rich entries + runner-up + fieldAverage
+    expect(champs.entries.cpuPeak?.value).toBe(90.5);
+    expect(champs.entries.cpuPeak?.runnerUp?.profileId).toBe('leader');
+    expect(champs.entries.cpuPeak?.fieldAverage).toBeCloseTo((93 + 90.5 + 94) / 3, 4);
+    expect(champs.entries.gamingCpu?.leader.profileId).toBe('coolCpu');
+    expect(champs.entries.gamingGpu?.leader.profileId).toBe('quietDust');
+    expect(champs.entries.ssd?.leader.profileId).toBe('quietDust');
+    expect(champs.entries.dimm?.leader.profileId).toBe('coolCpu');
+    expect(champs.entries.coolant?.leader.profileId).toBe('coolCpu');
+    expect(champs.entries.caseAir?.leader.profileId).toBe('coolCpu');
+    expect(champs.entries.psu?.leader.profileId).toBe('coolCpu');
+    expect(champs.entries.thermalHeadroom?.leader.profileId).toBe('coolCpu');
+    expect(champs.entries.quietestPeak?.leader.profileId).toBe('quietDust');
+    expect(champs.entries.lowestUnfiltered?.leader.profileId).toBe('quietDust');
+    expect(champs.entries.bestFaultGuard?.leader.profileId).toBe('leader');
+    expect(champs.entries.bestDustStress?.leader.profileId).toBe('coolCpu');
+
+    // Tie-breaking & tiedCount
+    expect(champs.entries.leastOverrun?.leader.profileId).toBe('leader');
+    expect(champs.entries.leastOverrun?.tiedCount).toBe(1);
+    expect(champs.entries.mostStable?.leader.profileId).toBe('coolCpu');
+    expect(champs.entries.mostStable?.tiedCount).toBe(1);
+
+    // Scenarios
+    expect(champs.scenarios).toHaveLength(2);
+    expect(champs.scenarios[0]).toMatchObject({
+      scenarioId: 'standard',
+      scenarioLabel: 'Clean Sweep',
+      leaderGrade: 'A',
+      value: 86,
+    });
+    expect(champs.scenarios[0].leader.profileId).toBe('coolCpu');
+    expect(champs.scenarios[1].leader.profileId).toBe('leader');
+
+    // Field summary
+    expect(champs.fieldSummary).toMatchObject({
+      totalProfiles: 3,
+      withStatsCount: 3,
+      zeroOverrunCount: 2,
+      passingCount: 3,
+    });
+    expect(champs.fieldSummary.gradeCounts).toEqual({ S: 0, A: 1, B: 1, C: 1, D: 0, F: 0 });
+    expect(champs.fieldSummary.averageScore).toBeCloseTo((82 + 79 + 74) / 3, 4);
+  });
+
+  it('handles empty rows and omitted optional stats gracefully', () => {
+    const empty = buildLeaderboardCategoryChampions([]);
+    expect(empty.overall).toBeNull();
+    expect(empty.podium).toEqual([]);
+    expect(empty.entries.cpuPeak).toBeNull();
+    expect(empty.scenarios).toEqual([]);
+    expect(empty.fieldSummary.averageScore).toBeNull();
+
+    const legacyRows = buildHistoryLeaderboard([
+      {
+        savedAt: '2026-12-01T00:00:00.000Z',
+        suiteId: 'full',
+        ambientC: 30,
+        dustPct: 5,
+        profiles: [{ profileId: 'legacy', profile: 'Legacy', score: 75, grade: 'B' }],
+      },
+    ]);
+    const legacyChamps = buildLeaderboardCategoryChampions(legacyRows);
+    expect(legacyChamps.overall?.profileId).toBe('legacy');
+    expect(legacyChamps.entries.gamingCpu).toBeNull();
+    expect(legacyChamps.entries.caseAir).toBeNull();
+    expect(legacyChamps.entries.mostEfficient).toBeNull();
+    expect(legacyChamps.scenarios).toEqual([]);
+    expect(legacyChamps.fieldSummary.withStatsCount).toBe(0);
   });
 });

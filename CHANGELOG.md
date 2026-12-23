@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.0.0 - extreme lite · 2026-12-22
+
+- Released [`stable/3.0.0-extreme-lite`](stable/3.0.0-extreme-lite/README.md) (`20` V289 curves, `stable300ExtremeLite`), compressing `3.0.0 - extreme` from `54` curves down to **`20`** using native FanControl primitives and cleaning `CustomSensors` down to **`Mix/Overall Temperature (Avg)`** only (removing all 7 `Offset/*` monitoring cards, `DIMM Average`, and `Hottest Temperature`).
+- Preserves all 5 sensor-loss fallback guards (`CPU`, `GPU All`, `GPU Hotspot`, `SSD`, `DIMM`) and matches/exceeds `3.0.0 - extreme` on the 41-stage `30 °C / 5% dust` FDS Leaderboard (**`80.18 [A]`** vs `80.16 [A]`, `0.00 s` over-target, `0.00 s` unsafe fallback, `1` RPM reversal, `0 RPM` 32 °C burst waste).
+
+## 3.0.0 - extreme · 2026-12-17
+
+- Released [`stable/3.0.0-extreme`](stable/3.0.0-extreme/README.md) (`54` V289 curves, `stable300Extreme`) fixing all `2.8.0 - extreme` benchmark regressions: pre-cooled `P12 Pro PST` radiator mid-band (`16–28%` at `64–78 °C`), smoothed `89.5–95 °C` high-temp guard (`hystDown: 1.2 °C`), raised `radMinPercent` to `8%` (eliminating `dust-ingress`), re-staged `radSsd` (`52–69.5 °C`) & `topSsd` (`58–70 °C`), and preserved `100%` full-RPM saturation across all 5 controllable banks within `COOLING_TARGETS`.
+- Lifted the 41-stage `30 °C / 5% dust` `full` suite score from `79.57 [A]` (`2.8.0 - extreme`) to **`80.16 [A]`** (`0.00 s` over-target, beating `2.7.0 - extreme`'s `80.14 [A]`) and **`82.13 [A]`** at `25 °C / 0% dust` (`1080p Games` `85.41 [S]` / `86.46 [S]`, `8h 1080p Marathon` `84.39 [S]` / `85.43 [S]`).
+- Documented the physical & mathematical ceiling proof in [`limitation.md`](limitation.md) showing why `85.0+` on the `30 °C / 5% dust` 41-stage `full` suite is unreachable via fan curves alone (`83.82` unphysical hybrid bound; `81.05` steady-state oracle).
+
+## 2.8.0 - extreme · 2026-12-17
+
+- Released [`stable/2.8.0-extreme`](stable/2.8.0-extreme/README.md) (`54` V289 curves, `stable280Extreme`) completing **ARCTIC P12 Pro PST 120mm PWM** integration on `control/0`: removed all remaining `RS120` naming, populated the 12-point `600–3,000 RPM` calibration table, unlocked `100%` full-RPM endpoints on all 5 controllable banks (including `Nautilus pump` `3,184 RPM`), and enforced every website `COOLING_TARGETS` ceiling (`CPU <= 95 °C`, `GPU Hotspot <= 110 °C`, `GPU Edge <= 83 °C`, `GPU VRAM <= 92 °C`, `SSD <= 70 °C`, `DIMM <= 85 °C`).
+- Added modular 2-curve CPU-loss radiator fallback (`Radiator · CPU fallback duty` at `60%` + `Radiator · CPU telemetry fallback` Mix Min), lifting Stage 31 (`Fail sensor · CPU lost`) by `+1.90 pts` vs `2.7.0-extreme` and raising the 41-stage `30 °C / 5% dust` FDS score from `78.56` (`2.7.0-extreme-p12-pro-pst`) to **`79.63 [A]`** (`0.0 s` over-target).
+- Generated complete per-fan (`fans/*.md`, 8 files) and per-curve (`curves/*.md`, 56 files) documentation under `stable/2.8.0-extreme/`.
+
 ## 2.2.0-gen2-opt · 2026-12-09
 
 - Eliminated `fan-hunting` (`4` reversals on Stage 7, `3` on Stage 12) and `25 °C` `fan-backflow`, cut `30 °C / 5%` dust ingress (`39.978 mg -> 34.2 mg`), lowered mean power (`8.98 W -> 7.31 W`, `37.7 J/J`), and removed negative/inverted `environment.mjs` shifts.

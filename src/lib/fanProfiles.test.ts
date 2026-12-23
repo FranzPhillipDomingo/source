@@ -13,7 +13,7 @@ import {
   interpolateCurve,
   loadProfile,
 } from './fanProfiles';
-import { isBottomFanMod, ratedFanRpm, readFanHardware } from './fanHardware';
+import { FAN_MODELS, isBottomFanMod, ratedFanRpm, readFanHardware } from './fanHardware';
 import { FanControl as stable200Config } from '../../stable/2.0.0-aerodeck/fancontrol-b4-matx.json';
 import { GENERATED_PROFILES } from './profileRegistry.generated';
 
@@ -262,6 +262,18 @@ describe('FanControl curves and runtime logic', () => {
     expect(hw.bottom!.pressureByCfm.at(-1)).toEqual([73, 0]);
   });
 
+  it('registers arcticP12ProPst with 3000 RPM, 77 CFM, 6.9 mmH2O and distinguishes it from arcticP12ProPstCo', () => {
+    const hw = readFanHardware({ radiator: 'arcticP12ProPst' });
+    expect(hw.radiator).toBeDefined();
+    expect(hw.radiator!.name).toBe('ARCTIC P12 Pro PST');
+    expect(hw.radiator!.ratedCurrentA).toBe(0.33);
+    expect(ratedFanRpm(hw.radiator!)).toBe(3000);
+    expect(hw.radiator!.pressureByCfm[0]).toEqual([0, 6.9]);
+    expect(hw.radiator!.pressureByCfm.at(-1)).toEqual([77, 0]);
+    expect(FAN_MODELS.arcticP12ProPst.noise).toEqual({ refRpm: 3000, refDba: 44.5, slope: 42 });
+    expect(FAN_MODELS.arcticP12ProPst.name).not.toBe(FAN_MODELS.arcticP12ProPstCo.name);
+  });
+
   it('validates and preserves bottomMod upperGpuLouver and bottomSpacers metadata on loaded profiles', () => {
     expect(isBottomFanMod('upperGpuLouver')).toBe(true);
     expect(isBottomFanMod('invalid')).toBe(false);
@@ -311,13 +323,15 @@ describe('FanControl curves and runtime logic', () => {
     expect(ids).toEqual(expect.arrayContaining([
       'stable', 'stableLite', 'stable1001', 'stable1002', 'stable110', 'stable202Gen2Opt',
       'stable210Aerodeck', 'stable210LiteAerodeck', 'stable220Gen2Opt', 'stable230Extreme',
-      'stable260Extreme', 'beta3', 'beta2', 'profileAlpha', 'alpha4', 'alpha3',
+      'stable260Extreme', 'stable300Extreme', 'stable300ExtremeLite', 'beta3', 'beta2', 'profileAlpha', 'alpha4', 'alpha3',
     ]));
     for (const id of ids) expect(PROFILES[id]).toBeDefined();
     expect(hasEnvironmentCompensation('stable210Aerodeck')).toBe(true);
     expect(hasEnvironmentCompensation('stable220Gen2Opt')).toBe(true);
     expect(hasEnvironmentCompensation('stable230Extreme')).toBe(true);
     expect(hasEnvironmentCompensation('stable260Extreme')).toBe(true);
+    expect(hasEnvironmentCompensation('stable300Extreme')).toBe(true);
+    expect(hasEnvironmentCompensation('stable300ExtremeLite')).toBe(true);
     expect(hasEnvironmentCompensation('beta3')).toBe(true);
   });
 });

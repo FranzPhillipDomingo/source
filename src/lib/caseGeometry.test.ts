@@ -216,4 +216,48 @@ describe('buildCaseGeometry split rotors, UVs, and material spans', () => {
     expect(specs.components.find((c) => c.id === 'bottom')?.name).toContain('Spacers');
     expect(specs.reasoning.find((r) => r.id === 'r-aerodeck')?.flow).toContain('spacer');
   });
+
+  it('replaces RS120 references in getCaseSpecs when arcticP12ProPst is installed on radiator', async () => {
+    const { readFanHardware } = await import('./fanHardware');
+    const specs = getCaseSpecs('verticalAerodeck', true, readFanHardware({ radiator: 'arcticP12ProPst' }));
+    expect(specs.components.find((c) => c.id === 'side')?.name).toContain('ARCTIC P12 Pro PST');
+    expect(specs.components.find((c) => c.id === 'sideMesh')?.detail).toContain('ARCTIC P12 Pro PST');
+    expect(specs.components.find((c) => c.id === 'ram')?.detail).toContain('ARCTIC P12 Pro PST');
+    expect(specs.flows.find((f) => f.id === 'side')?.name).toContain('ARCTIC P12 Pro PST');
+    expect(specs.reasoning.find((r) => r.id === 'r-side')?.title).toContain('ARCTIC P12 Pro PST');
+    for (const item of [...specs.components, ...specs.flows]) {
+      expect(item.name).not.toContain('RS120');
+    }
+  });
+
+  it('models GPU-top cable pile and PSU-side USB/Audio cables with ioCableJacket and updated specs in both layouts', () => {
+    for (const layout of ['horizontal', 'verticalAerodeck'] as const) {
+      const geom = buildCaseGeometry(layout, true, 'intake', 'exhaust');
+      const cables = geom.obj.cables;
+      const vertCount = cables.vertices.length / 6;
+      expect(cables.uvs).toHaveLength(vertCount * 2);
+      expect(cables.uvs.every((n) => Number.isFinite(n))).toBe(true);
+      expect(cables.materialSpans.reduce((acc, s) => acc + s.count, 0)).toBe(vertCount);
+      expect(cables.materialSpans.some((s) => s.material === 'ioCableJacket')).toBe(true);
+
+      let screenZoneVerts = 0;
+      let psuSideVerts = 0;
+      for (let i = 0; i < cables.vertices.length; i += 6) {
+        const vx = cables.vertices[i];
+        const vy = cables.vertices[i + 1];
+        const vz = cables.vertices[i + 2];
+        const [hx, hy, hz] = layout === 'verticalAerodeck' ? [vy, 288 - vx, vz] : [vx, vy, vz];
+        if (hx >= 237 && hx <= 286 && hy >= 96 && hy <= 128 && hz >= 38 && hz <= 121) screenZoneVerts++;
+        if (hx >= 295 && hx <= 325 && hy >= 110 && hy <= 265) psuSideVerts++;
+      }
+      expect(screenZoneVerts).toBeGreaterThan(200);
+      expect(psuSideVerts).toBeGreaterThan(200);
+
+      const specs = getCaseSpecs(layout);
+      const cableSpec = specs.components.find((c) => c.id === 'cables');
+      expect(cableSpec?.detail).toContain('USB');
+      expect(cableSpec?.detail).toContain('Audio');
+      expect(specs.reasoning.some((r) => r.id === 'r-cables')).toBe(true);
+    }
+  });
 });

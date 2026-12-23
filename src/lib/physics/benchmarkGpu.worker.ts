@@ -12,4 +12,7 @@ const hub = new GpuComputeHub({
 
 worker.onmessage = ({ data }: MessageEvent<GpuHubControlMessage>) => {
   hub.handleControl(data);
+  if (data?.kind === 'dispose') {
+    worker.postMessage({ kind: 'disposed' });
+  }
 };
